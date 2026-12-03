@@ -6,6 +6,10 @@ struct PanderFlixError: LocalizedError {
 }
 
 final class PanderFlixAPI {
+    static let animeLibId = "35c8b411ba85297ab93779ba07be5d2b"
+    static let moviesLibId = "b853ad1780b36e82af77f6d2445b7c22"
+    static let seriesLibId = "e87b1123b76f6061f95c3d6d4b8f564c"
+
     let store: SessionStore
     private let session: URLSession
     private let decoder: JSONDecoder
@@ -34,7 +38,8 @@ final class PanderFlixAPI {
     }
 
     private func enc(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=?+/:#"))
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
     func updateServerUrl(_ raw: String) {
@@ -46,28 +51,52 @@ final class PanderFlixAPI {
     }
 
     func resolveUrl(_ pathOrUrl: String) -> String {
-        if pathOrUrl.hasPrefix("http://") || pathOrUrl.hasPrefix("https://") {
-            return pathOrUrl
+        let trimmed = pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return trimmed
         }
         let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if pathOrUrl.hasPrefix("/") { return base + pathOrUrl }
-        return base + "/" + pathOrUrl
+        if trimmed.hasPrefix("/") { return base + trimmed }
+        return base + "/" + trimmed
     }
 
-    func resolveImageUrl(_ rawUrl: String?, width: Int = 400) -> URL? {
-        guard let raw = rawUrl, !raw.isEmpty else { return nil }
+    func resolveImageUrl(_ rawUrl: String?, item: CatalogItem? = nil, width: Int = 400) -> URL? {
+        let raw = (rawUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if raw.isEmpty {
+            // Fallback lookup by title / shiki_id via proxy if caller provided item metadata
+            if let it = item, !it.displayTitle.isEmpty {
+                var qParts: [String] = []
+                if !it.shikiIdText.isEmpty { qParts.append("shiki_id=\(enc(it.shikiIdText))") }
+                qParts.append("title=\(enc(it.displayTitle))")
+                if let orig = it.original_title, !orig.isEmpty { qParts.append("orig=\(enc(orig))") }
+                qParts.append("w=\(width)")
+                return URL(string: "\(base)/pf-cinema/img?\(qParts.joined(separator: "&"))")
+            }
+            return nil
+        }
         if raw.hasPrefix("/pf-cinema/img") {
-            let full = raw.contains("w=") ? "\(base)\(raw)" : "\(base)\(raw)&w=\(width)"
+            let full = raw.contains("w=") ? "\(base)\(raw)" : (raw.contains("?") ? "\(base)\(raw)&w=\(width)" : "\(base)\(raw)?w=\(width)")
             return URL(string: full)
+        }
+        if raw.hasPrefix("/Items/") && !userSession.accessToken.isEmpty && !raw.contains("api_key=") {
+            let sep = raw.contains("?") ? "&" : "?"
+            return URL(string: "\(base)\(raw)\(sep)api_key=\(enc(userSession.accessToken))")
         }
         if raw.hasPrefix("/") {
             return URL(string: "\(base)\(raw)")
         }
+        if raw.hasPrefix("\(base)/pf-cinema/img") {
+            return URL(string: raw)
+        }
         if raw.hasPrefix("https://") || raw.hasPrefix("http://") {
-            if let q = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                return URL(string: "\(base)/pf-cinema/img?url=\(q)&w=\(width)")
+            var qParts = ["url=\(enc(raw))", "w=\(width)"]
+            if let it = item {
+                if !it.shikiIdText.isEmpty { qParts.append("shiki_id=\(enc(it.shikiIdText))") }
+                if let t = it.title, !t.isEmpty { qParts.append("title=\(enc(t))") }
+                if let orig = it.original_title, !orig.isEmpty { qParts.append("orig=\(enc(orig))") }
             }
+            return URL(string: "\(base)/pf-cinema/img?\(qParts.joined(separator: "&"))")
         }
         return URL(string: raw)
     }
@@ -81,6 +110,15 @@ final class PanderFlixAPI {
     func buildThumbUrl(hash: String, fileId: Int, tSec: Int) -> URL? {
         let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return URL(string: "\(base)/pf-cinema/api/stream/thumb?mode=torrent&hash=\(enc(hash))&file_id=\(fileId)&t=\(tSec)")
+    }
+
+    func buildLocalStreamUrl(itemId: String, mediaSourceId: String, audioIndex: Int? = nil) -> String {
+        let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var u = "\(base)/Videos/\(enc(itemId))/stream?static=true&MediaSourceId=\(enc(mediaSourceId))&api_key=\(enc(userSession.accessToken))"
+        if let a = audioIndex {
+            u += "&AudioStreamIndex=\(a)"
+        }
+        return u
     }
 
     private func request<T: Decodable>(_ path: String, method: String = "GET", jsonBody: [String: Any]? = nil) async throws -> T {
@@ -149,13 +187,12 @@ final class PanderFlixAPI {
         return s
     }
 
-    func register(server: String, username: String, password: String, invite: String) async throws {
+    func register(server: String, username: String, password: String, confirm: String) async throws {
         updateServerUrl(server)
         let _: GenericOkResponse = try await request("/pf-auth/register", method: "POST", jsonBody: [
             "username": username,
             "password": password,
-            "password_confirm": password,
-            "invite_code": invite,
+            "password_confirm": confirm,
         ])
     }
 
@@ -164,8 +201,8 @@ final class PanderFlixAPI {
         store.clearSession()
     }
 
-    func fetchCatalog(tab: String = "all", page: Int = 1) async throws -> CatalogResponse {
-        try await request("/pf-cinema/api/catalog?tab=\(enc(tab))&page=\(page)")
+    func fetchCatalog(tab: String = "all", page: Int = 1, genre: String = "", year: String = "", sort: String = "") async throws -> CatalogResponse {
+        try await request("/pf-cinema/api/catalog?tab=\(enc(tab))&page=\(page)&genre=\(enc(genre))&year=\(enc(year))&sort=\(enc(sort))")
     }
 
     func searchOnline(query: String, mediaType: String = "all") async throws -> [CatalogItem] {
@@ -173,16 +210,80 @@ final class PanderFlixAPI {
         return res.items ?? []
     }
 
+    func fetchLocalLibrary(limitPerLib: Int = 200) async -> [CatalogItem] {
+        let uid = userSession.userId
+        guard !uid.isEmpty else { return [] }
+        let libs: [(String, String)] = [
+            ("movies", Self.moviesLibId),
+            ("series", Self.seriesLibId),
+            ("anime", Self.animeLibId),
+        ]
+        var merged: [(String, CatalogItem)] = []
+        await withTaskGroup(of: [(String, CatalogItem)].self) { group in
+            for (cat, libId) in libs {
+                group.addTask {
+                    let path = "/Users/\(self.enc(uid))/Items?ParentId=\(self.enc(libId))"
+                        + "&IncludeItemTypes=Movie,Series&Recursive=true"
+                        + "&Fields=PrimaryImageAspectRatio,ProductionYear,CommunityRating,DateCreated,Overview"
+                        + "&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=\(limitPerLib)"
+                    guard let res: JellyfinItemsResponse = try? await self.request(path),
+                          let items = res.Items else {
+                        return []
+                    }
+                    return items.map { it in
+                        let itemId = it.Id ?? ""
+                        let pTag = it.ImageTags?["Primary"] ?? ""
+                        let bTag = it.BackdropImageTags?.first ?? ""
+                        let typeVal = (cat == "anime") ? "anime" : (it.Type == "Movie" ? "movie" : "series")
+                        let poster = pTag.isEmpty ? "" : "/Items/\(self.enc(itemId))/Images/Primary?tag=\(self.enc(pTag))&fillHeight=520&quality=90"
+                        let backdrop = bTag.isEmpty ? "" : "/Items/\(self.enc(itemId))/Images/Backdrop/0?tag=\(self.enc(bTag))&maxWidth=1280&quality=85"
+                        let epCount = it.ChildCount ?? it.RecursiveItemCount
+                        let mapped = CatalogItem(
+                            uid: "local:\(itemId)",
+                            id: itemId,
+                            type: typeVal,
+                            title: (it.Name?.isEmpty == false) ? it.Name : "Без названия",
+                            original_title: it.OriginalTitle,
+                            year: it.ProductionYear.map { FlexString(String($0)) },
+                            poster: poster,
+                            backdrop: backdrop,
+                            rating: it.CommunityRating.map { FlexString(String(format: "%.1f", $0)) },
+                            overview: it.Overview,
+                            episodes_total: epCount.map { FlexString(String($0)) },
+                            local_id: itemId,
+                            local_cat: cat
+                        )
+                        return (it.DateCreated ?? "", mapped)
+                    }
+                }
+            }
+            for await chunk in group {
+                merged.append(contentsOf: chunk)
+            }
+        }
+        return merged.sorted { $0.0 > $1.0 }.map { $0.1 }
+    }
+
+    func fetchLocalEpisodes(seriesId: String) async throws -> [JellyfinItem] {
+        let uid = userSession.userId
+        guard !uid.isEmpty, !seriesId.isEmpty else { return [] }
+        let res: JellyfinItemsResponse = try await request("/Shows/\(enc(seriesId))/Episodes?UserId=\(enc(uid))&Fields=Overview,MediaSources")
+        return res.Items ?? []
+    }
+
+    func fetchLocalPlaybackInfo(itemId: String) async throws -> JellyfinPlaybackInfoResponse {
+        let uid = userSession.userId
+        return try await request("/Items/\(enc(itemId))/PlaybackInfo?UserId=\(enc(uid))", method: "POST", jsonBody: [:])
+    }
+
     func fetchFavorites() async throws -> [CatalogItem] {
         let res: FavoritesResponse = try await request("/pf-cinema/api/favorites")
         return res.items ?? []
     }
 
-    func toggleFavorite(_ item: CatalogItem) async throws -> Bool {
+    func toggleFavorite(_ item: CatalogItem) async throws -> FavoritesResponse {
         struct ToggleReq: Encodable { let item: CatalogItem }
-        struct ToggleRes: Decodable { let favorited: Bool? }
-        let res: ToggleRes = try await requestEncodable("/pf-cinema/api/favorites/toggle", body: ToggleReq(item: item))
-        return res.favorited ?? false
+        return try await requestEncodable("/pf-cinema/api/favorites/toggle", body: ToggleReq(item: item))
     }
 
     func fetchContinueWatching() async throws -> [ContinueWatchingEntry] {
@@ -199,50 +300,159 @@ final class PanderFlixAPI {
         duration: Double,
         torrentHash: String = "",
         torrentFileId: Int? = nil,
-        aniIndex: Int? = nil,
-        aniQuality: String? = nil
+        torrentFileName: String = "",
+        audioIndex: Int = 0,
+        torrentMeta: TorrentRelease? = nil,
+        aniIndex: Int = 0,
+        aniQuality: String = "1080p"
     ) async {
         struct SaveCwReq: Encodable {
             let uid: String
             let item: CatalogItem
-            let mode: String
+            let title: String
             let subtitle: String
+            let mode: String
             let episode_num: Int?
             let position_sec: Double
+            let position: Double
             let duration: Double
+            let playback: ContinuePlaybackData
             let torrent_hash: String?
             let torrent_file_id: Int?
-            let ani_index: Int?
-            let ani_quality: String?
+        }
+        var copyItem = item
+        copyItem.uid = item.stableUid
+        let pb: ContinuePlaybackData
+        if mode == "aniliberty" {
+            pb = ContinuePlaybackData(
+                ani_title: item.displayTitle,
+                ani_index: aniIndex,
+                ani_quality: aniQuality
+            )
+        } else {
+            pb = ContinuePlaybackData(
+                tor_hash: torrentHash.isEmpty ? nil : torrentHash,
+                tor_magnet: torrentMeta?.magnet_url,
+                tor_dl_url: torrentMeta?.download_url,
+                tor_title: torrentMeta?.title,
+                tor_file_id: torrentFileId,
+                tor_file_name: torrentFileName.isEmpty ? nil : torrentFileName,
+                tor_audio_index: audioIndex
+            )
         }
         let body = SaveCwReq(
             uid: item.stableUid,
-            item: item,
-            mode: mode,
+            item: copyItem,
+            title: item.displayTitle,
             subtitle: subtitle,
+            mode: mode,
             episode_num: episodeNum,
             position_sec: position,
+            position: position,
             duration: duration,
+            playback: pb,
             torrent_hash: torrentHash.isEmpty ? nil : torrentHash,
-            torrent_file_id: torrentFileId,
-            ani_index: aniIndex,
-            ani_quality: aniQuality
+            torrent_file_id: torrentFileId
         )
-        let _: GenericOkResponse? = try? await requestEncodable("/pf-cinema/api/continue/save", body: body)
+        let _: GenericOkResponse? = try? await requestEncodable("/pf-cinema/api/continue", body: body)
     }
 
     func removeContinueWatching(uid: String) async {
         let _: GenericOkResponse? = try? await request("/pf-cinema/api/continue/remove", method: "POST", jsonBody: ["uid": uid])
     }
 
+    /// Flat top-level JSON fields matching online_cinema.py `get_detail_extras`.
     func fetchExtras(_ item: CatalogItem) async throws -> ExtrasPayload {
-        struct Req: Encodable { let item: CatalogItem }
-        return try await requestEncodable("/pf-cinema/api/extras", body: Req(item: item))
+        struct Req: Encodable {
+            let type: String
+            let title: String
+            let original_title: String
+            let shiki_id: String
+            let imdb_id: String
+            let tmdb_id: String
+        }
+        return try await requestEncodable(
+            "/pf-cinema/api/extras",
+            body: Req(
+                type: item.type ?? "movie",
+                title: item.displayTitle,
+                original_title: item.original_title ?? "",
+                shiki_id: item.shikiIdText,
+                imdb_id: item.imdb_id ?? "",
+                tmdb_id: item.tmdbIdText
+            )
+        )
     }
 
+    /// Flat top-level JSON fields matching online_cinema.py `get_sources`.
     func fetchSources(_ item: CatalogItem, mode: String = "all") async throws -> SourcesResponse {
-        struct Req: Encodable { let item: CatalogItem; let mode: String }
-        return try await requestEncodable("/pf-cinema/api/sources", body: Req(item: item, mode: mode))
+        struct Req: Encodable {
+            let type: String
+            let title: String
+            let original_title: String
+            let year: String
+            let aniliberty_alias: String
+            let shiki_id: String
+            let mode: String
+        }
+        return try await requestEncodable(
+            "/pf-cinema/api/sources",
+            body: Req(
+                type: item.type ?? "movie",
+                title: item.displayTitle,
+                original_title: item.original_title ?? "",
+                year: item.yearText,
+                aniliberty_alias: item.aniliberty_alias ?? "",
+                shiki_id: item.shikiIdText,
+                mode: mode
+            )
+        )
+    }
+
+    func fetchShikiRate(shikiId: String) async throws -> ShikiRateResponse {
+        try await request("/pf-cinema/api/shikimori-rate?shiki_id=\(enc(shikiId))")
+    }
+
+    func updateShikiRate(shikiId: String, status: String?, score: Int?) async throws -> ShikiRateResponse {
+        var body: [String: Any] = ["shiki_id": shikiId]
+        if let st = status, !st.isEmpty { body["status"] = st }
+        if let sc = score { body["score"] = sc }
+        return try await request("/pf-cinema/api/shikimori-rate", method: "POST", jsonBody: body)
+    }
+
+    func markShikiEpisode(shikiId: String, episode: Int, title: String) async {
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/shikimori-mark", method: "POST", jsonBody: [
+            "shiki_id": shikiId,
+            "episode": episode,
+            "title": title,
+        ])
+    }
+
+    func pickMixedRandomItem(cachedSections: [CatalogSection]) async -> CatalogItem? {
+        let tabs: [(String, Int)] = [("movies", 8), ("series", 8), ("anime_top", 6), ("anime", 4)]
+        let picked = tabs.randomElement() ?? ("movies", 1)
+        let page = Int.random(in: 1...picked.1)
+
+        async let freshOnline = try? fetchCatalog(tab: picked.0, page: page).items
+        async let localPool = fetchLocalLibrary(limitPerLib: 60)
+
+        let secPool = cachedSections.flatMap { $0.items }
+        var seen = Set<String>()
+        var onlinePool: [CatalogItem] = []
+        for it in ((await freshOnline) ?? []) + secPool {
+            if !(it.title ?? "").isEmpty && (it.local_id ?? "").isEmpty {
+                let k = it.stableUid
+                if !seen.contains(k) {
+                    seen.insert(k)
+                    onlinePool.append(it)
+                }
+            }
+        }
+        let locals = await localPool
+        if !onlinePool.isEmpty && !locals.isEmpty {
+            return Bool.random() || Double.random(in: 0..<1) < 0.7 ? onlinePool.randomElement() : locals.randomElement()
+        }
+        return onlinePool.randomElement() ?? locals.randomElement()
     }
 
     func openTorrent(release: TorrentRelease, item: CatalogItem) async throws -> TorrentOpenResponse {
@@ -255,24 +465,31 @@ final class PanderFlixAPI {
     }
 
     func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool) async throws -> StreamStartResponse {
-        try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: [
+        var body: [String: Any] = [
             "hash": hash,
             "file_id": fileId,
             "audio_index": audioIndex,
             "seek_sec": seekSec,
             "transcode_quality": quality,
-            "prefer_voice": preferVoice,
             "prefer_orig_sub": preferOrigSub,
-        ])
+        ]
+        if !preferVoice.isEmpty { body["prefer_voice"] = preferVoice }
+        return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body)
     }
 
     func stopStreams() async {
         let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/stop", method: "POST", jsonBody: [:])
     }
 
-    func sendToTv(item: CatalogItem) async throws {
-        struct Req: Encodable { let item: CatalogItem; let pinned: Bool }
-        let _: GenericOkResponse = try await requestEncodable("/pf-cinema/api/tv/add", body: Req(item: item, pinned: true))
+    func sendToTv(item: CatalogItem, release: TorrentRelease? = nil) async throws {
+        struct Req: Encodable {
+            let item: CatalogItem
+            let pinned: Bool
+            let release: TorrentRelease?
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        let _: GenericOkResponse = try await requestEncodable("/pf-cinema/api/tv/add", body: Req(item: copy, pinned: true, release: release))
     }
 
     func fetchUserPrefs() async -> UserPrefsPayload? {
@@ -301,8 +518,10 @@ final class PanderFlixAPI {
             let playback: WatchPartyPlayback
             let source_device: String
         }
+        var copy = item
+        copy.uid = item.stableUid
         let _: GenericOkResponse = try await requestEncodable("/pf-cinema/api/handoff", body: Req(
-            item: item, mode: mode, episode_num: episodeNum, position_sec: posSec, playback: playback, source_device: "iPhone / iPad"
+            item: copy, mode: mode, episode_num: episodeNum, position_sec: posSec, playback: playback, source_device: "iPhone / iPad"
         ))
     }
 
@@ -319,8 +538,10 @@ final class PanderFlixAPI {
             let paused: Bool
             let playback: WatchPartyPlayback
         }
+        var copy = item
+        copy.uid = item.stableUid
         return try await requestEncodable("/pf-cinema/api/party/create", body: Req(
-            item: item, mode: mode, episode_num: episodeNum, position_sec: posSec, paused: paused, playback: playback
+            item: copy, mode: mode, episode_num: episodeNum, position_sec: posSec, paused: paused, playback: playback
         ))
     }
 
@@ -335,8 +556,8 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/party/sync", method: "POST", jsonBody: body)
     }
 
-    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1) async throws -> OfflinePrepareResponse {
-        try await request("/pf-cinema/api/offline/prepare", method: "POST", jsonBody: [
+    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "") async throws -> OfflinePrepareResponse {
+        var body: [String: Any] = [
             "mode": mode,
             "format": "raw",
             "title": title,
@@ -344,7 +565,9 @@ final class PanderFlixAPI {
             "url": url,
             "hash": hash,
             "file_id": fileId,
-        ])
+        ]
+        if !itemId.isEmpty { body["item_id"] = itemId }
+        return try await request("/pf-cinema/api/offline/prepare", method: "POST", jsonBody: body)
     }
 
     func offlineJobStatus(jobId: String) async throws -> OfflinePrepareResponse {

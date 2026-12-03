@@ -3,16 +3,18 @@ import SwiftUI
 
 enum AppTab: String, CaseIterable {
     case home = "Главная"
+    case local = "Локальная"
+    case downloads = "Загрузки"
     case search = "Поиск"
     case favorites = "Избранное"
-    case downloads = "Загрузки"
 
     var icon: String {
         switch self {
         case .home: return "house.fill"
+        case .local: return "folder.fill"
+        case .downloads: return "arrow.down.circle.fill"
         case .search: return "magnifyingglass"
         case .favorites: return "heart.fill"
-        case .downloads: return "arrow.down.circle.fill"
         }
     }
 }
@@ -33,18 +35,34 @@ final class MainViewModel: ObservableObject {
     @Published var favorites: [CatalogItem] = []
     @Published var homeLoading: Bool = false
 
+    // Local Library tab state
+    @Published var localItems: [CatalogItem] = []
+    @Published var localLoading: Bool = false
+    @Published var localLoaded: Bool = false
+    @Published var localCategory: String = "all"
+    @Published var localQuery: String = ""
+
+    // Search state
+    @Published var searchType: String = "all"
     @Published var searchResults: [CatalogItem] = []
     @Published var searchLoading: Bool = false
+    @Published var onlineSuggestions: [CatalogItem] = []
+    @Published var rollingRandom: Bool = false
 
-    // Detail Sheet / Push state
+    // Detail Sheet state
     @Published var activeDetailItem: CatalogItem? = nil
     @Published var detailExtras: ExtrasPayload? = nil
     @Published var detailAni: AniLibertySource? = nil
     @Published var detailTorrents: [TorrentRelease] = []
     @Published var detailPack: TorrentOpenResponse? = nil
+    @Published var detailLocalEpisodes: [JellyfinItem] = []
+    @Published var detailShikiRate: ShikiRateResponse? = nil
+    @Published var detailResolvedShikiId: String = ""
     @Published var detailLoadingFast: Bool = false
     @Published var detailLoadingTorrents: Bool = false
+    @Published var openingTorrent: Bool = false
     @Published var aniQuality: String = "1080p"
+    @Published var activeTorrentMeta: TorrentRelease? = nil
 
     // Fullscreen Player state
     @Published var playerLaunch: PlayerLaunch? = nil
@@ -64,6 +82,7 @@ final class MainViewModel: ObservableObject {
     @Published var incomingHandoff: HandoffEntry? = nil
 
     private var toastTask: Task<Void, Never>? = nil
+    private var shikiMarkedKeys = Set<String>()
 
     init() {
         let a = PanderFlixAPI(store: store)
@@ -95,6 +114,28 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func selectTab(_ tab: AppTab) {
+        selectedTab = tab
+        switch tab {
+        case .local:
+            if !localLoaded && !localLoading {
+                Task { await refreshLocalLibrary() }
+            }
+        case .search:
+            ensureSearchSuggestions()
+        case .favorites:
+            Task {
+                if let fv = try? await api.fetchFavorites() { favorites = fv }
+            }
+        case .home:
+            if homeSections.isEmpty && !homeLoading {
+                Task { await refreshHome() }
+            }
+        case .downloads:
+            break
+        }
+    }
+
     func login(server: String, user: String, pass: String) async throws {
         let sess = try await api.login(server: server, username: user, password: pass)
         isLoggedIn = true
@@ -102,8 +143,8 @@ final class MainViewModel: ObservableObject {
         await refreshHome()
     }
 
-    func register(server: String, user: String, pass: String, invite: String) async throws {
-        try await api.register(server: server, username: user, password: pass, invite: invite)
+    func register(server: String, user: String, pass: String, confirm: String) async throws {
+        try await api.register(server: server, username: user, password: pass, confirm: confirm)
         try await login(server: server, user: user, pass: pass)
     }
 
@@ -112,8 +153,11 @@ final class MainViewModel: ObservableObject {
         isLoggedIn = false
         username = ""
         homeSections = []
+        heroSlides = []
         continueItems = []
         favorites = []
+        localItems = []
+        localLoaded = false
         activeDetailItem = nil
         playerLaunch = nil
     }
@@ -131,7 +175,8 @@ final class MainViewModel: ObservableObject {
 
         if let cat = await catReq {
             homeSections = cat.sections ?? []
-            heroSlides = Array(homeSections.flatMap { $0.items }.filter { !($0.poster ?? "").isEmpty }.prefix(12))
+            heroSlides = buildBalancedHeroSlides(homeSections)
+            if onlineSuggestions.isEmpty { rebuildOnlineSuggestions() }
         }
         if let cw = await cwReq { continueItems = cw }
         if let fv = await favReq { favorites = fv }
@@ -148,8 +193,79 @@ final class MainViewModel: ObservableObject {
         offline.resumeAllWifiWaiting()
     }
 
+    private func buildBalancedHeroSlides(_ sections: [CatalogSection]) -> [CatalogItem] {
+        var seen = Set<String>()
+        var pool: [CatalogItem] = []
+        for it in sections.flatMap({ $0.items }) {
+            let k = it.stableUid
+            if !seen.contains(k), it.nonEmptyPoster != nil || it.nonEmptyBackdrop != nil {
+                seen.insert(k)
+                pool.append(it)
+            }
+        }
+        let withBd = pool.filter { !($0.backdrop ?? "").isEmpty }
+        let noBd = pool.filter { ($0.backdrop ?? "").isEmpty }
+        return Array((withBd + noBd).prefix(12))
+    }
+
+    func refreshLocalLibrary() async {
+        guard !localLoading else { return }
+        localLoading = true
+        localItems = await api.fetchLocalLibrary()
+        localLoaded = true
+        localLoading = false
+    }
+
+    func ensureSearchSuggestions() {
+        if !localLoaded && !localLoading {
+            Task { await refreshLocalLibrary() }
+        }
+        if onlineSuggestions.isEmpty && !homeSections.isEmpty {
+            rebuildOnlineSuggestions()
+        }
+    }
+
+    func rebuildOnlineSuggestions() {
+        var seen = Set<String>()
+        var all: [CatalogItem] = []
+        for it in homeSections.flatMap({ $0.items }) {
+            let k = it.stableUid
+            if !seen.contains(k), !(it.title ?? "").isEmpty {
+                seen.insert(k)
+                all.append(it)
+            }
+        }
+        let ani = all.filter { $0.type == "anime" }.shuffled().prefix(6)
+        let mov = all.filter { $0.type == "movie" }.shuffled().prefix(6)
+        let ser = all.filter { $0.type == "series" }.shuffled().prefix(6)
+        var mixed: [CatalogItem] = []
+        let maxCount = max(ani.count, max(mov.count, ser.count))
+        for i in 0..<maxCount {
+            if i < ani.count { mixed.append(ani[ani.index(ani.startIndex, offsetBy: i)]) }
+            if i < mov.count { mixed.append(mov[mov.index(mov.startIndex, offsetBy: i)]) }
+            if i < ser.count { mixed.append(ser[ser.index(ser.startIndex, offsetBy: i)]) }
+        }
+        onlineSuggestions = mixed
+    }
+
+    func rollRandomTitle() {
+        guard !rollingRandom else { return }
+        rollingRandom = true
+        Task {
+            defer { rollingRandom = false }
+            if let picked = await api.pickMixedRandomItem(cachedSections: homeSections) {
+                let kindLabel = (picked.local_id ?? "").isEmpty ? "Случайный онлайн" : "Случайный локальный"
+                showToast("\(kindLabel): \(picked.displayTitle)")
+                openDetail(picked)
+            } else {
+                showToast("Не удалось подобрать случайный тайтл")
+            }
+        }
+    }
+
     func syncPendingOfflineProgress() async {
         let pending = offline.entries.filter { $0.needsSync && $0.resumePosSec >= 2.0 && !$0.uid.isEmpty }
+        var syncedAny = false
         for e in pending {
             let item = CatalogItem(uid: e.uid, id: e.uid, type: e.type, title: e.title)
             let mode = e.id.hasPrefix("ani:") ? "aniliberty" : (e.id.hasPrefix("tor:") ? "torrent" : e.mode)
@@ -162,40 +278,132 @@ final class MainViewModel: ObservableObject {
                 duration: e.durationSec > 0 ? e.durationSec : (e.resumePosSec + 60.0)
             )
             offline.markSynced(e.id)
+            syncedAny = true
+        }
+        if syncedAny, let cw = try? await api.fetchContinueWatching() {
+            continueItems = cw
         }
     }
 
-    func runSearch(query: String) async {
+    func runSearch(query: String, mediaType: String? = nil) async {
+        let t = mediaType ?? searchType
+        searchType = t
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q.count >= 2 else { searchResults = []; return }
         searchLoading = true
         defer { searchLoading = false }
-        searchResults = (try? await api.searchOnline(query: q)) ?? []
+        do {
+            searchResults = try await api.searchOnline(query: q, mediaType: t)
+        } catch {
+            showToast(error.localizedDescription)
+        }
     }
 
     func openDetail(_ item: CatalogItem) {
+        let targetUid = item.stableUid
         activeDetailItem = item
         detailExtras = nil
         detailAni = nil
         detailTorrents = []
         detailPack = nil
+        detailLocalEpisodes = []
+        detailShikiRate = nil
+        detailResolvedShikiId = item.shikiIdText
         detailLoadingFast = item.type == "anime"
-        detailLoadingTorrents = true
+        detailLoadingTorrents = (item.local_id ?? "").isEmpty || item.type != "anime"
 
         Task {
-            async let ex = try? api.fetchExtras(item)
-            if item.type == "anime" {
-                if let fast = try? await api.fetchSources(item, mode: "fast") {
-                    detailAni = fast.aniliberty
+            // 1. Local series episodes if local item
+            if let lid = item.local_id, !lid.isEmpty, item.type != "movie" {
+                Task {
+                    if let eps = try? await api.fetchLocalEpisodes(seriesId: lid),
+                       activeDetailItem?.stableUid == targetUid {
+                        detailLocalEpisodes = eps
+                    }
                 }
-                detailLoadingFast = false
             }
-            if let allSrc = try? await api.fetchSources(item, mode: "torrents") {
-                detailTorrents = allSrc.torrents ?? []
-                if detailAni == nil { detailAni = allSrc.aniliberty }
+
+            // 2. Extras (backdrop, genres, director, cast, franchise, similar)
+            Task {
+                if let ex = try? await api.fetchExtras(item),
+                   activeDetailItem?.stableUid == targetUid {
+                    detailExtras = ex
+                }
             }
-            detailLoadingTorrents = false
-            detailExtras = await ex
+
+            // 3. Shikimori rate if linked
+            if item.type == "anime" && !item.shikiIdText.isEmpty {
+                Task {
+                    if let r = try? await api.fetchShikiRate(shikiId: item.shikiIdText),
+                       activeDetailItem?.stableUid == targetUid {
+                        detailShikiRate = r
+                    }
+                }
+            }
+
+            // 4. Fast AniLiberty stream lookup for anime
+            if item.type == "anime" {
+                Task {
+                    do {
+                        let fast = try await api.fetchSources(item, mode: "fast")
+                        guard activeDetailItem?.stableUid == targetUid else { return }
+                        detailLoadingFast = false
+                        detailAni = fast.aniliberty
+                        let newSid = fast.shiki_id?.value ?? ""
+                        if !newSid.isEmpty && detailResolvedShikiId.isEmpty {
+                            detailResolvedShikiId = newSid
+                            if let r = try? await api.fetchShikiRate(shikiId: newSid),
+                               activeDetailItem?.stableUid == targetUid {
+                                detailShikiRate = r
+                            }
+                        }
+                        if let firstQuals = fast.aniliberty?.episodes.first?.streams.keys, !firstQuals.isEmpty {
+                            if !firstQuals.contains(aniQuality) {
+                                if firstQuals.contains("1080p") { aniQuality = "1080p" }
+                                else if firstQuals.contains("720p") { aniQuality = "720p" }
+                                else if let fq = firstQuals.first { aniQuality = fq }
+                            }
+                        }
+                    } catch {
+                        if activeDetailItem?.stableUid == targetUid {
+                            detailLoadingFast = false
+                        }
+                    }
+                }
+            }
+
+            // 5. Torrents lookup (non-blocking)
+            Task {
+                detailLoadingTorrents = true
+                do {
+                    let allSrc = try await api.fetchSources(item, mode: "torrents")
+                    guard activeDetailItem?.stableUid == targetUid else { return }
+                    detailLoadingTorrents = false
+                    detailTorrents = allSrc.torrents ?? []
+                    if detailAni == nil, let a = allSrc.aniliberty {
+                        detailAni = a
+                    }
+                } catch {
+                    if activeDetailItem?.stableUid == targetUid {
+                        detailLoadingTorrents = false
+                        if item.type != "anime" || detailAni == nil {
+                            showToast("Не удалось загрузить раздачи: \(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func updateShikiRate(shikiId: String, status: String?, score: Int?) {
+        Task {
+            do {
+                let res = try await api.updateShikiRate(shikiId: shikiId, status: status, score: score)
+                detailShikiRate = res
+                showToast("Shikimori обновлён")
+            } catch {
+                showToast(error.localizedDescription)
+            }
         }
     }
 
@@ -205,18 +413,25 @@ final class MainViewModel: ObservableObject {
 
     func toggleFavorite(_ item: CatalogItem) {
         Task {
-            if let fav = try? await api.toggleFavorite(item) {
-                favorites = (try? await api.fetchFavorites()) ?? favorites
-                showToast(fav ? "Добавлено в избранное" : "Удалено из избранного")
+            do {
+                let res = try await api.toggleFavorite(item)
+                if let list = res.items {
+                    favorites = list
+                } else {
+                    favorites = (try? await api.fetchFavorites()) ?? favorites
+                }
+                showToast((res.favorited ?? false) ? "Добавлено в Избранное" : "Убрано из Избранного")
+            } catch {
+                showToast(error.localizedDescription)
             }
         }
     }
 
-    func sendToTv(_ item: CatalogItem) {
+    func sendToTv(_ item: CatalogItem, release: TorrentRelease? = nil) {
         Task {
             do {
-                try await api.sendToTv(item: item)
-                showToast("Добавлено в медиатеку ТВ")
+                try await api.sendToTv(item: item, release: release)
+                showToast("Добавлено в медиатеку ТВ (.strm)")
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -226,7 +441,8 @@ final class MainViewModel: ObservableObject {
     func quickPlayBestTorrent(_ item: CatalogItem, torrents: [TorrentRelease]) {
         guard !torrents.isEmpty else { return }
         let non3d = torrents.filter { !($0.is_3d ?? false) }
-        let pool = non3d.filter { ($0.seeders ?? 0) > 0 }.isEmpty ? (non3d.isEmpty ? torrents : non3d) : non3d.filter { ($0.seeders ?? 0) > 0 }
+        let seeded = non3d.filter { ($0.seeders ?? 0) > 0 }
+        let pool = seeded.isEmpty ? (non3d.isEmpty ? torrents : non3d) : seeded
         let dv = defaultVoice.lowercased()
         let dq = defaultQuality.lowercased()
         guard let best = pool.max(by: { a, b in
@@ -249,16 +465,149 @@ final class MainViewModel: ObservableObject {
     }
 
     func openTorrent(_ item: CatalogItem, release: TorrentRelease, autoPlayMulti: Bool = false) {
+        guard !openingTorrent else { return }
+        activeTorrentMeta = release
+        openingTorrent = true
         startingPlay = true
         Task {
             do {
                 let pack = try await api.openTorrent(release: release, item: item)
+                openingTorrent = false
                 detailPack = pack
-                if (pack.files.count == 1 || autoPlayMulti), let first = pack.files.first {
-                    await startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: first, audioIdx: -1, seekSec: 0.0, quality: "auto")
+                if pack.files.isEmpty {
+                    startingPlay = false
+                    showToast("Видеофайлы в раздаче не найдены")
+                } else if (pack.files.count == 1 || autoPlayMulti), let first = pack.files.first {
+                    await startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: first, audioIdx: -1, seekSec: 0.0, quality: "auto", torrentMeta: release)
                 } else {
                     startingPlay = false
                 }
+            } catch {
+                openingTorrent = false
+                startingPlay = false
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func downloadTorrentRelease(_ item: CatalogItem, release: TorrentRelease) {
+        guard !openingTorrent else { return }
+        activeTorrentMeta = release
+        openingTorrent = true
+        Task {
+            do {
+                let pack = try await api.openTorrent(release: release, item: item)
+                openingTorrent = false
+                detailPack = pack
+                if pack.files.count == 1, let first = pack.files.first {
+                    downloadTorrentFile(item, hash: pack.hash, file: first, extraSubtitle: release.quality ?? "")
+                } else if pack.files.isEmpty {
+                    showToast("Видеофайлы в раздаче не найдены")
+                } else {
+                    showToast("Выберите серии для скачивания в списке файлов выше")
+                }
+            } catch {
+                openingTorrent = false
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func downloadTorrentFile(_ item: CatalogItem, hash: String, file: TorrentFileEntry, extraSubtitle: String = "") {
+        let dlId = "tor:\(hash):\(file.id)"
+        let subLbl = !extraSubtitle.isEmpty ? extraSubtitle : (file.episode != nil ? "Серия \(file.episode!)" : file.name)
+        let added = offline.enqueue(
+            id: dlId,
+            groupKey: item.stableUid,
+            uid: item.stableUid,
+            title: item.displayTitle,
+            subtitle: subLbl,
+            type: item.type ?? "movie",
+            episodeNum: file.episode ?? 0,
+            mode: "torrent",
+            hash: hash,
+            fileId: file.id,
+            posterUrl: item.nonEmptyPoster ?? ""
+        )
+        showToast(added ? "Добавлено в Загрузки" : "Уже скачано или в очереди")
+    }
+
+    func downloadLocalItem(_ item: CatalogItem, playId: String, subtitle: String = "", episodeNum: Int = 0) {
+        let dlId = "loc:\(playId)"
+        let added = offline.enqueue(
+            id: dlId,
+            groupKey: item.stableUid,
+            uid: item.stableUid,
+            title: item.displayTitle,
+            subtitle: subtitle,
+            type: item.type ?? "movie",
+            episodeNum: episodeNum,
+            mode: "local",
+            itemId: playId,
+            posterUrl: item.nonEmptyPoster ?? ""
+        )
+        showToast(added ? "Добавлено в Загрузки" : "Уже скачано или в очереди")
+    }
+
+    func playLocalItem(
+        _ parentItem: CatalogItem,
+        playId: String,
+        subtitle: String,
+        episodeNum: Int?,
+        allEpisodes: [JellyfinItem] = [],
+        epIndex: Int = 0,
+        audioIdx: Int? = nil,
+        resumeSec: Double = 0.0
+    ) {
+        startingPlay = true
+        Task {
+            do {
+                let info = try await api.fetchLocalPlaybackInfo(itemId: playId)
+                startingPlay = false
+                guard let src = info.MediaSources?.first, let srcId = src.Id else {
+                    showToast("Источник воспроизведения не найден")
+                    return
+                }
+                let audioStreams = (src.MediaStreams ?? []).filter { $0.`Type` == "Audio" }
+                let savedAudio = store.titleAudioPref(parentItem.stableUid)
+                let effAudio = audioIdx ?? savedAudio.flatMap { sa in audioStreams.contains(where: { $0.Index == sa }) ? sa : nil }
+                let dur = Double(src.RunTimeTicks ?? 0) / 10_000_000.0
+                let url = api.buildLocalStreamUrl(itemId: playId, mediaSourceId: srcId, audioIndex: effAudio)
+                playerLaunch = PlayerLaunch(
+                    item: parentItem,
+                    mode: "local",
+                    streamUrl: url,
+                    title: parentItem.displayTitle,
+                    subtitle: subtitle,
+                    episodeNum: episodeNum,
+                    durationSec: dur,
+                    resumePosSec: resumeSec,
+                    seekOffsetSec: 0.0,
+                    sessionId: "",
+                    audioIndex: 0,
+                    subIndex: -1,
+                    audioTracks: [],
+                    subtitleTracks: [],
+                    aniliberty: nil,
+                    aniIndex: 0,
+                    aniQuality: "1080p",
+                    torrentHash: "",
+                    torrentFiles: [],
+                    torrentFileId: nil,
+                    torrentFileName: "",
+                    torrentMeta: nil,
+                    transcodeQuality: "auto",
+                    localPlayId: playId,
+                    localMediaSourceId: srcId,
+                    localAudioStreamIndex: effAudio ?? audioStreams.first?.Index,
+                    localAudioStreams: audioStreams,
+                    localEpisodes: allEpisodes,
+                    localEpIndex: epIndex,
+                    offlineId: "",
+                    offlineSubPath: "",
+                    offlineGroup: [],
+                    offlineIndex: 0
+                )
             } catch {
                 startingPlay = false
                 showToast(error.localizedDescription)
@@ -271,14 +620,19 @@ final class MainViewModel: ObservableObject {
         let ep = src.episodes[index]
         let q = quality ?? aniQuality
         let url = ep.streams[q] ?? ep.streams["1080p"] ?? ep.streams["720p"] ?? ep.streams.values.first ?? ""
-        guard !url.isEmpty else { return }
+        guard !url.isEmpty else {
+            showToast("Поток серии не найден")
+            return
+        }
         let activeQ = ep.streams.first(where: { $0.value == url })?.key ?? q
+        let epTitle = (ep.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let subText = "Серия \(ep.ordinal)" + (epTitle.isEmpty || epTitle.lowercased().contains("серия") ? "" : " · \(epTitle)")
         playerLaunch = PlayerLaunch(
             item: item,
             mode: "aniliberty",
             streamUrl: url,
             title: item.displayTitle,
-            subtitle: "Серия \(ep.ordinal)" + ((ep.name ?? "").isEmpty ? "" : " · \(ep.name!)"),
+            subtitle: subText,
             episodeNum: ep.ordinal,
             durationSec: 0.0,
             resumePosSec: resumeSec,
@@ -294,7 +648,15 @@ final class MainViewModel: ObservableObject {
             torrentHash: "",
             torrentFiles: [],
             torrentFileId: nil,
+            torrentFileName: "",
+            torrentMeta: nil,
             transcodeQuality: "auto",
+            localPlayId: "",
+            localMediaSourceId: "",
+            localAudioStreamIndex: nil,
+            localAudioStreams: [],
+            localEpisodes: [],
+            localEpIndex: 0,
             offlineId: "",
             offlineSubPath: "",
             offlineGroup: [],
@@ -302,7 +664,18 @@ final class MainViewModel: ObservableObject {
         )
     }
 
-    func startTorrentPlayback(item: CatalogItem, hash: String, files: [TorrentFileEntry], file: TorrentFileEntry, audioIdx: Int = -1, seekSec: Double = 0.0, quality: String = "auto") async {
+    func startTorrentPlayback(
+        item: CatalogItem,
+        hash: String,
+        files: [TorrentFileEntry],
+        file: TorrentFileEntry,
+        audioIdx: Int = -1,
+        seekSec: Double = 0.0,
+        quality: String = "auto",
+        torrentMeta: TorrentRelease? = nil
+    ) async {
+        let resolvedMeta = torrentMeta ?? activeTorrentMeta
+        if torrentMeta != nil { activeTorrentMeta = torrentMeta }
         startingPlay = true
         let resolvedAudio = audioIdx >= 0 ? audioIdx : (store.titleAudioPref(item.stableUid) ?? -1)
         do {
@@ -320,7 +693,10 @@ final class MainViewModel: ObservableObject {
             var subIdx = savedSub ?? -1
             let sTracks = st.subtitle_tracks ?? []
             if savedSub == nil && preferOrigSub && !sTracks.isEmpty {
-                let ruTrack = sTracks.first { ($0.displayLabel + " " + ($0.language ?? "")).lowercased().contains("ru") || ($0.displayLabel).lowercased().contains("рус") }
+                let ruTrack = sTracks.first {
+                    let s = ($0.displayLabel + " " + $0.resolvedLang).lowercased()
+                    return s.contains("ru") || s.contains("рус")
+                }
                 subIdx = (ruTrack ?? sTracks[0]).resolvedIndex
             }
             if subIdx >= 0 && !sTracks.contains(where: { $0.resolvedIndex == subIdx }) {
@@ -334,7 +710,7 @@ final class MainViewModel: ObservableObject {
                 subtitle: file.episode != nil ? "Серия \(file.episode!)" : file.name,
                 episodeNum: file.episode,
                 durationSec: st.duration ?? 0.0,
-                resumePosSec: 0.0,
+                resumePosSec: seekSec,
                 seekOffsetSec: st.seek_offset ?? seekSec,
                 sessionId: st.session_id ?? "",
                 audioIndex: st.audio_index ?? 0,
@@ -347,7 +723,15 @@ final class MainViewModel: ObservableObject {
                 torrentHash: hash,
                 torrentFiles: files,
                 torrentFileId: file.id,
+                torrentFileName: file.name,
+                torrentMeta: resolvedMeta,
                 transcodeQuality: st.transcode_quality ?? quality,
+                localPlayId: "",
+                localMediaSourceId: "",
+                localAudioStreamIndex: nil,
+                localAudioStreams: [],
+                localEpisodes: [],
+                localEpIndex: 0,
                 offlineId: "",
                 offlineSubPath: "",
                 offlineGroup: [],
@@ -385,7 +769,15 @@ final class MainViewModel: ObservableObject {
             torrentHash: "",
             torrentFiles: [],
             torrentFileId: nil,
+            torrentFileName: "",
+            torrentMeta: nil,
             transcodeQuality: "auto",
+            localPlayId: "",
+            localMediaSourceId: "",
+            localAudioStreamIndex: nil,
+            localAudioStreams: [],
+            localEpisodes: [],
+            localEpIndex: 0,
             offlineId: entry.id,
             offlineSubPath: subPath,
             offlineGroup: sorted,
@@ -394,21 +786,125 @@ final class MainViewModel: ObservableObject {
     }
 
     func resumeContinue(_ cw: ContinueWatchingEntry) {
-        guard let it = cw.item ?? Optional(CatalogItem(uid: cw.uid, id: cw.uid, type: "movie", title: cw.resolvedTitle)) else { return }
+        let it = cw.item ?? CatalogItem(uid: cw.uid, id: cw.uid, type: "movie", title: cw.resolvedTitle)
+        let posSec = max(0.0, cw.resolvedPos)
+        let pb = cw.playback
+
         if cw.mode == "aniliberty" {
+            startingPlay = true
             Task {
-                if let src = try? await api.fetchSources(it, mode: "fast"), let ani = src.aniliberty {
-                    playAniLiberty(it, src: ani, index: cw.playback?.ani_index ?? 0, quality: cw.playback?.ani_quality, resumeSec: cw.resolvedPos)
+                if let src = try? await api.fetchSources(it, mode: "fast"), let ani = src.aniliberty, !ani.episodes.isEmpty {
+                    startingPlay = false
+                    let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
+                    let idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                    playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                 } else {
+                    startingPlay = false
+                    showToast("AniLiberty поток не найден — выберите источник вручную")
                     openDetail(it)
                 }
             }
-        } else if cw.mode == "torrent", let h = cw.playback?.tor_hash, !h.isEmpty {
-            let f = TorrentFileEntry(id: cw.playback?.tor_file_id ?? 1, name: cw.playback?.tor_file_name ?? it.displayTitle, size: 0, season: nil, episode: cw.episode_num)
-            Task {
-                await startTorrentPlayback(item: it, hash: h, files: [f], file: f, audioIdx: cw.playback?.tor_audio_index ?? -1, seekSec: cw.resolvedPos)
+            return
+        }
+
+        if cw.mode == "local" || !(it.local_id ?? "").isEmpty {
+            let locId = it.local_id ?? ""
+            guard !locId.isEmpty else {
+                openDetail(it)
+                return
             }
-        } else {
+            startingPlay = true
+            Task {
+                if it.type != "movie", let eps = try? await api.fetchLocalEpisodes(seriesId: locId), !eps.isEmpty {
+                    let epIdx = cw.episode_num.flatMap { n in eps.firstIndex(where: { $0.IndexNumber == n }) } ?? 0
+                    let target = eps[epIdx]
+                    let epSub = (cw.subtitle ?? "").isEmpty ? "Серия \(target.IndexNumber ?? (epIdx + 1))" : cw.subtitle!
+                    playLocalItem(it, playId: target.id, subtitle: epSub, episodeNum: target.IndexNumber, allEpisodes: eps, epIndex: epIdx, resumeSec: posSec)
+                } else {
+                    playLocalItem(it, playId: locId, subtitle: cw.subtitle ?? it.typeDisplay, episodeNum: cw.episode_num, resumeSec: posSec)
+                }
+            }
+            return
+        }
+
+        // Torrent mode: fast hash+fileId or cold magnet/dl fallback
+        let savedHash = cw.resolvedTorrentHash
+        let savedFileId = cw.resolvedTorrentFileId
+        let savedName = !(pb?.tor_file_name ?? "").isEmpty ? pb!.tor_file_name! : (cw.subtitle ?? it.displayTitle)
+        let relMeta: TorrentRelease? = (!(pb?.tor_magnet ?? "").isEmpty || !(pb?.tor_dl_url ?? "").isEmpty || !savedHash.isEmpty)
+            ? TorrentRelease(
+                title: (pb?.tor_title ?? "").isEmpty ? it.displayTitle : pb!.tor_title!,
+                magnet_url: pb?.tor_magnet,
+                download_url: pb?.tor_dl_url,
+                info_hash: savedHash
+            )
+            : nil
+
+        startingPlay = true
+        Task {
+            if !savedHash.isEmpty, let fid = savedFileId {
+                let quickFile = TorrentFileEntry(id: fid, name: savedName, path: nil, size: 0, season: nil, episode: cw.episode_num)
+                if let st = try? await api.startTorrentStream(
+                    hash: savedHash,
+                    fileId: fid,
+                    audioIndex: pb?.tor_audio_index ?? -1,
+                    seekSec: posSec,
+                    quality: "auto",
+                    preferVoice: defaultVoice,
+                    preferOrigSub: preferOrigSub
+                ) {
+                    startingPlay = false
+                    playerLaunch = PlayerLaunch(
+                        item: it,
+                        mode: "torrent",
+                        streamUrl: api.resolveUrl(st.url),
+                        title: it.displayTitle,
+                        subtitle: (cw.subtitle ?? "").isEmpty ? quickFile.name : cw.subtitle!,
+                        episodeNum: cw.episode_num,
+                        durationSec: st.duration ?? 0.0,
+                        resumePosSec: posSec,
+                        seekOffsetSec: st.seek_offset ?? posSec,
+                        sessionId: st.session_id ?? "",
+                        audioIndex: st.audio_index ?? 0,
+                        subIndex: st.subtitle_tracks?.first?.resolvedIndex ?? -1,
+                        audioTracks: st.audio_tracks ?? [],
+                        subtitleTracks: st.subtitle_tracks ?? [],
+                        aniliberty: nil,
+                        aniIndex: 0,
+                        aniQuality: "1080p",
+                        torrentHash: savedHash,
+                        torrentFiles: [quickFile],
+                        torrentFileId: fid,
+                        torrentFileName: quickFile.name,
+                        torrentMeta: relMeta,
+                        transcodeQuality: st.transcode_quality ?? "auto",
+                        localPlayId: "",
+                        localMediaSourceId: "",
+                        localAudioStreamIndex: nil,
+                        localAudioStreams: [],
+                        localEpisodes: [],
+                        localEpIndex: 0,
+                        offlineId: "",
+                        offlineSubPath: "",
+                        offlineGroup: [],
+                        offlineIndex: 0
+                    )
+                    return
+                }
+            }
+
+            if let meta = relMeta, (!(meta.magnet_url ?? "").isEmpty || !(meta.download_url ?? "").isEmpty),
+               let pack = try? await api.openTorrent(release: meta, item: it), !pack.files.isEmpty {
+                let target = savedFileId.flatMap { id in pack.files.first(where: { $0.id == id }) }
+                    ?? pack.files.first(where: { $0.name == savedName })
+                    ?? cw.episode_num.flatMap { epN in pack.files.first(where: { $0.episode == epN }) }
+                    ?? pack.files[0]
+                await startTorrentPlayback(item: it, hash: pack.hash, files: pack.files, file: target, audioIdx: pb?.tor_audio_index ?? -1, seekSec: posSec, torrentMeta: meta)
+                return
+            }
+
+            startingPlay = false
+            showToast("Выберите раздачу — сохранённый поток недоступен")
             openDetail(it)
         }
     }
@@ -416,6 +912,9 @@ final class MainViewModel: ObservableObject {
     func saveProgress(_ launch: PlayerLaunch, pos: Double, dur: Double) {
         if launch.mode == "offline" {
             offline.updateResumePos(launch.offlineId, pos: pos, dur: dur)
+            return
+        }
+        if launch.mode == "local" {
             return
         }
         Task {
@@ -428,9 +927,21 @@ final class MainViewModel: ObservableObject {
                 duration: dur,
                 torrentHash: launch.torrentHash,
                 torrentFileId: launch.torrentFileId,
-                aniIndex: launch.mode == "aniliberty" ? launch.aniIndex : nil,
-                aniQuality: launch.mode == "aniliberty" ? launch.aniQuality : nil
+                torrentFileName: launch.torrentFileName,
+                audioIndex: launch.audioIndex,
+                torrentMeta: launch.torrentMeta,
+                aniIndex: launch.aniIndex,
+                aniQuality: launch.aniQuality
             )
+            let shikiId = launch.item.shikiIdText.isEmpty ? detailResolvedShikiId : launch.item.shikiIdText
+            if launch.item.type == "anime", !shikiId.isEmpty, dur > 30, (pos / dur) >= 0.78 {
+                let epNum = launch.episodeNum ?? 1
+                let markKey = "\(shikiId):\(epNum)"
+                if !shikiMarkedKeys.contains(markKey) {
+                    shikiMarkedKeys.insert(markKey)
+                    await api.markShikiEpisode(shikiId: shikiId, episode: epNum, title: launch.item.displayTitle)
+                }
+            }
         }
     }
 
@@ -456,7 +967,7 @@ final class MainViewModel: ObservableObject {
                         episodeNum: ep.ordinal,
                         mode: "aniliberty",
                         url: url,
-                        posterUrl: launch.item.poster ?? "",
+                        posterUrl: launch.item.nonEmptyPoster ?? "",
                         quality: launch.aniQuality
                     )
                     showToast("Умный офлайн: качаем серию \(ep.ordinal)")
@@ -537,7 +1048,7 @@ final class MainViewModel: ObservableObject {
                 }
             }
         } else if h.mode == "torrent", let hash = h.playback?.hash, !hash.isEmpty {
-            let f = TorrentFileEntry(id: h.playback?.file_id ?? 1, name: h.playback?.title ?? it.displayTitle, size: 0, season: nil, episode: h.episode_num)
+            let f = TorrentFileEntry(id: h.playback?.file_id ?? 1, name: h.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: h.episode_num)
             Task {
                 await startTorrentPlayback(item: it, hash: hash, files: [f], file: f, seekSec: h.position_sec ?? 0.0)
             }
@@ -573,7 +1084,7 @@ final class MainViewModel: ObservableObject {
                         playAniLiberty(it, src: ani, index: st.playback?.ani_index ?? 0, quality: st.playback?.ani_quality, resumeSec: st.position_sec ?? 0.0)
                     }
                 } else if st.mode == "torrent", let h = st.playback?.hash, !h.isEmpty {
-                    let f = TorrentFileEntry(id: st.playback?.file_id ?? 1, name: st.playback?.title ?? it.displayTitle, size: 0, season: nil, episode: st.episode_num)
+                    let f = TorrentFileEntry(id: st.playback?.file_id ?? 1, name: st.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: st.episode_num)
                     await startTorrentPlayback(item: it, hash: h, files: [f], file: f, seekSec: st.position_sec ?? 0.0)
                 }
             } catch {

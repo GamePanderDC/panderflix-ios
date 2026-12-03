@@ -11,7 +11,7 @@ struct RootContentView: View {
                 LoginView()
             }
 
-            if vm.startingPlay {
+            if vm.startingPlay || vm.openingTorrent {
                 ZStack {
                     Color.black.opacity(0.60).ignoresSafeArea()
                     LiquidGlassCard(cornerRadius: 20) {
@@ -19,7 +19,7 @@ struct RootContentView: View {
                             ProgressView()
                                 .tint(PfColors.accent)
                                 .scaleEffect(1.2)
-                            Text("Запуск потока…")
+                            Text(vm.openingTorrent ? "Загружаем файлы раздачи…" : "Запуск потока…")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.white)
                         }
@@ -40,8 +40,8 @@ struct RootContentView: View {
                         .padding(.vertical, 10)
                         .background(.ultraThinMaterial, in: Capsule())
                         .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-                        .padding(.bottom, vm.isLoggedIn ? 86 : 36)
+                        .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                        .padding(.bottom, vm.isLoggedIn ? 88 : 36)
                 }
                 .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -68,7 +68,7 @@ struct LoginView: View {
     @State private var serverUrl: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
-    @State private var inviteCode: String = ""
+    @State private var confirmPassword: String = ""
     @State private var isRegisterMode: Bool = false
     @State private var loading: Bool = false
     @State private var errorText: String? = nil
@@ -125,9 +125,7 @@ struct LoginView: View {
                             AuthField(title: "Пароль", text: $password, placeholder: "••••••••", isSecure: true)
 
                             if isRegisterMode {
-                                AuthField(title: "Инвайт-код", text: $inviteCode, placeholder: "Код приглашения", isSecure: false)
-                                    .textInputAutocapitalization(.characters)
-                                    .autocorrectionDisabled()
+                                AuthField(title: "Повторите пароль", text: $confirmPassword, placeholder: "••••••••", isSecure: true)
                             }
 
                             if let err = errorText, !err.isEmpty {
@@ -172,6 +170,10 @@ struct LoginView: View {
 
     private func submit() {
         errorText = nil
+        if isRegisterMode && password != confirmPassword {
+            errorText = "Пароли не совпадают"
+            return
+        }
         loading = true
         let srv = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let usr = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -179,7 +181,7 @@ struct LoginView: View {
             defer { loading = false }
             do {
                 if isRegisterMode {
-                    try await vm.register(server: srv, user: usr, pass: password, invite: inviteCode.trimmingCharacters(in: .whitespacesAndNewlines))
+                    try await vm.register(server: srv, user: usr, pass: password, confirm: confirmPassword)
                 } else {
                     try await vm.login(server: srv, user: usr, pass: password)
                 }
@@ -251,27 +253,29 @@ struct MainTabView: View {
                     switch vm.selectedTab {
                     case .home:
                         HomeView()
+                    case .local:
+                        LocalLibraryView()
+                    case .downloads:
+                        DownloadsView()
                     case .search:
                         SearchView()
                     case .favorites:
                         FavoritesView()
-                    case .downloads:
-                        DownloadsView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Floating Liquid Glass Tab Bar
-                HStack(spacing: 4) {
+                // Floating 5-tab Liquid Glass Pill Bar (matching Android)
+                HStack(spacing: 2) {
                     ForEach(AppTab.allCases, id: \.self) { tab in
                         let selected = vm.selectedTab == tab
                         Button {
-                            vm.selectedTab = tab
+                            vm.selectTab(tab)
                         } label: {
                             VStack(spacing: 3) {
                                 ZStack(alignment: .topTrailing) {
                                     Image(systemName: tab.icon)
-                                        .font(.system(size: 18, weight: selected ? .bold : .medium))
+                                        .font(.system(size: 16.5, weight: selected ? .bold : .medium))
                                     if tab == .downloads {
                                         let activeCnt = vm.offline.entries.filter { $0.status == "DOWNLOADING" || $0.status == "PREPARING" || $0.status == "QUEUED" }.count
                                         if activeCnt > 0 {
@@ -285,7 +289,8 @@ struct MainTabView: View {
                                     }
                                 }
                                 Text(tab.rawValue)
-                                    .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                                    .lineLimit(1)
                             }
                             .foregroundStyle(selected ? .white : PfColors.textSecondary)
                             .frame(maxWidth: .infinity)
@@ -297,12 +302,12 @@ struct MainTabView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
                 .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.bottom, 10)
             }
         }
@@ -316,21 +321,32 @@ struct HomeView: View {
     @State private var showProfileSheet = false
     @State private var showPartySheet = false
     @State private var partyCodeInput = ""
+    @State private var heroIndex: Int = 0
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 // Header
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PanderFlix")
-                            .font(.system(size: 26, weight: .heavy))
+                            .font(.system(size: 25, weight: .heavy))
                             .foregroundStyle(.white)
                         Text(vm.username.isEmpty ? "Онлайн-кинотеатр" : "Профиль: \(vm.username)")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(PfColors.textSecondary)
+                            .lineLimit(1)
                     }
                     Spacer()
+
+                    if vm.rollingRandom {
+                        ProgressView()
+                            .tint(PfColors.accent)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    } else {
+                        IconCircleButton(icon: "dice.fill") { vm.rollRandomTitle() }
+                    }
                     IconCircleButton(icon: "person.2.fill") { showPartySheet = true }
                     IconCircleButton(icon: "slider.horizontal.3") { showProfileSheet = true }
                     IconCircleButton(icon: "rectangle.portrait.and.arrow.right") { vm.logout() }
@@ -364,25 +380,72 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
 
-                // Hero Slider
+                // Hero Slider (cleanly separated dots BELOW card — never overlapping overview!)
                 if !vm.heroSlides.isEmpty {
-                    TabView {
-                        ForEach(vm.heroSlides.prefix(8), id: \.stableUid) { slide in
-                            HeroSlideCard(item: slide, api: vm.api) {
-                                vm.openDetail(slide)
+                    let slideCount = min(8, vm.heroSlides.count)
+                    VStack(spacing: 10) {
+                        TabView(selection: $heroIndex) {
+                            ForEach(0..<slideCount, id: \.self) { idx in
+                                let slide = vm.heroSlides[idx]
+                                HeroSlideCard(item: slide, api: vm.api) {
+                                    vm.openDetail(slide)
+                                }
+                                .padding(.horizontal, 16)
+                                .tag(idx)
                             }
-                            .padding(.horizontal, 16)
+                        }
+                        .frame(height: 256)
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+
+                        if slideCount > 1 {
+                            HStack(spacing: 8) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        heroIndex = heroIndex == 0 ? (slideCount - 1) : (heroIndex - 1)
+                                    }
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+
+                                HStack(spacing: 5) {
+                                    ForEach(0..<slideCount, id: \.self) { i in
+                                        Capsule()
+                                            .fill(i == heroIndex ? PfColors.accent : Color.white.opacity(0.28))
+                                            .frame(width: i == heroIndex ? 18 : 6, height: 6)
+                                            .animation(.easeInOut(duration: 0.2), value: heroIndex)
+                                    }
+                                }
+
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        heroIndex = (heroIndex + 1) % slideCount
+                                    }
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                     }
-                    .frame(height: 230)
-                    .tabViewStyle(.page(indexDisplayMode: .automatic))
                 } else if vm.homeLoading {
                     HStack {
                         Spacer()
                         ProgressView().tint(PfColors.accent)
                         Spacer()
                     }
-                    .frame(height: 160)
+                    .frame(height: 180)
                 }
 
                 // Continue Watching
@@ -413,29 +476,31 @@ struct HomeView: View {
 
                 // Catalog Sections
                 ForEach(vm.homeSections) { section in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(section.title)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
+                    if !section.items.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(section.title)
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(section.items, id: \.stableUid) { item in
-                                    Button {
-                                        vm.openDetail(item)
-                                    } label: {
-                                        PosterCardView(item: item, api: vm.api, width: 122)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(section.items, id: \.stableUid) { item in
+                                        Button {
+                                            vm.openDetail(item)
+                                        } label: {
+                                            PosterCardView(item: item, api: vm.api, width: 122)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                                .padding(.horizontal, 16)
                             }
-                            .padding(.horizontal, 16)
                         }
                     }
                 }
             }
-            .padding(.bottom, 96)
+            .padding(.bottom, 98)
         }
         .refreshable {
             await vm.refreshHome()
@@ -461,9 +526,9 @@ private struct IconCircleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
+                .frame(width: 36, height: 36)
                 .background(.ultraThinMaterial, in: Circle())
                 .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
         }
@@ -479,15 +544,11 @@ private struct HeroSlideCard: View {
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .bottomLeading) {
-                AsyncImage(url: api.resolveImageUrl(item.backdrop ?? item.poster, width: 780)) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().scaledToFill()
-                    default:
-                        Color.white.opacity(0.08)
-                    }
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 220, maxHeight: 220)
+                FallbackAsyncImage(
+                    primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 780),
+                    fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 500)
+                )
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 252, maxHeight: 252)
                 .clipped()
 
                 LinearGradient(
@@ -498,19 +559,19 @@ private struct HeroSlideCard: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text(item.typeDisplay.uppercased())
+                        Text("ОНЛАЙН · \(item.typeDisplay.uppercased())")
                             .font(.system(size: 10, weight: .heavy))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(PfColors.accent.opacity(0.85), in: Capsule())
+                            .background(PfColors.accent.opacity(0.88), in: Capsule())
 
                         if !item.yearText.isEmpty {
                             Text(item.yearText)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.85))
                         }
-                        if !item.ratingText.isEmpty {
+                        if item.numericRating > 0.0 {
                             HStack(spacing: 3) {
                                 Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow)
                                 Text(item.ratingText).font(.system(size: 12, weight: .bold))
@@ -520,20 +581,30 @@ private struct HeroSlideCard: View {
                     }
 
                     Text(item.displayTitle)
-                        .font(.system(size: 20, weight: .heavy))
+                        .font(.system(size: 19, weight: .heavy))
                         .foregroundStyle(.white)
                         .lineLimit(2)
 
                     if let ov = item.overview, !ov.isEmpty {
                         Text(ov)
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.76))
                             .lineLimit(2)
                     }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
+                        Text("Открыть").font(.system(size: 12.5, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(PfColors.accent.opacity(0.88), in: Capsule())
+                    .padding(.top, 2)
                 }
                 .padding(16)
             }
-            .frame(height: 220)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 252, maxHeight: 252)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
         }
@@ -548,22 +619,25 @@ private struct ContinueCard: View {
     let onDelete: () -> Void
 
     var body: some View {
+        let item = entry.item ?? CatalogItem(uid: entry.uid, id: entry.uid, type: "movie", title: entry.resolvedTitle)
         Button(action: onTap) {
             ZStack(alignment: .topTrailing) {
                 VStack(alignment: .leading, spacing: 6) {
                     ZStack(alignment: .bottomLeading) {
-                        AsyncImage(url: api.resolveImageUrl(entry.item?.backdrop ?? entry.item?.poster, width: 400)) { phase in
-                            switch phase {
-                            case .success(let img): img.resizable().scaledToFill()
-                            default: Color.white.opacity(0.08)
-                            }
-                        }
-                        .frame(width: 196, height: 110)
+                        FallbackAsyncImage(
+                            primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 480),
+                            fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400)
+                        )
+                        .frame(width: 206, height: 116)
                         .clipped()
 
-                        LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.25), .black.opacity(0.88)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
 
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 5) {
                                 Image(systemName: "play.circle.fill")
                                     .font(.system(size: 16))
@@ -576,43 +650,148 @@ private struct ContinueCard: View {
                             let pct = min(1.0, max(0.04, entry.resolvedPos / dur))
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.white.opacity(0.25))
+                                    Capsule().fill(Color.white.opacity(0.28))
                                     Capsule().fill(PfColors.accent).frame(width: g.size.width * pct)
                                 }
                             }
                             .frame(height: 3.5)
                         }
-                        .padding(8)
+                        .padding(9)
                     }
-                    .frame(width: 196, height: 110)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.15), lineWidth: 1))
+                    .frame(width: 206, height: 116)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
 
                     Text(entry.resolvedTitle)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .frame(width: 196, alignment: .leading)
+                        .frame(width: 206, alignment: .leading)
 
                     if let sub = entry.subtitle, !sub.isEmpty {
                         Text(sub)
                             .font(.system(size: 11))
                             .foregroundStyle(PfColors.textSecondary)
                             .lineLimit(1)
-                            .frame(width: 196, alignment: .leading)
+                            .frame(width: 206, alignment: .leading)
                     }
                 }
 
                 Button(action: onDelete) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(.white.opacity(0.85), .black.opacity(0.55))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 0.75))
                 }
                 .buttonStyle(.plain)
-                .padding(6)
+                .padding(7)
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Local Jellyfin Library
+
+struct LocalLibraryView: View {
+    @EnvironmentObject var vm: MainViewModel
+    private let cols = [
+        GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 12)
+    ]
+
+    private var filteredItems: [CatalogItem] {
+        let q = vm.localQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return vm.localItems.filter { it in
+            let catOk = vm.localCategory == "all" || it.local_cat == vm.localCategory
+            let qOk = q.isEmpty || it.displayTitle.lowercased().contains(q) || (it.original_title ?? "").lowercased().contains(q)
+            return catOk && qOk
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Локальная библиотека")
+                    .font(.system(size: 24, weight: .heavy))
+                    .foregroundStyle(.white)
+                Spacer()
+                IconCircleButton(icon: "arrow.clockwise") {
+                    Task { await vm.refreshLocalLibrary() }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+
+            let allCnt = vm.localItems.count
+            let movCnt = vm.localItems.filter { $0.local_cat == "movies" }.count
+            let serCnt = vm.localItems.filter { $0.local_cat == "series" }.count
+            let aniCnt = vm.localItems.filter { $0.local_cat == "anime" }.count
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    FilterChip(title: "Все (\(allCnt))", active: vm.localCategory == "all") { vm.localCategory = "all" }
+                    FilterChip(title: "Фильмы (\(movCnt))", active: vm.localCategory == "movies") { vm.localCategory = "movies" }
+                    FilterChip(title: "Сериалы (\(serCnt))", active: vm.localCategory == "series") { vm.localCategory = "series" }
+                    FilterChip(title: "Аниме (\(aniCnt))", active: vm.localCategory == "anime") { vm.localCategory = "anime" }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(PfColors.textSecondary)
+                TextField("Поиск по серверной медиатеке…", text: $vm.localQuery)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.white)
+                if !vm.localQuery.isEmpty {
+                    Button { vm.localQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(PfColors.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+            .padding(.horizontal, 16)
+
+            if vm.localLoading && !vm.localLoaded {
+                Spacer()
+                HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }
+                Spacer()
+            } else if filteredItems.isEmpty {
+                Spacer()
+                HStack {
+                    Spacer()
+                    Text("В этой категории пока пусто")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PfColors.textSecondary)
+                    Spacer()
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: cols, spacing: 14) {
+                        ForEach(filteredItems, id: \.stableUid) { item in
+                            Button {
+                                vm.openDetail(item)
+                            } label: {
+                                PosterCardView(item: item, api: vm.api, width: 108)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 98)
+                }
+                .refreshable {
+                    await vm.refreshLocalLibrary()
+                }
+            }
+        }
     }
 }
 
@@ -627,8 +806,15 @@ struct SearchView: View {
         GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 12)
     ]
 
+    private let searchTypes: [(key: String, label: String)] = [
+        ("all", "Всё"),
+        ("movies", "Фильмы"),
+        ("series", "Сериалы"),
+        ("anime", "Аниме"),
+    ]
+
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(PfColors.textSecondary)
@@ -666,37 +852,125 @@ struct SearchView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
 
-            if vm.searchLoading {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(searchTypes, id: \.key) { st in
+                        FilterChip(title: st.label, active: vm.searchType == st.key) {
+                            Task { await vm.runSearch(query: query, mediaType: st.key) }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count < 2 {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if !vm.localItems.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Рекомендации с вашего сервера")
+                                    .font(.system(size: 16.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        ForEach(vm.localItems.prefix(12), id: \.stableUid) { item in
+                                            Button { vm.openDetail(item) } label: {
+                                                PosterCardView(item: item, api: vm.api, width: 112)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+
+                        if !vm.onlineSuggestions.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("Онлайн-рекомендации")
+                                        .font(.system(size: 16.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Button {
+                                        vm.rebuildOnlineSuggestions()
+                                    } label: {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(PfColors.accent)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16)
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        ForEach(vm.onlineSuggestions, id: \.stableUid) { item in
+                                            Button { vm.openDetail(item) } label: {
+                                                PosterCardView(item: item, api: vm.api, width: 112)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 98)
+                }
+            } else if vm.searchLoading {
                 Spacer()
                 ProgressView().tint(PfColors.accent)
                 Spacer()
-            } else if vm.searchResults.isEmpty {
-                Spacer()
-                VStack(spacing: 8) {
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 38))
-                        .foregroundStyle(PfColors.textSecondary)
-                    Text(query.count < 2 ? "Введите название, актёра или режиссёра" : "Ничего не найдено")
-                        .font(.system(size: 14))
-                        .foregroundStyle(PfColors.textSecondary)
-                }
-                Spacer()
             } else {
-                ScrollView {
-                    LazyVGrid(columns: cols, spacing: 14) {
-                        ForEach(vm.searchResults, id: \.stableUid) { item in
-                            Button {
-                                vm.openDetail(item)
-                            } label: {
-                                PosterCardView(item: item, api: vm.api, width: 108)
-                            }
-                            .buttonStyle(.plain)
+                let localHits = vm.localItems.filter {
+                    $0.displayTitle.localizedCaseInsensitiveContains(trimmed) || ($0.original_title ?? "").localizedCaseInsensitiveContains(trimmed)
+                }
+                let merged: [CatalogItem] = {
+                    var seen = Set<String>()
+                    var list: [CatalogItem] = []
+                    for it in localHits + vm.searchResults {
+                        if !seen.contains(it.stableUid) {
+                            seen.insert(it.stableUid)
+                            list.append(it)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 96)
+                    return list
+                }()
+
+                if merged.isEmpty {
+                    Spacer()
+                    VStack(spacing: 8) {
+                        Image(systemName: "film.stack")
+                            .font(.system(size: 38))
+                            .foregroundStyle(PfColors.textSecondary)
+                        Text("Ничего не найдено")
+                            .font(.system(size: 14))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: cols, spacing: 14) {
+                            ForEach(merged, id: \.stableUid) { item in
+                                Button {
+                                    vm.openDetail(item)
+                                } label: {
+                                    PosterCardView(item: item, api: vm.api, width: 108)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 98)
+                    }
                 }
             }
+        }
+        .onAppear {
+            vm.ensureSearchSuggestions()
         }
     }
 }
@@ -751,7 +1025,7 @@ struct FavoritesView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, 98)
                 }
                 .refreshable {
                     await vm.refreshHome()
@@ -867,7 +1141,7 @@ struct DownloadsView: View {
                     }
                 }
             }
-            .padding(.bottom, 96)
+            .padding(.bottom, 98)
         }
     }
 }
@@ -958,14 +1232,12 @@ private struct ProfilePrefsSheet: View {
     @State private var quality: String = ""
     @State private var origSub: Bool = false
 
-    private let qualities = ["", "1080p", "4k", "720p"]
-
     var body: some View {
         LiquidGlassBackdrop {
             NavigationStack {
                 Form {
                     Section("Предпочтения подбора торрентов") {
-                        TextField("Озвучка (например: AniLiberty, HDRezka, Дубляж)", text: $voice)
+                        TextField("Озвучка (например: AniLibria, HDRezka, Дубляж)", text: $voice)
                         Picker("Качество", selection: $quality) {
                             Text("Авто").tag("")
                             Text("1080p").tag("1080p")
@@ -1044,129 +1316,152 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     let item: CatalogItem
 
-    @State private var torrentFilter: String = "all" // all | ru | 4k | 1080
+    @State private var torrentFilterQuality: String = "all"
+    @State private var torrentFilterVoice: String = "all"
+    @State private var packSeasonFilter: String = "all"
     private let aniQualities = ["1080p", "720p", "480p"]
 
-    private var filteredTorrents: [TorrentRelease] {
-        vm.detailTorrents.filter { r in
-            switch torrentFilter {
-            case "ru": return r.is_ru == true
-            case "4k": return (r.quality ?? "").lowercased().contains("4k") || (r.quality ?? "").lowercased().contains("2160")
-            case "1080": return (r.quality ?? "").lowercased().contains("1080")
-            default: return true
+    private var topVoices: [String] {
+        var counts: [String: Int] = [:]
+        for rel in vm.detailTorrents {
+            for v in rel.voices ?? [] where !v.isEmpty {
+                counts[v, default: 0] += 1
             }
+        }
+        return counts.sorted { $0.value > $1.value }.prefix(10).map { $0.key }
+    }
+
+    private var availableQualities: [String] {
+        ["4K", "1080p", "720p"].filter { q in
+            vm.detailTorrents.contains { ($0.quality ?? "") == q }
         }
     }
 
+    private var filteredTorrents: [TorrentRelease] {
+        vm.detailTorrents
+            .filter { r in
+                let qOk = torrentFilterQuality == "all" || (r.quality ?? "") == torrentFilterQuality
+                let vOk = torrentFilterVoice == "all" || (r.voices ?? []).contains(torrentFilterVoice)
+                return qOk && vOk
+            }
+            .sorted { a, b in
+                let a3d = a.is_3d ?? false
+                let b3d = b.is_3d ?? false
+                if a3d != b3d { return !a3d }
+                let aRu = a.is_ru ?? false
+                let bRu = b.is_ru ?? false
+                if aRu != bRu { return aRu }
+                return (a.seeders ?? 0) > (b.seeders ?? 0)
+            }
+    }
+
+    private var backdropUrl: URL? {
+        let raw = (vm.detailExtras?.backdrop?.isEmpty == false ? vm.detailExtras?.backdrop : nil)
+            ?? item.nonEmptyBackdrop
+        return vm.api.resolveImageUrl(raw, item: item, width: 780)
+    }
+
     var body: some View {
-        LiquidGlassBackdrop {
+        ZStack {
+            // Ambient full-screen blurred backdrop matching Android DetailScreen
+            LiquidGlassBackdrop {
+                if let bUrl = backdropUrl {
+                    FallbackAsyncImage(
+                        primaryUrl: bUrl,
+                        fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400)
+                    )
+                    .ignoresSafeArea()
+                    .blur(radius: 36)
+                    .opacity(0.30)
+                }
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Backdrop + Close + Poster Header
-                    ZStack(alignment: .topTrailing) {
-                        ZStack(alignment: .bottomLeading) {
-                            AsyncImage(url: vm.api.resolveImageUrl(vm.detailExtras?.backdrop ?? item.backdrop ?? item.poster, width: 780)) { phase in
-                                switch phase {
-                                case .success(let img): img.resizable().scaledToFill()
-                                default: Color.white.opacity(0.08)
-                                }
+                    // Clean Nav Bar
+                    HStack {
+                        GlassPillButton(title: "Назад", icon: "chevron.left") {
+                            dismiss()
+                        }
+                        Spacer()
+                        if vm.openingTorrent || vm.startingPlay {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(PfColors.accent)
+                                Text(vm.openingTorrent ? "Открываем…" : "Запуск…")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(PfColors.textSecondary)
                             }
-                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 240, maxHeight: 240)
-                            .clipped()
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
 
-                            LinearGradient(
-                                colors: [.clear, PfColors.bgTop.opacity(0.85), PfColors.bgTop],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                    // Liquid Glass Hero Card
+                    LiquidGlassCard(cornerRadius: 24) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(alignment: .top, spacing: 14) {
+                                FallbackAsyncImage(
+                                    primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
+                                    fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 400)
+                                )
+                                .frame(width: 112, height: 168)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.24), lineWidth: 1))
 
-                            HStack(alignment: .bottom, spacing: 14) {
-                                AsyncImage(url: vm.api.resolveImageUrl(item.poster, width: 400)) { phase in
-                                    switch phase {
-                                    case .success(let img): img.resizable().scaledToFill()
-                                    default: Color.white.opacity(0.1)
-                                    }
-                                }
-                                .frame(width: 96, height: 142)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.25), lineWidth: 1))
-
-                                VStack(alignment: .leading, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 7) {
                                     Text(item.displayTitle)
-                                        .font(.system(size: 20, weight: .heavy))
+                                        .font(.system(size: 19, weight: .heavy))
                                         .foregroundStyle(.white)
                                         .lineLimit(3)
+
                                     if let orig = item.original_title, !orig.isEmpty, orig != item.displayTitle {
                                         Text(orig)
                                             .font(.system(size: 12.5))
                                             .foregroundStyle(PfColors.textSecondary)
-                                            .lineLimit(1)
+                                            .lineLimit(2)
                                     }
-                                    HStack(spacing: 8) {
+
+                                    // Metadata badges
+                                    HStack(spacing: 6) {
+                                        BadgeText(text: item.typeDisplay, color: Color.white.opacity(0.5))
                                         if !item.yearText.isEmpty {
-                                            Text(item.yearText).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                                            BadgeText(text: item.yearText, color: Color.white.opacity(0.5))
                                         }
-                                        if !item.ratingText.isEmpty {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow)
-                                                Text(item.ratingText).font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                                        if item.numericRating > 0.0 {
+                                            BadgeText(text: "★ \(item.ratingText)", color: .orange)
+                                        }
+                                    }
+
+                                    if let rt = vm.detailExtras?.runtime, !rt.isEmpty {
+                                        Text(rt)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                    if let genres = vm.detailExtras?.genres ?? item.genres, !genres.isEmpty {
+                                        Text(genres.prefix(4).joined(separator: " · "))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(PfColors.accent)
+                                            .lineLimit(2)
+                                    }
+                                }
+                            }
+
+                            // Shikimori Rate Pills if linked
+                            if item.type == "anime", !vm.detailResolvedShikiId.isEmpty, vm.detailShikiRate?.linked == true {
+                                let curStatus = vm.detailShikiRate?.rate?.status ?? ""
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach([("watching", "Смотрю"), ("planned", "В планах"), ("completed", "Просмотрено")], id: \.0) { st, lbl in
+                                            FilterChip(title: lbl, active: curStatus == st) {
+                                                vm.updateShikiRate(shikiId: vm.detailResolvedShikiId, status: st, score: nil)
                                             }
                                         }
-                                        if let rt = vm.detailExtras?.runtime, !rt.isEmpty {
-                                            Text(rt).font(.system(size: 12)).foregroundStyle(PfColors.textSecondary)
-                                        }
                                     }
                                 }
                             }
-                            .padding(16)
-                        }
 
-                        Button {
-                            dismiss()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
-                        }
-                        .padding(14)
-                    }
-
-                    // Action Buttons
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            if !vm.detailTorrents.isEmpty {
-                                GlassPillButton(title: "Быстрый старт", icon: "bolt.fill", primary: true) {
-                                    vm.quickPlayBestTorrent(item, torrents: vm.detailTorrents)
-                                }
-                            }
-                            let fav = vm.isFavorited(item)
-                            GlassPillButton(title: fav ? "В избранном" : "В избранное", icon: fav ? "heart.fill" : "heart") {
-                                vm.toggleFavorite(item)
-                            }
-                            GlassPillButton(title: "На ТВ", icon: "tv") {
-                                vm.sendToTv(item)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-
-                    // Synopsis & Cast
-                    if let ov = item.overview, !ov.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let genres = vm.detailExtras?.genres ?? item.genres, !genres.isEmpty {
-                                Text(genres.joined(separator: " · "))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(PfColors.accent)
-                            }
-                            Text(ov)
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(.white.opacity(0.86))
-                                .lineSpacing(3)
                             if let dir = vm.detailExtras?.director, !dir.isEmpty {
-                                Text("Режиссёр: \(dir)")
+                                Text((item.type == "anime" ? "Студия: " : "Режиссёр: ") + dir)
                                     .font(.system(size: 12))
                                     .foregroundStyle(PfColors.textSecondary)
                             }
@@ -1175,29 +1470,78 @@ struct DetailView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(PfColors.textSecondary)
                             }
-                        }
-                        .padding(.horizontal, 16)
-                    }
 
-                    // AniLiberty Section
-                    if vm.detailLoadingFast {
-                        HStack(spacing: 10) {
-                            ProgressView().tint(PfColors.accent)
-                            Text("Загружаем серии AniLiberty…")
-                                .font(.system(size: 13))
-                                .foregroundStyle(PfColors.textSecondary)
+                            let desc = (item.overview?.isEmpty == false ? item.overview : nil) ?? vm.detailAni?.description
+                            if let ov = desc, !ov.isEmpty {
+                                Text(ov)
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(.white.opacity(0.86))
+                                    .lineSpacing(3)
+                            }
+
+                            // Primary Action Buttons (Local Server / Watch Immediately / Favorite / TV)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    if let lid = item.local_id, !lid.isEmpty {
+                                        GlassPillButton(title: "Смотреть с сервера", icon: "play.fill", primary: true) {
+                                            if let first = vm.detailLocalEpisodes.first {
+                                                vm.playLocalItem(item, playId: first.id, subtitle: "Серия \(first.IndexNumber ?? 1)", episodeNum: first.IndexNumber ?? 1, allEpisodes: vm.detailLocalEpisodes, epIndex: 0)
+                                            } else {
+                                                vm.playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
+                                            }
+                                        }
+                                        if vm.detailLocalEpisodes.isEmpty {
+                                            let dlId = "loc:\(lid)"
+                                            let saved = vm.offline.findCompleted(dlId) != nil
+                                            GlassPillButton(title: saved ? "Скачано" : "Скачать", icon: saved ? "checkmark.circle.fill" : "arrow.down.circle") {
+                                                vm.downloadLocalItem(item, playId: lid)
+                                            }
+                                        }
+                                    } else {
+                                        GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
+                                            if let ani = vm.detailAni, !ani.episodes.isEmpty {
+                                                vm.playAniLiberty(item, src: ani, index: 0)
+                                            } else if !vm.detailTorrents.isEmpty {
+                                                vm.quickPlayBestTorrent(item, torrents: vm.detailTorrents)
+                                            } else {
+                                                vm.showToast("Источники ещё загружаются…")
+                                            }
+                                        }
+                                        GlassPillButton(title: "На ТВ", icon: "tv") {
+                                            vm.sendToTv(item)
+                                        }
+                                    }
+
+                                    let fav = vm.isFavorited(item)
+                                    GlassPillButton(
+                                        title: fav ? "В избранном" : "В избранное",
+                                        icon: fav ? "heart.fill" : "heart",
+                                        activeTint: fav ? Color(red: 0.98, green: 0.44, blue: 0.52) : nil
+                                    ) {
+                                        vm.toggleFavorite(item)
+                                    }
+                                }
+                            }
                         }
-                        .padding(.horizontal, 16)
-                    } else if let ani = vm.detailAni, !ani.episodes.isEmpty {
+                        .padding(16)
+                    }
+                    .padding(.horizontal, 16)
+
+                    // Local Server Series Episodes
+                    if !(item.local_id ?? "").isEmpty, !vm.detailLocalEpisodes.isEmpty {
                         LiquidGlassCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text("AniLiberty (\(ani.episodes.count) сер.)")
+                                    Text("Серии на сервере (\(vm.detailLocalEpisodes.count))")
                                         .font(.system(size: 16, weight: .bold))
                                         .foregroundStyle(.white)
                                     Spacer()
                                     Button {
-                                        enqueueAllAni(ani)
+                                        for (idx, ep) in vm.detailLocalEpisodes.enumerated() {
+                                            let eNum = ep.IndexNumber ?? (idx + 1)
+                                            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + " · \(ep.Name ?? "")"
+                                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
+                                        }
                                     } label: {
                                         Label("Скачать все", systemImage: "arrow.down.circle.fill")
                                             .font(.system(size: 12, weight: .bold))
@@ -1206,60 +1550,133 @@ struct DetailView: View {
                                     .buttonStyle(.plain)
                                 }
 
-                                HStack(spacing: 6) {
-                                    ForEach(aniQualities, id: \.self) { q in
-                                        let active = vm.aniQuality == q
+                                ForEach(Array(vm.detailLocalEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                                    let eNum = ep.IndexNumber ?? (idx + 1)
+                                    let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+                                    let dlId = "loc:\(ep.id)"
+                                    let saved = vm.offline.findCompleted(dlId) != nil
+                                    HStack(spacing: 10) {
                                         Button {
-                                            vm.aniQuality = q
+                                            vm.playLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: vm.detailLocalEpisodes, epIndex: idx)
                                         } label: {
-                                            Text(q)
-                                                .font(.system(size: 12.5, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 6)
-                                                .background(
-                                                    Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08))
-                                                )
+                                            HStack {
+                                                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(PfColors.accent)
+                                                Text(lbl).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                                                Spacer()
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
+                                        } label: {
+                                            Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                    .padding(10)
+                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
+                            }
+                            .padding(14)
+                        }
+                        .padding(.horizontal, 16)
+                    }
 
-                                let epCols = [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 8)]
-                                LazyVGrid(columns: epCols, spacing: 8) {
-                                    ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
-                                        let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
-                                        let saved = vm.offline.findCompleted(dlId) != nil
-                                        HStack(spacing: 4) {
-                                            Button {
-                                                vm.playAniLiberty(item, src: ani, index: idx)
-                                            } label: {
-                                                Text("\(ep.ordinal)")
-                                                    .font(.system(size: 13.5, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                                    .frame(maxWidth: .infinity)
-                                                    .padding(.vertical, 8)
-                                            }
-                                            .buttonStyle(.plain)
-
-                                            Button {
-                                                let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
-                                                if !url.isEmpty {
-                                                    if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.poster ?? "", quality: vm.aniQuality) {
-                                                        vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
-                                                    }
-                                                }
-                                            } label: {
-                                                Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                                                    .padding(.trailing, 6)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    // AniLiberty Section (always visible for anime so user knows status)
+                    if item.type == "anime" {
+                        LiquidGlassCard(cornerRadius: 20) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                if vm.detailLoadingFast {
+                                    HStack(spacing: 10) {
+                                        ProgressView().tint(PfColors.accent)
+                                        Text("Загружаем серии AniLiberty…")
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(PfColors.textSecondary)
                                     }
+                                } else if let ani = vm.detailAni, !ani.episodes.isEmpty {
+                                    HStack {
+                                        Text("AniLiberty HLS (\(ani.episodes.count) сер.)")
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        Button {
+                                            enqueueAllAni(ani)
+                                        } label: {
+                                            Label("Скачать все", systemImage: "arrow.down.circle.fill")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundStyle(PfColors.accent)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
+                                    let quals = aniQualities.filter { q in ani.episodes.first?.streams[q] != nil }
+                                    if !quals.isEmpty {
+                                        HStack(spacing: 6) {
+                                            ForEach(quals, id: \.self) { q in
+                                                let active = vm.aniQuality == q
+                                                Button {
+                                                    vm.aniQuality = q
+                                                } label: {
+                                                    Text(q)
+                                                        .font(.system(size: 12.5, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 12)
+                                                        .padding(.vertical, 6)
+                                                        .background(
+                                                            Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08))
+                                                        )
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+
+                                    let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
+                                    LazyVGrid(columns: epCols, spacing: 8) {
+                                        ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
+                                            let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
+                                            let saved = vm.offline.findCompleted(dlId) != nil
+                                            HStack(spacing: 4) {
+                                                Button {
+                                                    vm.playAniLiberty(item, src: ani, index: idx)
+                                                } label: {
+                                                    Text("\(ep.ordinal)")
+                                                        .font(.system(size: 13.5, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .frame(maxWidth: .infinity)
+                                                        .padding(.vertical, 8)
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                Button {
+                                                    let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
+                                                    if !url.isEmpty {
+                                                        if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
+                                                            vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
+                                                        }
+                                                    }
+                                                } label: {
+                                                    Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
+                                                        .padding(.trailing, 6)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                        }
+                                    }
+                                } else {
+                                    Text("AniLiberty HLS")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Text("Релиз не найден на AniLiberty — выберите торрент-раздачу ниже.")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(PfColors.textSecondary)
                                 }
                             }
                             .padding(14)
@@ -1269,24 +1686,43 @@ struct DetailView: View {
 
                     // Opened Torrent Pack Files
                     if let pack = vm.detailPack, !pack.files.isEmpty {
+                        let seasons = Array(Set(pack.files.compactMap { $0.season })).sorted()
+                        let shownFiles = packSeasonFilter == "all" ? pack.files : pack.files.filter { String($0.season ?? -1) == packSeasonFilter }
+
                         LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text(pack.title ?? "Файлы торрента")
+                                    Text("Файлы раздачи (\(pack.files.count))")
                                         .font(.system(size: 15, weight: .bold))
                                         .foregroundStyle(.white)
                                         .lineLimit(2)
                                     Spacer()
-                                    if pack.files.count > 1 {
+                                    if shownFiles.count > 1 {
                                         Button("Скачать все") {
-                                            enqueueAllPack(pack)
+                                            enqueueFiles(shownFiles, hash: pack.hash)
                                         }
                                         .font(.system(size: 12, weight: .bold))
                                         .foregroundStyle(PfColors.accent)
                                     }
+                                    Button("Свернуть") {
+                                        vm.detailPack = nil
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(PfColors.textSecondary)
                                 }
 
-                                ForEach(pack.files) { f in
+                                if seasons.count > 1 {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            FilterChip(title: "Все", active: packSeasonFilter == "all") { packSeasonFilter = "all" }
+                                            ForEach(seasons, id: \.self) { sn in
+                                                FilterChip(title: "\(sn) сезон", active: packSeasonFilter == String(sn)) { packSeasonFilter = String(sn) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ForEach(shownFiles) { f in
                                     let dlId = "tor:\(pack.hash):\(f.id)"
                                     let saved = vm.offline.findCompleted(dlId) != nil
                                     HStack(spacing: 10) {
@@ -1316,9 +1752,7 @@ struct DetailView: View {
                                         .buttonStyle(.plain)
 
                                         Button {
-                                            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: f.episode != nil ? "Серия \(f.episode!)" : f.name, type: item.type ?? "movie", episodeNum: f.episode ?? 0, mode: "torrent", hash: pack.hash, fileId: f.id, posterUrl: item.poster ?? "") {
-                                                vm.showToast("Торрент-файл добавлен в загрузки")
-                                            }
+                                            vm.downloadTorrentFile(item, hash: pack.hash, file: f)
                                         } label: {
                                             Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
                                                 .font(.system(size: 18))
@@ -1335,81 +1769,122 @@ struct DetailView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // Torrents List
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Торрент-раздачи")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                            Spacer()
-                            if vm.detailLoadingTorrents {
-                                ProgressView().tint(PfColors.accent)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-
-                        if !vm.detailTorrents.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    FilterChip(title: "Все (\(vm.detailTorrents.count))", active: torrentFilter == "all") { torrentFilter = "all" }
-                                    FilterChip(title: "RU", active: torrentFilter == "ru") { torrentFilter = "ru" }
-                                    FilterChip(title: "4K", active: torrentFilter == "4k") { torrentFilter = "4k" }
-                                    FilterChip(title: "1080p", active: torrentFilter == "1080") { torrentFilter = "1080" }
+                    // Torrents List Card
+                    LiquidGlassCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Торрент-раздачи (\(filteredTorrents.count))")
+                                    .font(.system(size: 16.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                if vm.detailLoadingTorrents {
+                                    ProgressView().tint(PfColors.accent)
+                                } else if !vm.detailTorrents.isEmpty {
+                                    GlassPillButton(title: "Быстрый старт", icon: "bolt.fill", primary: true) {
+                                        vm.quickPlayBestTorrent(item, torrents: vm.detailTorrents)
+                                    }
                                 }
-                                .padding(.horizontal, 16)
                             }
-                        }
 
-                        if !vm.detailLoadingTorrents && filteredTorrents.isEmpty {
-                            Text("Раздачи по выбранному фильтру не найдены")
-                                .font(.system(size: 13))
-                                .foregroundStyle(PfColors.textSecondary)
-                                .padding(.horizontal, 16)
-                        } else {
-                            ForEach(filteredTorrents) { rel in
-                                Button {
-                                    vm.openTorrent(item, release: rel, autoPlayMulti: false)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(rel.title)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .multilineTextAlignment(.leading)
-
-                                        HStack(spacing: 8) {
-                                            if let q = rel.quality, !q.isEmpty {
-                                                BadgeText(text: q, color: PfColors.accent)
+                            if !availableQualities.isEmpty || !topVoices.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        if !availableQualities.isEmpty {
+                                            FilterChip(title: "Любое качество", active: torrentFilterQuality == "all") { torrentFilterQuality = "all" }
+                                            ForEach(availableQualities, id: \.self) { q in
+                                                FilterChip(title: q, active: torrentFilterQuality == q) { torrentFilterQuality = q }
                                             }
-                                            if let s = rel.seeders {
-                                                BadgeText(text: "↑ \(s)", color: s > 5 ? .green : .orange)
-                                            }
-                                            if let sz = rel.size, sz > 0 {
-                                                Text(formatBytesShort(sz))
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(PfColors.textSecondary)
-                                            }
-                                            if let voices = rel.voices, !voices.isEmpty {
-                                                Text(voices.prefix(2).joined(separator: ", "))
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(PfColors.textSecondary)
-                                                    .lineLimit(1)
+                                        }
+                                        ForEach(topVoices, id: \.self) { v in
+                                            FilterChip(title: v, active: torrentFilterVoice == v) {
+                                                torrentFilterVoice = (torrentFilterVoice == v) ? "all" : v
                                             }
                                         }
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
                                 }
-                                .buttonStyle(.plain)
-                                .padding(.horizontal, 16)
+                            }
+
+                            if !vm.detailLoadingTorrents && filteredTorrents.isEmpty {
+                                Text("Подходящие раздачи не найдены")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            } else {
+                                ForEach(filteredTorrents.prefix(25)) { rel in
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            vm.openTorrent(item, release: rel, autoPlayMulti: false)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(rel.title)
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .multilineTextAlignment(.leading)
+                                                    .lineLimit(2)
+
+                                                HStack(spacing: 6) {
+                                                    if let idx = rel.indexer, !idx.isEmpty {
+                                                        BadgeText(text: idx, color: (rel.is_ru == true) ? PfColors.accent : Color.white.opacity(0.4))
+                                                    }
+                                                    if let q = rel.quality, !q.isEmpty {
+                                                        BadgeText(text: q, color: PfColors.accent)
+                                                    }
+                                                    if let s = rel.seeders {
+                                                        BadgeText(text: "▲ \(s)", color: s > 5 ? .green : .orange)
+                                                    }
+                                                    if let sz = rel.size, sz > 0 {
+                                                        Text(formatBytesShort(sz))
+                                                            .font(.system(size: 11))
+                                                            .foregroundStyle(PfColors.textSecondary)
+                                                    }
+                                                    if let voices = rel.voices, !voices.isEmpty {
+                                                        Text(voices.prefix(2).joined(separator: ", "))
+                                                            .font(.system(size: 11))
+                                                            .foregroundStyle(PfColors.textSecondary)
+                                                            .lineLimit(1)
+                                                    }
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(10)
+                                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        VStack(spacing: 6) {
+                                            Button {
+                                                vm.downloadTorrentRelease(item, release: rel)
+                                            } label: {
+                                                Image(systemName: "arrow.down.circle")
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 34, height: 34)
+                                                    .background(Color.white.opacity(0.10), in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            Button {
+                                                vm.sendToTv(item, release: rel)
+                                            } label: {
+                                                Image(systemName: "tv")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 34, height: 34)
+                                                    .background(Color.white.opacity(0.10), in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
                             }
                         }
+                        .padding(14)
                     }
+                    .padding(.horizontal, 16)
 
                     // Franchise & Similar
                     if let fr = vm.detailExtras?.franchise, !fr.isEmpty {
-                        RelatedShelf(title: "Франшиза", items: fr, api: vm.api) { vm.openDetail($0) }
+                        RelatedShelf(title: "Франшиза и связанные", items: fr, api: vm.api) { vm.openDetail($0) }
                     }
                     if let sim = vm.detailExtras?.similar, !sim.isEmpty {
                         RelatedShelf(title: "Похожее", items: sim, api: vm.api) { vm.openDetail($0) }
@@ -1426,18 +1901,18 @@ struct DetailView: View {
             let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
             guard !url.isEmpty else { continue }
             let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
-            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.poster ?? "", quality: vm.aniQuality) {
+            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
                 added += 1
             }
         }
         vm.showToast(added > 0 ? "Добавлено в очередь: \(added) сер." : "Все серии уже скачаны или в очереди")
     }
 
-    private func enqueueAllPack(_ pack: TorrentOpenResponse) {
+    private func enqueueFiles(_ files: [TorrentFileEntry], hash: String) {
         var added = 0
-        for f in pack.files {
-            let dlId = "tor:\(pack.hash):\(f.id)"
-            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: f.episode != nil ? "Серия \(f.episode!)" : f.name, type: item.type ?? "movie", episodeNum: f.episode ?? 0, mode: "torrent", hash: pack.hash, fileId: f.id, posterUrl: item.poster ?? "") {
+        for f in files {
+            let dlId = "tor:\(hash):\(f.id)"
+            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: f.episode != nil ? "Серия \(f.episode!)" : f.name, type: item.type ?? "movie", episodeNum: f.episode ?? 0, mode: "torrent", hash: hash, fileId: f.id, posterUrl: item.nonEmptyPoster ?? "") {
                 added += 1
             }
         }
@@ -1457,6 +1932,7 @@ private struct FilterChip: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08)))
+                .overlay(Capsule().stroke(active ? Color.white.opacity(0.4) : PfColors.glassBorder, lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
@@ -1470,7 +1946,7 @@ private struct BadgeText: View {
             .font(.system(size: 11, weight: .bold))
             .foregroundStyle(.white)
             .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .padding(.vertical, 2.5)
             .background(color.opacity(0.32), in: Capsule())
     }
 }

@@ -72,7 +72,7 @@ final class OfflineManager: ObservableObject {
         entries.contains { $0.id == id && ($0.status == "QUEUED" || $0.status == "PREPARING" || $0.status == "DOWNLOADING") }
     }
 
-    func enqueue(id: String, groupKey: String, uid: String, title: String, subtitle: String, type: String, episodeNum: Int, mode: String, url: String = "", hash: String = "", fileId: Int = 1, posterUrl: String = "", quality: String = "") -> Bool {
+    func enqueue(id: String, groupKey: String, uid: String, title: String, subtitle: String, type: String, episodeNum: Int, mode: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", posterUrl: String = "", quality: String = "") -> Bool {
         if findCompleted(id) != nil || isBusy(id) { return false }
         let safeName = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".mp4"
         let waitWifi = api.store.wifiOnlyDownloads && !isUnmetered
@@ -99,7 +99,7 @@ final class OfflineManager: ObservableObject {
             sourceUrl: url,
             torrentHash: hash,
             torrentFileId: fileId,
-            itemId: "",
+            itemId: itemId,
             quality: quality
         )
         entries = [item] + entries.filter { $0.id != id }
@@ -192,7 +192,8 @@ final class OfflineManager: ObservableObject {
                     subtitle: spec.subtitle,
                     url: spec.sourceUrl,
                     hash: spec.torrentHash,
-                    fileId: spec.torrentFileId
+                    fileId: spec.torrentFileId,
+                    itemId: spec.itemId
                 )
                 while prep.status != "ready" {
                     try Task.checkCancellation()

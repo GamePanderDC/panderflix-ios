@@ -170,8 +170,9 @@ struct PlayerView: View {
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
 
-    // Sheets
+    // Sheets & Resume
     @State private var showEpisodesSheet: Bool = false
+    @State private var pendingResumeSeekSec: Double = 0.0
 
     private var globalPosSec: Double {
         launch.seekOffsetSec + localPosSec
@@ -192,10 +193,10 @@ struct PlayerView: View {
               launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count else { return nil }
         let ep = ani.episodes[launch.aniIndex]
         let t = globalPosSec
-        if let op = ep.opening, t >= op.start && t < (op.stop - 1.5) {
+        if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
             return ("Пропустить заставку", op.stop)
         }
-        if let ed = ep.ending, t >= ed.start && t < (ed.stop - 1.5) {
+        if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
             return ("Пропустить эндинг", ed.stop)
         }
         return nil
@@ -343,6 +344,14 @@ struct PlayerView: View {
                 if idx >= 0 && idx < launch.offlineGroup.count {
                     vm.playOffline(launch.offlineGroup[idx], group: launch.offlineGroup)
                 }
+            }, onSelectLocalEp: { idx in
+                showEpisodesSheet = false
+                if idx >= 0 && idx < launch.localEpisodes.count {
+                    let ep = launch.localEpisodes[idx]
+                    let eNum = ep.IndexNumber ?? (idx + 1)
+                    let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+                    vm.playLocalItem(launch.item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: launch.localEpisodes, epIndex: idx)
+                }
             })
             .preferredColorScheme(.dark)
         }
@@ -399,14 +408,34 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Audio Tracks
-                    if launch.audioTracks.count > 1 {
+                    // Audio Tracks (Torrent & Local Jellyfin)
+                    if launch.mode == "local" && launch.localAudioStreams.count > 1 {
+                        Menu {
+                            ForEach(launch.localAudioStreams) { st in
+                                Button {
+                                    switchLocalAudioTrack(st.Index ?? 0)
+                                } label: {
+                                    if st.Index == launch.localAudioStreamIndex {
+                                        Label(st.displayLabel, systemImage: "checkmark")
+                                    } else {
+                                        Text(st.displayLabel)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "waveform", label: "Звук")
+                        }
+                    } else if launch.audioTracks.count > 1 {
                         Menu {
                             ForEach(launch.audioTracks) { tr in
                                 Button {
                                     switchAudioTrack(tr.resolvedIndex)
                                 } label: {
-                                    Label(tr.displayLabel, systemImage: tr.resolvedIndex == launch.audioIndex ? "checkmark" : "")
+                                    if tr.resolvedIndex == launch.audioIndex {
+                                        Label(tr.displayLabel, systemImage: "checkmark")
+                                    } else {
+                                        Text(tr.displayLabel)
+                                    }
                                 }
                             }
                         } label: {
@@ -420,20 +449,24 @@ struct PlayerView: View {
                             Button {
                                 selectSubtitle(-1)
                             } label: {
-                                Label("Выкл", systemImage: activeSubIndex == -1 ? "checkmark" : "")
+                                if activeSubIndex == -1 { Label("Выкл", systemImage: "checkmark") } else { Text("Выкл") }
                             }
                             if !launch.offlineSubPath.isEmpty {
                                 Button {
                                     selectSubtitle(0)
                                 } label: {
-                                    Label("Офлайн субтитры", systemImage: activeSubIndex == 0 ? "checkmark" : "")
+                                    if activeSubIndex == 0 { Label("Офлайн субтитры", systemImage: "checkmark") } else { Text("Офлайн субтитры") }
                                 }
                             }
                             ForEach(launch.subtitleTracks) { tr in
                                 Button {
                                     selectSubtitle(tr.resolvedIndex)
                                 } label: {
-                                    Label(tr.displayLabel, systemImage: activeSubIndex == tr.resolvedIndex ? "checkmark" : "")
+                                    if activeSubIndex == tr.resolvedIndex {
+                                        Label(tr.displayLabel, systemImage: "checkmark")
+                                    } else {
+                                        Text(tr.displayLabel)
+                                    }
                                 }
                             }
                         } label: {
@@ -448,7 +481,11 @@ struct PlayerView: View {
                                 Button {
                                     switchTorrentQuality(q)
                                 } label: {
-                                    Label(q.uppercased(), systemImage: launch.transcodeQuality == q ? "checkmark" : "")
+                                    if launch.transcodeQuality == q {
+                                        Label(q.uppercased(), systemImage: "checkmark")
+                                    } else {
+                                        Text(q.uppercased())
+                                    }
                                 }
                             }
                         } label: {
@@ -462,7 +499,11 @@ struct PlayerView: View {
                                     Button {
                                         vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
                                     } label: {
-                                        Label(q, systemImage: launch.aniQuality == q ? "checkmark" : "")
+                                        if launch.aniQuality == q {
+                                            Label(q, systemImage: "checkmark")
+                                        } else {
+                                            Text(q)
+                                        }
                                     }
                                 }
                             } label: {
@@ -644,8 +685,11 @@ struct PlayerView: View {
         player.replaceCurrentItem(with: playerItem)
 
         if current.resumePosSec > 1.5 && current.mode != "torrent" {
+            pendingResumeSeekSec = current.resumePosSec
             let cm = CMTime(seconds: current.resumePosSec, preferredTimescale: 600)
             player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        } else {
+            pendingResumeSeekSec = 0.0
         }
         player.play()
         isPlaying = true
@@ -655,6 +699,12 @@ struct PlayerView: View {
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             let sec = time.seconds
             Task { @MainActor in
+                if pendingResumeSeekSec > 1.5, player.currentItem?.status == .readyToPlay {
+                    let target = pendingResumeSeekSec
+                    pendingResumeSeekSec = 0.0
+                    let cm = CMTime(seconds: target, preferredTimescale: 600)
+                    player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                }
                 if sec.isFinite && sec >= 0 {
                     localPosSec = sec
                 }
@@ -671,14 +721,14 @@ struct PlayerView: View {
                    let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
                     let ep = ani.episodes[current.aniIndex]
                     let g = current.seekOffsetSec + sec
-                    if let op = ep.opening, g >= op.start && g < op.stop - 1.5 {
+                    if let op = ep.resolvedOpening, g >= op.start && g < op.stop - 1.5 {
                         let key = "op:\(current.aniIndex)"
                         if !autoSkippedSegments.contains(key) {
                             autoSkippedSegments.insert(key)
                             performSeek(to: op.stop)
                             vm.showToast("Автопропуск заставки")
                         }
-                    } else if let ed = ep.ending, g >= ed.start && g < ed.stop - 1.5 {
+                    } else if let ed = ep.resolvedEnding, g >= ed.start && g < ed.stop - 1.5 {
                         let key = "ed:\(current.aniIndex)"
                         if !autoSkippedSegments.contains(key) {
                             autoSkippedSegments.insert(key)
@@ -779,15 +829,29 @@ struct PlayerView: View {
     private func switchAudioTrack(_ idx: Int) {
         vm.store.setTitleAudioPref(launch.item.stableUid, idx)
         let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
-            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
+            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
         Task {
             await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: idx, seekSec: globalPosSec, quality: launch.transcodeQuality)
         }
     }
 
+    private func switchLocalAudioTrack(_ idx: Int) {
+        vm.store.setTitleAudioPref(launch.item.stableUid, idx)
+        vm.playLocalItem(
+            launch.item,
+            playId: launch.localPlayId,
+            subtitle: launch.subtitle,
+            episodeNum: launch.episodeNum,
+            allEpisodes: launch.localEpisodes,
+            epIndex: launch.localEpIndex,
+            audioIdx: idx,
+            resumeSec: globalPosSec
+        )
+    }
+
     private func switchTorrentQuality(_ q: String) {
         let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
-            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
+            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
         Task {
             await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: q)
         }
@@ -853,6 +917,7 @@ struct PlayerView: View {
     private var hasEpisodes: Bool {
         if launch.mode == "aniliberty", let a = launch.aniliberty { return a.episodes.count > 1 }
         if launch.mode == "torrent" { return launch.torrentFiles.count > 1 }
+        if launch.mode == "local" { return launch.localEpisodes.count > 1 }
         if launch.mode == "offline" { return launch.offlineGroup.count > 1 }
         return false
     }
@@ -864,6 +929,9 @@ struct PlayerView: View {
         if launch.mode == "torrent", let fid = launch.torrentFileId,
            let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }) {
             return (curIdx + 1) < launch.torrentFiles.count
+        }
+        if launch.mode == "local" {
+            return (launch.localEpIndex + 1) < launch.localEpisodes.count
         }
         if launch.mode == "offline" {
             return (launch.offlineIndex + 1) < launch.offlineGroup.count
@@ -881,6 +949,12 @@ struct PlayerView: View {
             Task {
                 await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: nextFile, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality)
             }
+        } else if launch.mode == "local", (launch.localEpIndex + 1) < launch.localEpisodes.count {
+            let nextIdx = launch.localEpIndex + 1
+            let ep = launch.localEpisodes[nextIdx]
+            let eNum = ep.IndexNumber ?? (nextIdx + 1)
+            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+            vm.playLocalItem(launch.item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: launch.localEpisodes, epIndex: nextIdx)
         } else if launch.mode == "offline", (launch.offlineIndex + 1) < launch.offlineGroup.count {
             vm.playOffline(launch.offlineGroup[launch.offlineIndex + 1], group: launch.offlineGroup)
         }
@@ -1131,6 +1205,7 @@ private struct EpisodeSwitcherSheet: View {
     let onSelectAni: (Int) -> Void
     let onSelectTorrentFile: (TorrentFileEntry) -> Void
     let onSelectOffline: (Int) -> Void
+    let onSelectLocalEp: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1164,6 +1239,23 @@ private struct EpisodeSwitcherSheet: View {
                                         .foregroundStyle(.white)
                                     Spacer()
                                     if f.id == launch.torrentFileId {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    } else if launch.mode == "local" {
+                        ForEach(Array(launch.localEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                            let eNum = ep.IndexNumber ?? (idx + 1)
+                            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+                            Button {
+                                onSelectLocalEp(idx)
+                            } label: {
+                                HStack {
+                                    Text(lbl).foregroundStyle(.white)
+                                    Spacer()
+                                    if idx == launch.localEpIndex {
                                         Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
                                     }
                                 }

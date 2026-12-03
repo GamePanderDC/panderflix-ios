@@ -73,26 +73,55 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var overview: String?
     var genres: [String]?
     var shiki_id: FlexString?
-    var imdb_id: FlexString?
+    var imdb_id: String?
     var tmdb_id: FlexString?
     var aniliberty_alias: String?
     var episodes_total: FlexString?
+    var published_episode: FlexString?
     var local_id: String?
+    var local_cat: String?
     var on_tv: Bool?
     var badge: String?
+    var relation: String?
     var shiki_watched: Int?
     var in_my_list: Bool?
 
     var stableUid: String {
         if let u = uid, !u.isEmpty { return u }
+        if let lid = local_id, !lid.isEmpty { return "local:\(lid)" }
         if let i = id, !i.isEmpty { return i }
         return "\(type ?? "movie"):\((title ?? "").lowercased())"
     }
 
-    var displayTitle: String { title ?? original_title ?? "Без названия" }
+    var displayTitle: String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        let o = (original_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return o.isEmpty ? "Без названия" : o
+    }
+
     var yearText: String { year?.value ?? "" }
     var ratingText: String { rating?.value ?? "" }
     var shikiIdText: String { shiki_id?.value ?? "" }
+    var tmdbIdText: String { tmdb_id?.value ?? "" }
+    var episodesTotalText: String { episodes_total?.value ?? "" }
+    var publishedEpText: String { published_episode?.value ?? "" }
+
+    var numericRating: Double {
+        Double(ratingText.replacingOccurrences(of: ",", with: ".")) ?? 0.0
+    }
+
+    var nonEmptyPoster: String? {
+        if let p = poster?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+        if let b = backdrop?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }
+        return nil
+    }
+
+    var nonEmptyBackdrop: String? {
+        if let b = backdrop?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }
+        if let p = poster?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+        return nil
+    }
 
     var typeDisplay: String {
         switch type {
@@ -111,6 +140,7 @@ struct CatalogSection: Codable, Identifiable, Sendable {
 
 struct CatalogResponse: Codable, Sendable {
     var ok: Bool?
+    var error: String?
     var sections: [CatalogSection]?
     var items: [CatalogItem]?
     var has_more: Bool?
@@ -123,12 +153,14 @@ struct SearchResponse: Codable, Sendable {
 
 struct FavoritesResponse: Codable, Sendable {
     var ok: Bool?
+    var favorited: Bool?
     var items: [CatalogItem]?
 }
 
 struct ExtrasPayload: Codable, Sendable {
     var ok: Bool?
     var trailer_url: String?
+    var trailer_embed: String?
     var backdrop: String?
     var genres: [String]?
     var runtime: String?
@@ -149,8 +181,25 @@ struct AniEpisode: Codable, Identifiable, Hashable, Sendable {
     var name: String?
     var preview: String?
     var streams: [String: String]
+    var skip: [String: [Double]]?
     var opening: AniSegment?
     var ending: AniSegment?
+
+    var resolvedOpening: AniSegment? {
+        if let opening, opening.stop > opening.start { return opening }
+        if let arr = skip?["opening"], arr.count >= 2, arr[1] > arr[0] {
+            return AniSegment(start: arr[0], stop: arr[1])
+        }
+        return nil
+    }
+
+    var resolvedEnding: AniSegment? {
+        if let ending, ending.stop > ending.start { return ending }
+        if let arr = skip?["ending"], arr.count >= 2, arr[1] > arr[0] {
+            return AniSegment(start: arr[0], stop: arr[1])
+        }
+        return nil
+    }
 }
 
 struct AniLibertySource: Codable, Hashable, Sendable {
@@ -161,7 +210,7 @@ struct AniLibertySource: Codable, Hashable, Sendable {
 }
 
 struct TorrentRelease: Codable, Identifiable, Hashable, Sendable {
-    var id: String { "\(title)_\(seeders ?? 0)_\(size ?? 0)" }
+    var id: String { "\(title)_\(seeders ?? 0)_\(size ?? 0)_\(info_hash ?? "")" }
     var title: String
     var indexer: String?
     var is_ru: Bool?
@@ -170,8 +219,11 @@ struct TorrentRelease: Codable, Identifiable, Hashable, Sendable {
     var size: Int64?
     var quality: String?
     var voices: [String]?
+    var seasons: [Int]?
+    var season_all: Bool?
     var magnet_url: String?
     var download_url: String?
+    var info_hash: String?
 }
 
 struct SourcesResponse: Codable, Sendable {
@@ -184,6 +236,7 @@ struct SourcesResponse: Codable, Sendable {
 struct TorrentFileEntry: Codable, Identifiable, Hashable, Sendable {
     var id: Int
     var name: String
+    var path: String?
     var size: Int64
     var season: Int?
     var episode: Int?
@@ -205,12 +258,30 @@ struct AudioTrackInfo: Codable, Identifiable, Hashable, Sendable {
     var lang: String?
     var title: String?
     var label: String?
+    var channels: Int?
 
     var resolvedIndex: Int { audio_index ?? index ?? 0 }
+    var resolvedLang: String { (language?.isEmpty == false ? language : lang) ?? "" }
+
     var displayLabel: String {
-        if let l = label, !l.isEmpty { return l }
-        if let t = title, !t.isEmpty { return t }
-        return "Дорожка #\(resolvedIndex + 1)"
+        let baseTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lbl = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let langCode = formatLanguageName(resolvedLang)
+        let ch = channels ?? 2
+        let chText = ch == 8 ? "7.1" : (ch == 6 ? "5.1" : (ch == 2 ? "2.0" : (ch == 1 ? "1.0" : "")))
+        let tech = [(codec ?? "").uppercased(), chText].filter { !$0.isEmpty }.joined(separator: " ")
+
+        var parts = ["#\(resolvedIndex + 1)"]
+        if !langCode.isEmpty { parts.append(langCode) }
+        let chosenTitle = !baseTitle.isEmpty ? baseTitle : ((!lbl.isEmpty && !lbl.hasPrefix("Дорожка ")) ? lbl : "")
+        if !chosenTitle.isEmpty && chosenTitle.lowercased() != langCode.lowercased() {
+            parts.append(chosenTitle)
+        }
+        if langCode.isEmpty && chosenTitle.isEmpty {
+            parts.append("Аудио")
+        }
+        if !tech.isEmpty { parts.append(tech) }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -223,17 +294,59 @@ struct SubtitleTrackInfo: Codable, Identifiable, Hashable, Sendable {
     var lang: String?
     var title: String?
     var label: String?
+    var forced: Bool?
 
     var resolvedIndex: Int { sub_index ?? index ?? 0 }
+    var resolvedLang: String { (language?.isEmpty == false ? language : lang) ?? "" }
+
     var isAssCodec: Bool {
         let c = (codec ?? "").lowercased()
         return c == "ass" || c == "ssa"
     }
+
     var displayLabel: String {
-        if let l = label, !l.isEmpty { return l }
-        if let t = title, !t.isEmpty { return t }
-        return "Субтитры #\(resolvedIndex + 1)"
+        let langCode = formatLanguageName(resolvedLang)
+        var chosenTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if chosenTitle.isEmpty, let lbl = label, !lbl.isEmpty, !lbl.hasPrefix("Субтитры ") {
+            chosenTitle = lbl
+        }
+        if (forced ?? false) && chosenTitle.isEmpty {
+            chosenTitle = "Forced"
+        }
+        var parts = ["#\(resolvedIndex + 1)"]
+        if !langCode.isEmpty { parts.append(langCode) }
+        if !chosenTitle.isEmpty && chosenTitle.lowercased() != langCode.lowercased() {
+            parts.append(chosenTitle)
+        }
+        if langCode.isEmpty && chosenTitle.isEmpty {
+            parts.append("Субтитры")
+        }
+        if let c = codec, !c.isEmpty { parts.append(c.uppercased()) }
+        return parts.joined(separator: " · ")
     }
+}
+
+func formatLanguageName(_ raw: String) -> String {
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .split(separator: "-").first.map(String.init)?
+        .split(separator: "_").first.map(String.init) ?? ""
+    if clean.isEmpty || ["und", "unk", "none", "zxx", "null"].contains(clean) { return "" }
+    let map: [String: String] = [
+        "ru": "Русский", "rus": "Русский",
+        "en": "Английский", "eng": "Английский",
+        "ja": "Японский", "jpn": "Японский",
+        "uk": "Украинский", "ukr": "Украинский",
+        "ko": "Корейский", "kor": "Корейский",
+        "fr": "Французский", "fra": "Французский", "fre": "Французский",
+        "de": "Немецкий", "deu": "Немецкий", "ger": "Немецкий",
+        "es": "Испанский", "spa": "Испанский",
+        "it": "Итальянский", "ita": "Итальянский",
+        "zh": "Китайский", "zho": "Китайский", "chi": "Китайский",
+        "pl": "Польский", "pol": "Польский",
+        "pt": "Португальский", "por": "Португальский",
+        "tr": "Турецкий", "tur": "Турецкий",
+    ]
+    return map[clean] ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
 }
 
 struct StreamStartResponse: Codable, Sendable {
@@ -250,7 +363,75 @@ struct StreamStartResponse: Codable, Sendable {
     var transcode_quality: String?
 }
 
+struct ShikiRateData: Codable, Sendable {
+    var status: String?
+    var score: Int?
+    var episodes: Int?
+}
+
+struct ShikiRateResponse: Codable, Sendable {
+    var ok: Bool?
+    var linked: Bool?
+    var rate: ShikiRateData?
+}
+
+struct JellyfinMediaStream: Codable, Identifiable, Hashable, Sendable {
+    var id: Int { Index ?? 0 }
+    var Index: Int?
+    var `Type`: String?
+    var Codec: String?
+    var Language: String?
+    var DisplayTitle: String?
+    var IsExternal: Bool?
+
+    var displayLabel: String {
+        if let dt = DisplayTitle, !dt.isEmpty { return "#\((Index ?? 0) + 1) · \(dt)" }
+        let lang = formatLanguageName(Language ?? "")
+        let codec = (Codec ?? "").uppercased()
+        let parts = ["#\((Index ?? 0) + 1)", lang, codec].filter { !$0.isEmpty }
+        return parts.count > 1 ? parts.joined(separator: " · ") : "#\((Index ?? 0) + 1) · Аудио"
+    }
+}
+
+struct JellyfinMediaSource: Codable, Sendable {
+    var Id: String?
+    var Container: String?
+    var SupportsDirectStream: Bool?
+    var RunTimeTicks: Int64?
+    var MediaStreams: [JellyfinMediaStream]?
+}
+
+struct JellyfinPlaybackInfoResponse: Codable, Sendable {
+    var MediaSources: [JellyfinMediaSource]?
+}
+
+struct JellyfinItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String { Id ?? UUID().uuidString }
+    var Id: String?
+    var Name: String?
+    var OriginalTitle: String?
+    var `Type`: String?
+    var ProductionYear: Int?
+    var CommunityRating: Double?
+    var Overview: String?
+    var DateCreated: String?
+    var ImageTags: [String: String]?
+    var BackdropImageTags: [String]?
+    var ChildCount: Int?
+    var RecursiveItemCount: Int?
+    var IndexNumber: Int?
+    var ParentIndexNumber: Int?
+    var RunTimeTicks: Int64?
+}
+
+struct JellyfinItemsResponse: Codable, Sendable {
+    var Items: [JellyfinItem]?
+    var TotalRecordCount: Int?
+}
+
 struct ContinuePlaybackData: Codable, Hashable, Sendable {
+    var ani_id: String?
+    var ani_title: String?
     var ani_index: Int?
     var ani_quality: String?
     var tor_hash: String?
@@ -274,9 +455,22 @@ struct ContinueWatchingEntry: Codable, Identifiable, Hashable, Sendable {
     var position: Double?
     var duration: Double?
     var playback: ContinuePlaybackData?
+    var torrent_hash: String?
+    var torrent_file_id: Int?
+    var updated_at: Double?
 
-    var resolvedPos: Double { position_sec ?? position ?? 0.0 }
-    var resolvedTitle: String { item?.title ?? title ?? "Без названия" }
+    var resolvedPos: Double { (position_sec ?? 0.0) > 0 ? (position_sec ?? 0.0) : (position ?? 0.0) }
+    var resolvedTitle: String {
+        if let t = title, !t.isEmpty { return t }
+        return item?.displayTitle ?? "Без названия"
+    }
+    var resolvedTorrentHash: String {
+        if let th = playback?.tor_hash, !th.isEmpty { return th }
+        return torrent_hash ?? ""
+    }
+    var resolvedTorrentFileId: Int? {
+        playback?.tor_file_id ?? torrent_file_id
+    }
 }
 
 struct ContinueResponse: Codable, Sendable {
@@ -360,7 +554,7 @@ struct OfflineDownloadItem: Codable, Identifiable, Hashable, Sendable {
     var localFileName: String
     var subFileName: String
     var posterUrl: String
-    var status: String // "QUEUED" | "PREPARING" | "DOWNLOADING" | "PAUSED" | "COMPLETED" | "FAILED"
+    var status: String
     var stage: String
     var progress: Double
     var resumePosSec: Double
@@ -368,7 +562,6 @@ struct OfflineDownloadItem: Codable, Identifiable, Hashable, Sendable {
     var needsSync: Bool
     var addedAt: TimeInterval
     var error: String
-    // Spec fields for pause/resume
     var sourceUrl: String
     var torrentHash: String
     var torrentFileId: Int
@@ -398,7 +591,15 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var torrentHash: String
     var torrentFiles: [TorrentFileEntry]
     var torrentFileId: Int?
+    var torrentFileName: String
+    var torrentMeta: TorrentRelease?
     var transcodeQuality: String
+    var localPlayId: String
+    var localMediaSourceId: String
+    var localAudioStreamIndex: Int?
+    var localAudioStreams: [JellyfinMediaStream]
+    var localEpisodes: [JellyfinItem]
+    var localEpIndex: Int
     var offlineId: String
     var offlineSubPath: String
     var offlineGroup: [OfflineDownloadItem]

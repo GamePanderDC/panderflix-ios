@@ -44,24 +44,91 @@ struct GlassPillButton: View {
     let title: String
     var icon: String? = nil
     var primary: Bool = false
+    var activeTint: Color? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let icon { Image(systemName: icon).font(.system(size: 13, weight: .semibold)) }
-                Text(title).font(.system(size: 13.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .lineLimit(1)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(
-                Capsule()
-                    .fill(primary ? PfColors.accent.opacity(0.85) : Color.white.opacity(0.11))
+                Capsule().fill(
+                    activeTint?.opacity(0.32) ?? (primary ? PfColors.accent.opacity(0.85) : Color.white.opacity(0.11))
+                )
             )
-            .overlay(Capsule().stroke(primary ? Color.white.opacity(0.45) : PfColors.glassBorder, lineWidth: 1))
+            .overlay(
+                Capsule().stroke(
+                    activeTint?.opacity(0.75) ?? (primary ? Color.white.opacity(0.45) : PfColors.glassBorder),
+                    lineWidth: 1
+                )
+            )
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// AsyncImage with automatic fallback from primary (e.g. backdrop) to secondary (poster).
+struct FallbackAsyncImage: View {
+    let primaryUrl: URL?
+    let fallbackUrl: URL?
+
+    var body: some View {
+        if let pUrl = primaryUrl {
+            AsyncImage(url: pUrl) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                case .failure:
+                    if let fUrl = fallbackUrl, fUrl != pUrl {
+                        AsyncImage(url: fUrl) { fbPhase in
+                            switch fbPhase {
+                            case .success(let fbImg):
+                                fbImg.resizable().scaledToFill()
+                            default:
+                                placeholderView
+                            }
+                        }
+                    } else {
+                        placeholderView
+                    }
+                case .empty:
+                    placeholderView
+                @unknown default:
+                    placeholderView
+                }
+            }
+        } else if let fUrl = fallbackUrl {
+            AsyncImage(url: fUrl) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                default:
+                    placeholderView
+                }
+            }
+        } else {
+            placeholderView
+        }
+    }
+
+    private var placeholderView: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.white.opacity(0.10), Color.white.opacity(0.04)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Image(systemName: "film")
+                .font(.system(size: 24))
+                .foregroundStyle(.white.opacity(0.28))
+        }
     }
 }
 
@@ -70,42 +137,89 @@ struct PosterCardView: View {
     let api: PanderFlixAPI
     var width: CGFloat = 128
 
+    private var leftBadge: (text: String, color: Color)? {
+        if let lid = item.local_id, !lid.isEmpty {
+            return ("Локально", Color(red: 0.09, green: 0.64, blue: 0.29))
+        }
+        if item.badge == "AniLiberty HLS" {
+            return ("AniLiberty", Color(red: 0.04, green: 0.52, blue: 1.0))
+        }
+        if let rel = item.relation, !rel.isEmpty {
+            return (rel, Color(red: 0.39, green: 0.40, blue: 0.95))
+        }
+        return nil
+    }
+
+    private var subtitleLine: String {
+        var parts: [String] = []
+        if !item.yearText.isEmpty { parts.append(item.yearText) }
+        if !item.publishedEpText.isEmpty {
+            parts.append("\(item.publishedEpText) эп.")
+        } else if !item.episodesTotalText.isEmpty && item.episodesTotalText != "0" {
+            parts.append("\(item.episodesTotalText) эп.")
+        } else {
+            parts.append(item.typeDisplay)
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topTrailing) {
-                AsyncImage(url: api.resolveImageUrl(item.poster, width: 400)) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    case .failure, .empty:
-                        ZStack {
-                            Color.white.opacity(0.06)
-                            Image(systemName: "film").foregroundStyle(.white.opacity(0.35))
-                        }
-                    @unknown default:
-                        Color.white.opacity(0.06)
-                    }
-                }
+            ZStack {
+                FallbackAsyncImage(
+                    primaryUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
+                    fallbackUrl: api.resolveImageUrl(nil, item: item, width: 400)
+                )
                 .frame(width: width, height: width * 1.48)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .clipped()
 
-                if !item.ratingText.isEmpty {
-                    HStack(spacing: 2) {
-                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
-                        Text(item.ratingText).font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                VStack {
+                    HStack(alignment: .top, spacing: 4) {
+                        HStack(spacing: 3) {
+                            if let b = leftBadge {
+                                Text(b.text)
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(b.color.opacity(0.88), in: Capsule())
+                            }
+                            if item.on_tv == true {
+                                Text("ТВ")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.purple.opacity(0.88), in: Capsule())
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if item.numericRating > 0.0 {
+                            HStack(spacing: 2) {
+                                Image(systemName: "star.fill").font(.system(size: 8.5)).foregroundStyle(.yellow)
+                                Text(item.ratingText).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Color.black.opacity(0.68), in: Capsule())
+                            .overlay(Capsule().stroke(Color.yellow.opacity(0.45), lineWidth: 0.75))
+                        }
                     }
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(.ultraThinMaterial, in: Capsule())
                     .padding(6)
+                    Spacer()
                 }
             }
+            .frame(width: width, height: width * 1.48)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
+
             Text(item.displayTitle)
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .frame(width: width, alignment: .leading)
-            Text([item.yearText, item.typeDisplay].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text(subtitleLine)
                 .font(.system(size: 11))
                 .foregroundStyle(PfColors.textSecondary)
                 .lineLimit(1)
