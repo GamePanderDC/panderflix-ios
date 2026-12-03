@@ -1,0 +1,1198 @@
+import SwiftUI
+import AVFoundation
+import AVKit
+import UIKit
+
+// MARK: - PiP & Player Surface
+
+final class PlayerHostUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+    @Published var isSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
+    @Published var isActive: Bool = false
+    fileprivate var pipController: AVPictureInPictureController?
+
+    func attach(to layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            isSupported = false
+            return
+        }
+        if pipController?.playerLayer !== layer {
+            let ctrl = AVPictureInPictureController(playerLayer: layer)
+            ctrl?.delegate = self
+            pipController = ctrl
+        }
+        isSupported = true
+    }
+
+    func toggle() {
+        guard let ctrl = pipController else { return }
+        if ctrl.isPictureInPictureActive {
+            ctrl.stopPictureInPicture()
+        } else {
+            ctrl.startPictureInPicture()
+        }
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        DispatchQueue.main.async { self.isActive = true }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        DispatchQueue.main.async { self.isActive = false }
+    }
+}
+
+private struct PlayerSurfaceRepresentable: UIViewRepresentable {
+    let player: AVPlayer
+    let videoGravity: AVLayerVideoGravity
+    let pipHolder: PipControllerHolder
+
+    func makeUIView(context: Context) -> PlayerHostUIView {
+        let view = PlayerHostUIView()
+        view.backgroundColor = .black
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = videoGravity
+        pipHolder.attach(to: view.playerLayer)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerHostUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        if uiView.playerLayer.videoGravity != videoGravity {
+            uiView.playerLayer.videoGravity = videoGravity
+        }
+        pipHolder.attach(to: uiView.playerLayer)
+    }
+}
+
+private struct AirPlayPickerRepresentable: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = true
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(PfColors.accent)
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+// MARK: - Authed Seek Thumbnail
+
+private struct AuthedThumbView: View {
+    let api: PanderFlixAPI
+    let hash: String
+    let fileId: Int
+    let sec: Int
+
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.85))
+            if let img = image {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                ProgressView()
+                    .tint(PfColors.accent)
+            }
+        }
+        .frame(width: 168, height: 96)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+        .task(id: sec) {
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled,
+                  let url = api.buildThumbUrl(hash: hash, fileId: fileId, tSec: max(0, sec)) else { return }
+            var req = URLRequest(url: url)
+            for (k, v) in api.authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode < 400,
+               let uiImg = UIImage(data: data) {
+                image = uiImg
+            }
+        }
+    }
+}
+
+// MARK: - Player View
+
+struct PlayerView: View {
+    @EnvironmentObject var vm: MainViewModel
+    let launch: PlayerLaunch
+
+    @State private var player = AVPlayer()
+    @StateObject private var pipHolder = PipControllerHolder()
+    @State private var timeObserverToken: Any? = nil
+    @State private var endObserver: NSObjectProtocol? = nil
+
+    @State private var showHud: Bool = true
+    @State private var hideHudTask: Task<Void, Never>? = nil
+    @State private var isPlaying: Bool = true
+    @State private var isBuffering: Bool = true
+    @State private var localPosSec: Double = 0.0
+    @State private var itemDurationSec: Double = 0.0
+    @State private var isScrubbing: Bool = false
+    @State private var scrubTargetSec: Double = 0.0
+    @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
+
+    // Gesture & Feedback state
+    @State private var rate2xActive: Bool = false
+    @State private var seekBadgeText: String? = nil
+    @State private var seekBadgeTask: Task<Void, Never>? = nil
+    @State private var dragFeedbackText: String? = nil
+    @State private var dragStartBrightness: Double = 0.5
+    @State private var dragStartVolume: Float = 1.0
+
+    // Subtitles state
+    @State private var activeSubIndex: Int = -1
+    @State private var parsedCues: [SubCue] = []
+    @State private var subPollTask: Task<Void, Never>? = nil
+
+    // Auto-skip & Sleep Timer
+    @State private var autoSkippedSegments: Set<String> = []
+    @State private var sleepRemainingSec: Int = 0
+    @State private var sleepEndOfEpisode: Bool = false
+    @State private var sleepTask: Task<Void, Never>? = nil
+
+    // Watch Party sync
+    @State private var partyTask: Task<Void, Never>? = nil
+
+    // Progress Save throttle
+    @State private var lastSavedAt: Date = .distantPast
+
+    // Sheets
+    @State private var showEpisodesSheet: Bool = false
+
+    private var globalPosSec: Double {
+        launch.seekOffsetSec + localPosSec
+    }
+
+    private var totalDurationSec: Double {
+        max(launch.durationSec, launch.seekOffsetSec + itemDurationSec, 1.0)
+    }
+
+    private var currentCueList: [SubCue] {
+        guard activeSubIndex >= 0 else { return [] }
+        let t = localPosSec
+        return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
+    }
+
+    private var currentSkipButton: (label: String, target: Double)? {
+        guard launch.mode == "aniliberty", let ani = launch.aniliberty,
+              launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count else { return nil }
+        let ep = ani.episodes[launch.aniIndex]
+        let t = globalPosSec
+        if let op = ep.opening, t >= op.start && t < (op.stop - 1.5) {
+            return ("Пропустить заставку", op.stop)
+        }
+        if let ed = ep.ending, t >= ed.start && t < (ed.stop - 1.5) {
+            return ("Пропустить эндинг", ed.stop)
+        }
+        return nil
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                // Video Layer + PiP
+                PlayerSurfaceRepresentable(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
+                    .ignoresSafeArea()
+
+                // Subtitles Layer
+                if !currentCueList.isEmpty {
+                    SubtitleOverlayView(cues: currentCueList, size: geo.size)
+                        .allowsHitTesting(false)
+                }
+
+                // Touch Gesture Surface (Single tap HUD toggle, Double-tap -/+15s, Long press 2x, Vertical brightness/volume drag)
+                GestureSurface(
+                    size: geo.size,
+                    onSingleTap: {
+                        withAnimation(.easeInOut(duration: 0.2)) { showHud.toggle() }
+                        if showHud { scheduleAutoHideHud() }
+                    },
+                    onDoubleTapLeft: {
+                        seekRelative(by: -15.0)
+                        flashSeekBadge("-15 с")
+                    },
+                    onDoubleTapRight: {
+                        seekRelative(by: 15.0)
+                        flashSeekBadge("+15 с")
+                    },
+                    onLongPressChanged: { active in
+                        rate2xActive = active
+                        player.rate = active ? 2.0 : (isPlaying ? 1.0 : 0.0)
+                    },
+                    onLeftVerticalDragStart: {
+                        dragStartBrightness = Double(UIScreen.main.brightness)
+                    },
+                    onLeftVerticalDrag: { deltaY in
+                        let newB = min(1.0, max(0.05, dragStartBrightness - Double(deltaY / max(220.0, geo.size.height * 0.6))))
+                        UIScreen.main.brightness = CGFloat(newB)
+                        dragFeedbackText = "Яркость \(Int(newB * 100))%"
+                    },
+                    onRightVerticalDragStart: {
+                        dragStartVolume = player.volume
+                    },
+                    onRightVerticalDrag: { deltaY in
+                        let newV = min(1.0, max(0.0, dragStartVolume - Float(deltaY / max(220.0, geo.size.height * 0.6))))
+                        player.volume = newV
+                        dragFeedbackText = "Громкость \(Int(newV * 100))%"
+                    },
+                    onDragEnd: {
+                        dragFeedbackText = nil
+                    }
+                )
+
+                // Center Indicators (2x, Seek Badge, Drag Feedback, Buffering)
+                VStack(spacing: 10) {
+                    if rate2xActive {
+                        GlassStatusPill(icon: "forward.fill", text: "2.0x")
+                    }
+                    if let badge = seekBadgeText {
+                        GlassStatusPill(icon: badge.hasPrefix("+") ? "goforward" : "gobackward", text: badge)
+                    }
+                    if let df = dragFeedbackText {
+                        GlassStatusPill(icon: df.hasPrefix("Громк") ? "speaker.wave.2.fill" : "sun.max.fill", text: df)
+                    }
+                    if isBuffering {
+                        ProgressView()
+                            .tint(PfColors.accent)
+                            .scaleEffect(1.3)
+                            .padding(14)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
+                .allowsHitTesting(false)
+
+                // Skip Opening / Ending Button
+                if let skip = currentSkipButton {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
+                                performSeek(to: skip.target)
+                            }
+                            .padding(.trailing, 20)
+                            .padding(.bottom, showHud ? 102 : 28)
+                        }
+                    }
+                }
+
+                // Controls HUD
+                if showHud {
+                    VStack {
+                        topControlBar
+                        Spacer()
+                        bottomControlBar
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(
+                        LinearGradient(
+                            colors: [.black.opacity(0.78), .clear, .clear, .black.opacity(0.84)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                    )
+                    .transition(.opacity)
+                }
+            }
+        }
+        .statusBarHidden(!showHud)
+        .onAppear {
+            configureAudioSession()
+            setupPlayer(for: launch)
+            startBackgroundTasks()
+        }
+        .onChange(of: launch.id) { _ in
+            setupPlayer(for: launch)
+        }
+        .onDisappear {
+            saveCurrentProgress()
+            cleanupPlayer()
+        }
+        .sheet(isPresented: $showEpisodesSheet) {
+            EpisodeSwitcherSheet(launch: launch, onSelectAni: { idx in
+                showEpisodesSheet = false
+                if let ani = launch.aniliberty {
+                    vm.playAniLiberty(launch.item, src: ani, index: idx, quality: launch.aniQuality)
+                }
+            }, onSelectTorrentFile: { file in
+                showEpisodesSheet = false
+                Task {
+                    await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality)
+                }
+            }, onSelectOffline: { idx in
+                showEpisodesSheet = false
+                if idx >= 0 && idx < launch.offlineGroup.count {
+                    vm.playOffline(launch.offlineGroup[idx], group: launch.offlineGroup)
+                }
+            })
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    // MARK: - Top Control Bar
+
+    private var topControlBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                saveCurrentProgress()
+                vm.closePlayer()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(launch.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if !launch.subtitle.isEmpty {
+                    Text(launch.subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PfColors.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if launch.mode == "aniliberty" {
+                        HudIconPill(
+                            icon: vm.autoSkipEnabled ? "forward.frame.fill" : "forward.frame",
+                            label: vm.autoSkipEnabled ? "Авто" : nil,
+                            active: vm.autoSkipEnabled
+                        ) {
+                            vm.toggleAutoSkip()
+                        }
+                    }
+
+                    // Episode Switcher
+                    if hasEpisodes {
+                        HudIconPill(icon: "list.bullet.rectangle", label: "Серии") {
+                            showEpisodesSheet = true
+                        }
+                    }
+
+                    // Audio Tracks
+                    if launch.audioTracks.count > 1 {
+                        Menu {
+                            ForEach(launch.audioTracks) { tr in
+                                Button {
+                                    switchAudioTrack(tr.resolvedIndex)
+                                } label: {
+                                    Label(tr.displayLabel, systemImage: tr.resolvedIndex == launch.audioIndex ? "checkmark" : "")
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "waveform", label: "Звук")
+                        }
+                    }
+
+                    // Subtitles Menu
+                    if !launch.subtitleTracks.isEmpty || !launch.offlineSubPath.isEmpty {
+                        Menu {
+                            Button {
+                                selectSubtitle(-1)
+                            } label: {
+                                Label("Выкл", systemImage: activeSubIndex == -1 ? "checkmark" : "")
+                            }
+                            if !launch.offlineSubPath.isEmpty {
+                                Button {
+                                    selectSubtitle(0)
+                                } label: {
+                                    Label("Офлайн субтитры", systemImage: activeSubIndex == 0 ? "checkmark" : "")
+                                }
+                            }
+                            ForEach(launch.subtitleTracks) { tr in
+                                Button {
+                                    selectSubtitle(tr.resolvedIndex)
+                                } label: {
+                                    Label(tr.displayLabel, systemImage: activeSubIndex == tr.resolvedIndex ? "checkmark" : "")
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "captions.bubble", label: activeSubIndex >= 0 ? "Субт" : nil, active: activeSubIndex >= 0)
+                        }
+                    }
+
+                    // Torrent Quality Menu
+                    if launch.mode == "torrent" {
+                        Menu {
+                            ForEach(["auto", "1080p", "720p", "480p"], id: \.self) { q in
+                                Button {
+                                    switchTorrentQuality(q)
+                                } label: {
+                                    Label(q.uppercased(), systemImage: launch.transcodeQuality == q ? "checkmark" : "")
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "sparkles.tv", label: launch.transcodeQuality.uppercased())
+                        }
+                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
+                        let streams = ani.episodes[launch.aniIndex].streams
+                        if streams.count > 1 {
+                            Menu {
+                                ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
+                                    Button {
+                                        vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                    } label: {
+                                        Label(q, systemImage: launch.aniQuality == q ? "checkmark" : "")
+                                    }
+                                }
+                            } label: {
+                                HudIconLabel(icon: "sparkles.tv", label: launch.aniQuality)
+                            }
+                        }
+                    }
+
+                    // Sleep Timer Menu
+                    Menu {
+                        Button("Выключить таймер") { setSleepTimer(minutes: 0, endOfEp: false) }
+                        Button("15 минут") { setSleepTimer(minutes: 15, endOfEp: false) }
+                        Button("30 минут") { setSleepTimer(minutes: 30, endOfEp: false) }
+                        Button("60 минут") { setSleepTimer(minutes: 60, endOfEp: false) }
+                        Button("До конца серии") { setSleepTimer(minutes: 0, endOfEp: true) }
+                    } label: {
+                        let sleepLabel = sleepEndOfEpisode ? "До конца" : (sleepRemainingSec > 0 ? "\(max(1, sleepRemainingSec / 60))м" : nil)
+                        HudIconLabel(icon: "moon.zzz.fill", label: sleepLabel, active: sleepEndOfEpisode || sleepRemainingSec > 0)
+                    }
+
+                    // Handoff to TV / Browser
+                    HudIconPill(icon: "tv") {
+                        vm.sendHandoff(launch, posSec: globalPosSec)
+                    }
+
+                    // Watch Party
+                    HudIconPill(icon: "person.2.fill", active: vm.activeParty != nil) {
+                        vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
+                    }
+
+                    // Aspect Fit/Fill
+                    HudIconPill(icon: videoGravity == .resizeAspect ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left") {
+                        videoGravity = (videoGravity == .resizeAspect) ? .resizeAspectFill : .resizeAspect
+                    }
+
+                    // PiP
+                    if pipHolder.isSupported {
+                        HudIconPill(icon: "pip.enter", active: pipHolder.isActive) {
+                            pipHolder.toggle()
+                        }
+                    }
+
+                    // AirPlay Picker
+                    AirPlayPickerRepresentable()
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+                }
+            }
+            .frame(maxWidth: 420)
+        }
+    }
+
+    // MARK: - Bottom Control Bar
+
+    private var bottomControlBar: some View {
+        VStack(spacing: 10) {
+            if isScrubbing && launch.mode == "torrent" && !launch.torrentHash.isEmpty {
+                VStack(spacing: 4) {
+                    AuthedThumbView(
+                        api: vm.api,
+                        hash: launch.torrentHash,
+                        fileId: launch.torrentFileId ?? 1,
+                        sec: Int(scrubTargetSec)
+                    )
+                    Text(formatSecondsClock(scrubTargetSec))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            }
+
+            HStack(spacing: 12) {
+                Text(formatSecondsClock(isScrubbing ? scrubTargetSec : globalPosSec))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+
+                Slider(
+                    value: Binding(
+                        get: { isScrubbing ? scrubTargetSec : min(totalDurationSec, max(0, globalPosSec)) },
+                        set: { newVal in scrubTargetSec = newVal }
+                    ),
+                    in: 0...max(1.0, totalDurationSec),
+                    onEditingChanged: { editing in
+                        if editing {
+                            scrubTargetSec = globalPosSec
+                            isScrubbing = true
+                        } else {
+                            isScrubbing = false
+                            performSeek(to: scrubTargetSec)
+                        }
+                    }
+                )
+                .tint(PfColors.accent)
+
+                Text(formatSecondsClock(totalDurationSec))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PfColors.textSecondary)
+            }
+
+            HStack(spacing: 28) {
+                Button {
+                    seekRelative(by: -15.0)
+                    flashSeekBadge("-15 с")
+                } label: {
+                    Image(systemName: "gobackward.15")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    togglePlayPause()
+                } label: {
+                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 48))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    seekRelative(by: 15.0)
+                    flashSeekBadge("+15 с")
+                } label: {
+                    Image(systemName: "goforward.15")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                if hasNextEpisode {
+                    Button {
+                        playNextEpisode()
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(PfColors.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Player Lifecycle & Seeking
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+    }
+
+    private func setupPlayer(for current: PlayerLaunch) {
+        cleanupObserversOnly()
+        isBuffering = true
+        autoSkippedSegments.removeAll()
+        localPosSec = 0.0
+        itemDurationSec = current.durationSec
+        activeSubIndex = current.subIndex
+        parsedCues = []
+
+        let url: URL
+        if current.mode == "offline" {
+            url = URL(fileURLWithPath: current.streamUrl)
+        } else if let remote = URL(string: current.streamUrl) {
+            url = remote
+        } else {
+            return
+        }
+
+        let headers = (current.mode == "torrent" || current.mode == "local") ? vm.api.authHeaders() : [:]
+        let asset = headers.isEmpty
+            ? AVURLAsset(url: url)
+            : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let playerItem = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: playerItem)
+
+        if current.resumePosSec > 1.5 && current.mode != "torrent" {
+            let cm = CMTime(seconds: current.resumePosSec, preferredTimescale: 600)
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        player.play()
+        isPlaying = true
+
+        // Periodic Time Observer (0.4s)
+        let interval = CMTime(seconds: 0.4, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            let sec = time.seconds
+            if sec.isFinite && sec >= 0 {
+                localPosSec = sec
+            }
+            if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                itemDurationSec = dur
+            }
+            if let curItem = player.currentItem {
+                isBuffering = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
+            }
+            isPlaying = (player.rate > 0.01)
+
+            // AniLiberty Auto-Skip
+            if vm.autoSkipEnabled && current.mode == "aniliberty",
+               let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
+                let ep = ani.episodes[current.aniIndex]
+                let g = current.seekOffsetSec + sec
+                if let op = ep.opening, g >= op.start && g < op.stop - 1.5 {
+                    let key = "op:\(current.aniIndex)"
+                    if !autoSkippedSegments.contains(key) {
+                        autoSkippedSegments.insert(key)
+                        performSeek(to: op.stop)
+                        vm.showToast("Автопропуск заставки")
+                    }
+                } else if let ed = ep.ending, g >= ed.start && g < ed.stop - 1.5 {
+                    let key = "ed:\(current.aniIndex)"
+                    if !autoSkippedSegments.contains(key) {
+                        autoSkippedSegments.insert(key)
+                        performSeek(to: ed.stop)
+                        vm.showToast("Автопропуск эндинга")
+                    }
+                }
+            }
+
+            // Throttled Continue Watching save every 10s
+            if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
+                lastSavedAt = Date()
+                vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { _ in
+            vm.onPlaybackEnded(current)
+            if sleepEndOfEpisode {
+                sleepEndOfEpisode = false
+                vm.closePlayer()
+                return
+            }
+            if hasNextEpisode {
+                playNextEpisode()
+            }
+        }
+
+        if activeSubIndex >= 0 {
+            loadSubtitles(index: activeSubIndex, for: current)
+        }
+        scheduleAutoHideHud()
+    }
+
+    private func cleanupObserversOnly() {
+        if let tok = timeObserverToken {
+            player.removeTimeObserver(tok)
+            timeObserverToken = nil
+        }
+        if let end = endObserver {
+            NotificationCenter.default.removeObserver(end)
+            endObserver = nil
+        }
+        subPollTask?.cancel()
+        subPollTask = nil
+    }
+
+    private func cleanupPlayer() {
+        cleanupObserversOnly()
+        hideHudTask?.cancel()
+        sleepTask?.cancel()
+        partyTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    private func togglePlayPause() {
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+        scheduleAutoHideHud()
+    }
+
+    private func seekRelative(by delta: Double) {
+        let target = min(totalDurationSec - 0.5, max(0.0, globalPosSec + delta))
+        performSeek(to: target)
+    }
+
+    private func performSeek(to targetGlobalSec: Double) {
+        let clamped = min(max(0.0, targetGlobalSec), max(1.0, totalDurationSec))
+        if launch.mode == "torrent" {
+            let localTarget = clamped - launch.seekOffsetSec
+            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
+                CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
+            } ?? 0.0
+            if localTarget >= 0.0 && localTarget <= bufferedEnd + 4.0 {
+                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            } else {
+                let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+                    ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
+                Task {
+                    await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: clamped, quality: launch.transcodeQuality)
+                }
+            }
+        } else {
+            player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        scheduleAutoHideHud()
+    }
+
+    private func switchAudioTrack(_ idx: Int) {
+        vm.store.setTitleAudioPref(launch.item.stableUid, idx)
+        let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
+        Task {
+            await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: idx, seekSec: globalPosSec, quality: launch.transcodeQuality)
+        }
+    }
+
+    private func switchTorrentQuality(_ q: String) {
+        let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+            ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
+        Task {
+            await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: q)
+        }
+    }
+
+    // MARK: - Subtitles Loading
+
+    private func selectSubtitle(_ idx: Int) {
+        activeSubIndex = idx
+        vm.store.setTitleSubPref(launch.item.stableUid, idx)
+        subPollTask?.cancel()
+        subPollTask = nil
+        if idx < 0 {
+            parsedCues = []
+            return
+        }
+        loadSubtitles(index: idx, for: launch)
+    }
+
+    private func loadSubtitles(index: Int, for current: PlayerLaunch) {
+        subPollTask?.cancel()
+        if current.mode == "offline", !current.offlineSubPath.isEmpty {
+            if let txt = try? String(contentsOfFile: current.offlineSubPath, encoding: .utf8) {
+                parsedCues = current.offlineSubPath.lowercased().hasSuffix(".ass") || txt.contains("[Script Info]")
+                    ? SubtitleParser.parseAss(txt)
+                    : SubtitleParser.parseVtt(txt)
+            }
+            return
+        }
+        guard current.mode == "torrent",
+              let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }) else {
+            return
+        }
+        let isAss = tr.isAssCodec
+        subPollTask = Task {
+            let url = vm.api.buildSubtitleUrl(
+                hash: current.torrentHash,
+                fileId: current.torrentFileId ?? 1,
+                subIndex: index,
+                seekOffset: current.seekOffsetSec,
+                sessionId: current.sessionId,
+                format: isAss ? "ass" : "vtt"
+            )
+            if isAss {
+                if let raw = try? await vm.api.fetchText(url) {
+                    parsedCues = SubtitleParser.parseAss(raw)
+                }
+            } else {
+                for attempt in 0..<45 {
+                    if Task.isCancelled { break }
+                    if let raw = try? await vm.api.fetchText(url) {
+                        let parsed = SubtitleParser.parseVtt(raw)
+                        if !parsed.isEmpty { parsedCues = parsed }
+                    }
+                    try? await Task.sleep(nanoseconds: attempt < 4 ? 2_500_000_000 : 6_000_000_000)
+                }
+            }
+        }
+    }
+
+    // MARK: - Episodes Helpers
+
+    private var hasEpisodes: Bool {
+        if launch.mode == "aniliberty", let a = launch.aniliberty { return a.episodes.count > 1 }
+        if launch.mode == "torrent" { return launch.torrentFiles.count > 1 }
+        if launch.mode == "offline" { return launch.offlineGroup.count > 1 }
+        return false
+    }
+
+    private var hasNextEpisode: Bool {
+        if launch.mode == "aniliberty", let a = launch.aniliberty {
+            return (launch.aniIndex + 1) < a.episodes.count
+        }
+        if launch.mode == "torrent", let fid = launch.torrentFileId,
+           let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }) {
+            return (curIdx + 1) < launch.torrentFiles.count
+        }
+        if launch.mode == "offline" {
+            return (launch.offlineIndex + 1) < launch.offlineGroup.count
+        }
+        return false
+    }
+
+    private func playNextEpisode() {
+        if launch.mode == "aniliberty", let a = launch.aniliberty, (launch.aniIndex + 1) < a.episodes.count {
+            vm.playAniLiberty(launch.item, src: a, index: launch.aniIndex + 1, quality: launch.aniQuality)
+        } else if launch.mode == "torrent", let fid = launch.torrentFileId,
+                  let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }),
+                  (curIdx + 1) < launch.torrentFiles.count {
+            let nextFile = launch.torrentFiles[curIdx + 1]
+            Task {
+                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: nextFile, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality)
+            }
+        } else if launch.mode == "offline", (launch.offlineIndex + 1) < launch.offlineGroup.count {
+            vm.playOffline(launch.offlineGroup[launch.offlineIndex + 1], group: launch.offlineGroup)
+        }
+    }
+
+    // MARK: - Timers & Progress
+
+    private func startBackgroundTasks() {
+        partyTask?.cancel()
+        partyTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if Task.isCancelled { break }
+                guard let party = vm.activeParty, let code = party.code else { continue }
+                if party.is_host == true {
+                    if let updated = try? await vm.api.syncParty(code: code, posSec: globalPosSec, paused: !isPlaying) {
+                        vm.activeParty = updated
+                    }
+                } else {
+                    if let remote = try? await vm.api.syncParty(code: code) {
+                        vm.activeParty = remote
+                        if let rPaused = remote.paused {
+                            if rPaused && isPlaying { player.pause(); isPlaying = false }
+                            else if !rPaused && !isPlaying { player.play(); isPlaying = true }
+                        }
+                        if let rPos = remote.position_sec, abs(rPos - globalPosSec) > 3.0 {
+                            performSeek(to: rPos)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func setSleepTimer(minutes: Int, endOfEp: Bool) {
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepEndOfEpisode = endOfEp
+        if endOfEp {
+            sleepRemainingSec = 0
+            vm.showToast("Таймер сна: до конца серии")
+            return
+        }
+        guard minutes > 0 else {
+            sleepRemainingSec = 0
+            vm.showToast("Таймер сна выключен")
+            return
+        }
+        sleepRemainingSec = minutes * 60
+        vm.showToast("Таймер сна: \(minutes) мин")
+        sleepTask = Task {
+            while sleepRemainingSec > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                sleepRemainingSec -= 1
+                if sleepRemainingSec == 0 {
+                    player.pause()
+                    isPlaying = false
+                    vm.closePlayer()
+                }
+            }
+        }
+    }
+
+    private func saveCurrentProgress() {
+        let g = globalPosSec
+        if g >= 2.0 {
+            vm.saveProgress(launch, pos: g, dur: totalDurationSec)
+        }
+    }
+
+    private func scheduleAutoHideHud() {
+        hideHudTask?.cancel()
+        hideHudTask = Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if !Task.isCancelled && isPlaying && !isScrubbing {
+                withAnimation(.easeInOut(duration: 0.2)) { showHud = false }
+            }
+        }
+    }
+
+    private func flashSeekBadge(_ text: String) {
+        seekBadgeText = text
+        seekBadgeTask?.cancel()
+        seekBadgeTask = Task {
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            if !Task.isCancelled && seekBadgeText == text {
+                seekBadgeText = nil
+            }
+        }
+    }
+}
+
+// MARK: - Subviews
+
+private struct HudIconPill: View {
+    let icon: String
+    var label: String? = nil
+    var active: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HudIconLabel(icon: icon, label: label, active: active)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct HudIconLabel: View {
+    let icon: String
+    var label: String? = nil
+    var active: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+            if let l = label, !l.isEmpty {
+                Text(l).font(.system(size: 11.5, weight: .bold))
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, (label?.isEmpty == false) ? 10 : 9)
+        .frame(height: 34)
+        .background(
+            Capsule().fill(active ? PfColors.accent.opacity(0.8) : Color.white.opacity(0.14))
+        )
+        .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+    }
+}
+
+private struct GlassStatusPill: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text).font(.system(size: 14, weight: .bold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+    }
+}
+
+private struct SubtitleOverlayView: View {
+    let cues: [SubCue]
+    let size: CGSize
+
+    var body: some View {
+        ZStack {
+            ForEach(cues) { cue in
+                let txt = Text(cue.text)
+                    .font(.system(size: max(15, size.height * 0.038), weight: cue.bold ? .bold : .semibold))
+                    .italic(cue.italic)
+                    .foregroundColor(cue.colorHex.isEmpty ? .white : Color(hexString: cue.colorHex))
+                    .multilineTextAlignment(.center)
+                    .shadow(color: .black, radius: 3, x: 0, y: 1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                if let px = cue.posX, let py = cue.posY {
+                    txt.position(x: size.width * px, y: size.height * py)
+                } else {
+                    VStack {
+                        if cue.align >= 7 {
+                            txt.padding(.top, 54)
+                            Spacer()
+                        } else if cue.align >= 4 {
+                            Spacer()
+                            txt
+                            Spacer()
+                        } else {
+                            Spacer()
+                            txt.padding(.bottom, 58)
+                        }
+                    }
+                    .frame(maxWidth: size.width * 0.88)
+                }
+            }
+        }
+    }
+}
+
+private struct GestureSurface: View {
+    let size: CGSize
+    let onSingleTap: () -> Void
+    let onDoubleTapLeft: () -> Void
+    let onDoubleTapRight: () -> Void
+    let onLongPressChanged: (Bool) -> Void
+    let onLeftVerticalDragStart: () -> Void
+    let onLeftVerticalDrag: (CGFloat) -> Void
+    let onRightVerticalDragStart: () -> Void
+    let onRightVerticalDrag: (CGFloat) -> Void
+    let onDragEnd: () -> Void
+
+    @State private var draggingSide: Int = 0 // 0 none, 1 left, 2 right
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { onDoubleTapLeft() }
+                .onTapGesture(count: 1) { onSingleTap() }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { onDoubleTapRight() }
+                .onTapGesture(count: 1) { onSingleTap() }
+        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45)
+                .onChanged { _ in }
+                .onEnded { _ in onLongPressChanged(true) }
+                .sequenced(before: DragGesture(minimumDistance: 0).onEnded { _ in onLongPressChanged(false) })
+        )
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { value in
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        if draggingSide == 0 {
+                            draggingSide = value.startLocation.x < (size.width * 0.5) ? 1 : 2
+                            if draggingSide == 1 { onLeftVerticalDragStart() } else { onRightVerticalDragStart() }
+                        }
+                        if draggingSide == 1 {
+                            onLeftVerticalDrag(value.translation.height)
+                        } else {
+                            onRightVerticalDrag(value.translation.height)
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    if draggingSide != 0 {
+                        draggingSide = 0
+                        onDragEnd()
+                    }
+                }
+        )
+    }
+}
+
+private struct EpisodeSwitcherSheet: View {
+    let launch: PlayerLaunch
+    let onSelectAni: (Int) -> Void
+    let onSelectTorrentFile: (TorrentFileEntry) -> Void
+    let onSelectOffline: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                List {
+                    if launch.mode == "aniliberty", let ani = launch.aniliberty {
+                        ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
+                            Button {
+                                onSelectAni(idx)
+                            } label: {
+                                HStack {
+                                    Text("Серия \(ep.ordinal)" + ((ep.name ?? "").isEmpty ? "" : " · \(ep.name!)"))
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if idx == launch.aniIndex {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    } else if launch.mode == "torrent" {
+                        ForEach(launch.torrentFiles) { f in
+                            Button {
+                                onSelectTorrentFile(f)
+                            } label: {
+                                HStack {
+                                    Text(f.episode != nil ? "Серия \(f.episode!) · \(f.name)" : f.name)
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if f.id == launch.torrentFileId {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    } else if launch.mode == "offline" {
+                        ForEach(Array(launch.offlineGroup.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                onSelectOffline(idx)
+                            } label: {
+                                HStack {
+                                    Text(item.subtitle.isEmpty ? item.title : item.subtitle)
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if idx == launch.offlineIndex {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .navigationTitle("Выбор серии")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}

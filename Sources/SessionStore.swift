@@ -1,0 +1,89 @@
+import Foundation
+
+final class SessionStore {
+    static let defaultServer = "https://kino.gamepander.ru"
+    private let d = UserDefaults.standard
+
+    var deviceId: String {
+        if let id = d.string(forKey: "pf_ios_dev_id"), !id.isEmpty { return id }
+        let fresh = UUID().uuidString
+        d.set(fresh, forKey: "pf_ios_dev_id")
+        return fresh
+    }
+
+    func loadSession() -> UserSession {
+        UserSession(
+            serverUrl: d.string(forKey: "pf_server_url") ?? Self.defaultServer,
+            accessToken: d.string(forKey: "pf_token") ?? "",
+            userId: d.string(forKey: "pf_user_id") ?? "",
+            username: d.string(forKey: "pf_username") ?? "",
+            deviceId: deviceId
+        )
+    }
+
+    func saveSession(_ s: UserSession) {
+        d.set(s.serverUrl, forKey: "pf_server_url")
+        d.set(s.accessToken, forKey: "pf_token")
+        d.set(s.userId, forKey: "pf_user_id")
+        d.set(s.username, forKey: "pf_username")
+    }
+
+    func clearSession() {
+        d.removeObject(forKey: "pf_token")
+        d.removeObject(forKey: "pf_user_id")
+        d.removeObject(forKey: "pf_username")
+    }
+
+    var autoSkip: Bool {
+        get { d.bool(forKey: "pf_auto_skip") }
+        set { d.set(newValue, forKey: "pf_auto_skip") }
+    }
+
+    var smartAutoDeleteWatched: Bool {
+        get { d.bool(forKey: "pf_smart_del") }
+        set { d.set(newValue, forKey: "pf_smart_del") }
+    }
+
+    var smartAutoDownloadNext: Bool {
+        get { d.bool(forKey: "pf_smart_next") }
+        set { d.set(newValue, forKey: "pf_smart_next") }
+    }
+
+    var wifiOnlyDownloads: Bool {
+        get { d.bool(forKey: "pf_wifi_only") }
+        set { d.set(newValue, forKey: "pf_wifi_only") }
+    }
+
+    var defaultVoice: String {
+        get { d.string(forKey: "pf_def_voice") ?? "" }
+        set { d.set(newValue, forKey: "pf_def_voice") }
+    }
+
+    var defaultQuality: String {
+        get { d.string(forKey: "pf_def_quality") ?? "" }
+        set { d.set(newValue, forKey: "pf_def_quality") }
+    }
+
+    var preferOrigSub: Bool {
+        get { d.bool(forKey: "pf_def_orig_sub") }
+        set { d.set(newValue, forKey: "pf_def_orig_sub") }
+    }
+
+    func titleAudioPref(_ uid: String) -> Int? {
+        let k = "pf_aud_\(uid)"
+        return d.object(forKey: k) as? Int
+    }
+
+    func setTitleAudioPref(_ uid: String, _ idx: Int) {
+        d.set(idx, forKey: "pf_aud_\(uid)")
+    }
+
+    func titleSubPref(_ uid: String) -> Int? {
+        let k = "pf_sub_\(uid)"
+        return d.object(forKey: k) as? Int
+    }
+
+    func setTitleSubPref(_ uid: String, _ idx: Int) {
+        d.set(idx, forKey: "pf_sub_\(uid)")
+    }
+}
