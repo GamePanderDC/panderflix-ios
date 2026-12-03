@@ -165,7 +165,7 @@ struct LoginView: View {
         }
         .onAppear {
             if serverUrl.isEmpty {
-                serverUrl = vm.store.serverUrl
+                serverUrl = vm.store.loadSession().serverUrl
             }
         }
     }
@@ -487,7 +487,7 @@ private struct HeroSlideCard: View {
                         Color.white.opacity(0.08)
                     }
                 }
-                .frame(maxWidth: .infinity, height: 220)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 220, maxHeight: 220)
                 .clipped()
 
                 LinearGradient(
@@ -1071,7 +1071,7 @@ struct DetailView: View {
                                 default: Color.white.opacity(0.08)
                                 }
                             }
-                            .frame(maxWidth: .infinity, height: 240)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 240, maxHeight: 240)
                             .clipped()
 
                             LinearGradient(

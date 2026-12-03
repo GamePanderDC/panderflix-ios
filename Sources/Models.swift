@@ -161,7 +161,7 @@ struct AniLibertySource: Codable, Hashable, Sendable {
 }
 
 struct TorrentRelease: Codable, Identifiable, Hashable, Sendable {
-    var id: String { "\(title)_\(seeders)_\(size)" }
+    var id: String { "\(title)_\(seeders ?? 0)_\(size ?? 0)" }
     var title: String
     var indexer: String?
     var is_ru: Bool?

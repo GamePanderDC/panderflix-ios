@@ -654,55 +654,59 @@ struct PlayerView: View {
         let interval = CMTime(seconds: 0.4, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             let sec = time.seconds
-            if sec.isFinite && sec >= 0 {
-                localPosSec = sec
-            }
-            if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                itemDurationSec = dur
-            }
-            if let curItem = player.currentItem {
-                isBuffering = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
-            }
-            isPlaying = (player.rate > 0.01)
+            Task { @MainActor in
+                if sec.isFinite && sec >= 0 {
+                    localPosSec = sec
+                }
+                if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    itemDurationSec = dur
+                }
+                if let curItem = player.currentItem {
+                    isBuffering = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
+                }
+                isPlaying = (player.rate > 0.01)
 
-            // AniLiberty Auto-Skip
-            if vm.autoSkipEnabled && current.mode == "aniliberty",
-               let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
-                let ep = ani.episodes[current.aniIndex]
-                let g = current.seekOffsetSec + sec
-                if let op = ep.opening, g >= op.start && g < op.stop - 1.5 {
-                    let key = "op:\(current.aniIndex)"
-                    if !autoSkippedSegments.contains(key) {
-                        autoSkippedSegments.insert(key)
-                        performSeek(to: op.stop)
-                        vm.showToast("Автопропуск заставки")
-                    }
-                } else if let ed = ep.ending, g >= ed.start && g < ed.stop - 1.5 {
-                    let key = "ed:\(current.aniIndex)"
-                    if !autoSkippedSegments.contains(key) {
-                        autoSkippedSegments.insert(key)
-                        performSeek(to: ed.stop)
-                        vm.showToast("Автопропуск эндинга")
+                // AniLiberty Auto-Skip
+                if vm.autoSkipEnabled && current.mode == "aniliberty",
+                   let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
+                    let ep = ani.episodes[current.aniIndex]
+                    let g = current.seekOffsetSec + sec
+                    if let op = ep.opening, g >= op.start && g < op.stop - 1.5 {
+                        let key = "op:\(current.aniIndex)"
+                        if !autoSkippedSegments.contains(key) {
+                            autoSkippedSegments.insert(key)
+                            performSeek(to: op.stop)
+                            vm.showToast("Автопропуск заставки")
+                        }
+                    } else if let ed = ep.ending, g >= ed.start && g < ed.stop - 1.5 {
+                        let key = "ed:\(current.aniIndex)"
+                        if !autoSkippedSegments.contains(key) {
+                            autoSkippedSegments.insert(key)
+                            performSeek(to: ed.stop)
+                            vm.showToast("Автопропуск эндинга")
+                        }
                     }
                 }
-            }
 
-            // Throttled Continue Watching save every 10s
-            if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
-                lastSavedAt = Date()
-                vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                // Throttled Continue Watching save every 10s
+                if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
+                    lastSavedAt = Date()
+                    vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                }
             }
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { _ in
-            vm.onPlaybackEnded(current)
-            if sleepEndOfEpisode {
-                sleepEndOfEpisode = false
-                vm.closePlayer()
-                return
-            }
-            if hasNextEpisode {
-                playNextEpisode()
+            Task { @MainActor in
+                vm.onPlaybackEnded(current)
+                if sleepEndOfEpisode {
+                    sleepEndOfEpisode = false
+                    vm.closePlayer()
+                    return
+                }
+                if hasNextEpisode {
+                    playNextEpisode()
+                }
             }
         }
 
