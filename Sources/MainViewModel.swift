@@ -53,6 +53,7 @@ final class MainViewModel: ObservableObject {
     @Published var activeDetailItem: CatalogItem? = nil
     @Published var detailExtras: ExtrasPayload? = nil
     @Published var detailAni: AniLibertySource? = nil
+    @Published var detailAnimeVoices: [AniLibertySource] = []
     @Published var detailTorrents: [TorrentRelease] = []
     @Published var detailPack: TorrentOpenResponse? = nil
     @Published var detailLocalEpisodes: [JellyfinItem] = []
@@ -304,6 +305,7 @@ final class MainViewModel: ObservableObject {
         activeDetailItem = item
         detailExtras = nil
         detailAni = nil
+        detailAnimeVoices = []
         detailTorrents = []
         detailPack = nil
         detailLocalEpisodes = []
@@ -348,7 +350,14 @@ final class MainViewModel: ObservableObject {
                         let fast = try await api.fetchSources(item, mode: "fast")
                         guard activeDetailItem?.stableUid == targetUid else { return }
                         detailLoadingFast = false
-                        detailAni = fast.aniliberty
+                        let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
+                        detailAnimeVoices = voicesPool
+                        let dv = defaultVoice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let matchedVoice = (!dv.isEmpty && voicesPool.count > 1)
+                            ? voicesPool.first(where: { ($0.name ?? "").lowercased().contains(dv) })
+                            : nil
+                        let pickedVoice = matchedVoice ?? fast.aniliberty ?? voicesPool.first
+                        detailAni = pickedVoice
                         let newSid = fast.shiki_id?.value ?? ""
                         if !newSid.isEmpty && detailResolvedShikiId.isEmpty {
                             detailResolvedShikiId = newSid
@@ -357,7 +366,7 @@ final class MainViewModel: ObservableObject {
                                 detailShikiRate = r
                             }
                         }
-                        if let firstQuals = fast.aniliberty?.episodes.first?.streams.keys, !firstQuals.isEmpty {
+                        if let firstQuals = pickedVoice?.episodes.first?.streams.keys, !firstQuals.isEmpty {
                             if !firstQuals.contains(aniQuality) {
                                 if firstQuals.contains("1080p") { aniQuality = "1080p" }
                                 else if firstQuals.contains("720p") { aniQuality = "720p" }
@@ -392,6 +401,15 @@ final class MainViewModel: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    func selectAnimeVoice(_ src: AniLibertySource) {
+        detailAni = src
+        if let firstQuals = src.episodes.first?.streams.keys, !firstQuals.isEmpty, !firstQuals.contains(aniQuality) {
+            if firstQuals.contains("1080p") { aniQuality = "1080p" }
+            else if firstQuals.contains("720p") { aniQuality = "720p" }
+            else if let fq = firstQuals.first { aniQuality = fq }
         }
     }
 

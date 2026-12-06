@@ -203,6 +203,7 @@ struct AniEpisode: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct AniLibertySource: Codable, Hashable, Sendable {
+    var id: String?
     var name: String?
     var alias: String?
     var description: String?
@@ -230,6 +231,7 @@ struct SourcesResponse: Codable, Sendable {
     var ok: Bool?
     var shiki_id: FlexString?
     var aniliberty: AniLibertySource?
+    var anime_voices: [AniLibertySource]?
     var torrents: [TorrentRelease]?
 }
 

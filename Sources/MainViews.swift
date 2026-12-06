@@ -1236,8 +1236,26 @@ private struct ProfilePrefsSheet: View {
         LiquidGlassBackdrop {
             NavigationStack {
                 Form {
-                    Section("Предпочтения подбора торрентов") {
-                        TextField("Озвучка (например: AniLibria, HDRezka, Дубляж)", text: $voice)
+                    Section("Предпочитаемая студия / озвучка") {
+                        TextField("Озвучка (например: ТО Дубляжная, DreamCast)", text: $voice)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(["", "ТО Дубляжная", "DreamCast", "Studio Band", "AniLibria", "AniDUB", "AniBaza", "AnimeVost", "SHIZA", "Дубляж", "LostFilm", "HDRezka"], id: \.self) { v in
+                                    Button {
+                                        voice = v
+                                    } label: {
+                                        Text(v.isEmpty ? "Любая" : v)
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(voice == v ? PfColors.accent : Color.white.opacity(0.10)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
                         Picker("Качество", selection: $quality) {
                             Text("Авто").tag("")
                             Text("1080p").tag("1080p")
@@ -1328,7 +1346,7 @@ struct DetailView: View {
                 counts[v, default: 0] += 1
             }
         }
-        return counts.sorted { $0.value > $1.value }.prefix(10).map { $0.key }
+        return counts.sorted { $0.value > $1.value }.prefix(20).map { $0.key }
     }
 
     private var availableQualities: [String] {
@@ -1592,13 +1610,13 @@ struct DetailView: View {
                                 if vm.detailLoadingFast {
                                     HStack(spacing: 10) {
                                         ProgressView().tint(PfColors.accent)
-                                        Text("Загружаем серии AniLiberty…")
+                                        Text("Загружаем доступные студии и серии…")
                                             .font(.system(size: 13.5))
                                             .foregroundStyle(PfColors.textSecondary)
                                     }
                                 } else if let ani = vm.detailAni, !ani.episodes.isEmpty {
                                     HStack {
-                                        Text("AniLiberty HLS (\(ani.episodes.count) сер.)")
+                                        Text("\((ani.name ?? "").isEmpty ? "AniLiberty HLS" : ani.name!) (\(ani.episodes.count) сер.)")
                                             .font(.system(size: 16, weight: .bold))
                                             .foregroundStyle(.white)
                                         Spacer()
@@ -1610,6 +1628,20 @@ struct DetailView: View {
                                                 .foregroundStyle(PfColors.accent)
                                         }
                                         .buttonStyle(.plain)
+                                    }
+
+                                    let voicesPool = vm.detailAnimeVoices.isEmpty ? [ani] : vm.detailAnimeVoices
+                                    if voicesPool.count > 1 {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 6) {
+                                                ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
+                                                    let isAct = (v.alias == ani.alias && !(v.alias ?? "").isEmpty) || (v.name == ani.name)
+                                                    FilterChip(title: "\((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
+                                                        vm.selectAnimeVoice(v)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
 
                                     let quals = aniQualities.filter { q in ani.episodes.first?.streams[q] != nil }
@@ -1671,10 +1703,10 @@ struct DetailView: View {
                                         }
                                     }
                                 } else {
-                                    Text("AniLiberty HLS")
+                                    Text("Онлайн-озвучки")
                                         .font(.system(size: 16, weight: .bold))
                                         .foregroundStyle(.white)
-                                    Text("Релиз не найден на AniLiberty — выберите торрент-раздачу ниже.")
+                                    Text("Напрямую в AniLiberty / AnimeVost не найдено — выберите нужную студию в торрент-раздачах ниже (ТО Дубляжная, DreamCast, Studio Band и др.).")
                                         .font(.system(size: 13))
                                         .foregroundStyle(PfColors.textSecondary)
                                 }
