@@ -138,11 +138,17 @@ struct CatalogSection: Codable, Identifiable, Sendable {
     var items: [CatalogItem]
 }
 
+struct CatalogFacets: Codable, Sendable {
+    var genres: [String]?
+    var years: [String]?
+}
+
 struct CatalogResponse: Codable, Sendable {
     var ok: Bool?
     var error: String?
     var sections: [CatalogSection]?
     var items: [CatalogItem]?
+    var facets: CatalogFacets?
     var has_more: Bool?
 }
 

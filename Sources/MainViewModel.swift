@@ -34,6 +34,13 @@ final class MainViewModel: ObservableObject {
     @Published var continueItems: [ContinueWatchingEntry] = []
     @Published var favorites: [CatalogItem] = []
     @Published var homeLoading: Bool = false
+    @Published var homeCategoryTab: String = "all"
+    @Published var homeCategoryItems: [CatalogItem] = []
+    @Published var homeCategoryGenres: [String] = []
+    @Published var homeCategoryGenre: String = ""
+    @Published var homeCategoryPage: Int = 1
+    @Published var homeCategoryHasMore: Bool = false
+    @Published var homeCategoryLoading: Bool = false
 
     // Local Library tab state
     @Published var localItems: [CatalogItem] = []
@@ -63,6 +70,7 @@ final class MainViewModel: ObservableObject {
     @Published var detailLoadingTorrents: Bool = false
     @Published var openingTorrent: Bool = false
     @Published var aniQuality: String = "1080p"
+    @Published var detailSelectedStudioVoice: String = ""
     @Published var activeTorrentMeta: TorrentRelease? = nil
 
     // Fullscreen Player state
@@ -83,6 +91,7 @@ final class MainViewModel: ObservableObject {
     @Published var incomingHandoff: HandoffEntry? = nil
 
     private var toastTask: Task<Void, Never>? = nil
+    private var homeCatalogTask: Task<Void, Never>? = nil
     private var shikiMarkedKeys = Set<String>()
 
     init() {
@@ -306,6 +315,7 @@ final class MainViewModel: ObservableObject {
         detailExtras = nil
         detailAni = nil
         detailAnimeVoices = []
+        detailSelectedStudioVoice = ""
         detailTorrents = []
         detailPack = nil
         detailLocalEpisodes = []
@@ -404,7 +414,66 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func switchHomeCategory(tab: String, genre: String = "") {
+        homeCategoryTab = tab
+        homeCategoryGenre = genre
+        homeCategoryPage = 1
+        homeCatalogTask?.cancel()
+        if tab == "all" {
+            homeCategoryItems = []
+            homeCategoryGenres = []
+            homeCategoryHasMore = false
+            homeCategoryLoading = false
+            return
+        }
+        homeCategoryLoading = true
+        homeCatalogTask = Task {
+            do {
+                let res = try await api.fetchCatalog(tab: tab, page: 1, genre: genre)
+                if Task.isCancelled { return }
+                homeCategoryItems = res.items ?? []
+                if let gs = res.facets?.genres, !gs.isEmpty {
+                    homeCategoryGenres = gs
+                } else if genre.isEmpty {
+                    homeCategoryGenres = []
+                }
+                homeCategoryHasMore = res.has_more ?? false
+                homeCategoryLoading = false
+            } catch {
+                if !Task.isCancelled {
+                    homeCategoryLoading = false
+                    showToast("Не удалось загрузить каталог")
+                }
+            }
+        }
+    }
+
+    func loadMoreHomeCategory() {
+        guard !homeCategoryLoading, homeCategoryHasMore, homeCategoryTab != "all" else { return }
+        let nextPage = homeCategoryPage + 1
+        let curTab = homeCategoryTab
+        let curGenre = homeCategoryGenre
+        homeCategoryLoading = true
+        homeCatalogTask = Task {
+            do {
+                let res = try await api.fetchCatalog(tab: curTab, page: nextPage, genre: curGenre)
+                if Task.isCancelled { return }
+                var seen = Set(homeCategoryItems.map { $0.stableUid })
+                let extra = (res.items ?? []).filter { seen.insert($0.stableUid).inserted }
+                homeCategoryItems.append(contentsOf: extra)
+                homeCategoryPage = nextPage
+                homeCategoryHasMore = res.has_more ?? false
+                homeCategoryLoading = false
+            } catch {
+                if !Task.isCancelled {
+                    homeCategoryLoading = false
+                }
+            }
+        }
+    }
+
     func selectAnimeVoice(_ src: AniLibertySource) {
+        detailSelectedStudioVoice = ""
         detailAni = src
         if let firstQuals = src.episodes.first?.streams.keys, !firstQuals.isEmpty, !firstQuals.contains(aniQuality) {
             if firstQuals.contains("1080p") { aniQuality = "1080p" }
@@ -480,6 +549,38 @@ final class MainViewModel: ObservableObject {
 
         showToast("Быстрый старт: \(best.quality ?? "HD") · \(best.seeders ?? 0) сид.")
         openTorrent(item, release: best, autoPlayMulti: true)
+    }
+
+    func selectTorrentStudio(_ item: CatalogItem, studio: String) {
+        if detailSelectedStudioVoice.caseInsensitiveCompare(studio) == .orderedSame && detailPack != nil {
+            detailSelectedStudioVoice = ""
+            return
+        }
+        let stLower = studio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidates = detailTorrents.filter { r in
+            !(r.is_3d ?? false) && (r.voices ?? []).contains { v in
+                let vl = v.lowercased()
+                return vl.contains(stLower) || stLower.contains(vl)
+            }
+        }
+        let best = candidates.max { a, b in
+            func score(_ r: TorrentRelease) -> Double {
+                var sc = min(180.0, log(Double(max(0, r.seeders ?? 0) + 1)) * 35.0)
+                if r.is_ru == true { sc += 120.0 }
+                let rq = (r.quality ?? "").lowercased()
+                if rq.contains("1080") { sc += 200.0 }
+                else if rq.contains("4k") || rq.contains("2160") { sc += 150.0 }
+                else if rq.contains("720") { sc += 90.0 }
+                return sc
+            }
+            return score(a) < score(b)
+        }
+        detailSelectedStudioVoice = studio
+        if let rel = best {
+            openTorrent(item, release: rel, autoPlayMulti: false)
+        } else {
+            showToast("Раздачи для студии \(studio) ещё не найдены")
+        }
     }
 
     func openTorrent(_ item: CatalogItem, release: TorrentRelease, autoPlayMulti: Bool = false) {
@@ -695,7 +796,23 @@ final class MainViewModel: ObservableObject {
         let resolvedMeta = torrentMeta ?? activeTorrentMeta
         if torrentMeta != nil { activeTorrentMeta = torrentMeta }
         startingPlay = true
-        let resolvedAudio = audioIdx >= 0 ? audioIdx : (store.titleAudioPref(item.stableUid) ?? -1)
+        let explicitStudio = detailSelectedStudioVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAudio: Int
+        if audioIdx >= 0 {
+            resolvedAudio = audioIdx
+        } else if !explicitStudio.isEmpty {
+            resolvedAudio = -1
+        } else {
+            resolvedAudio = store.titleAudioPref(item.stableUid) ?? -1
+        }
+        let effVoice = explicitStudio.isEmpty ? defaultVoice : explicitStudio
+        let effOrigSub: Bool
+        if !explicitStudio.isEmpty {
+            let low = explicitStudio.lowercased()
+            effOrigSub = low.contains("субтитр") || low.contains("оригинал")
+        } else {
+            effOrigSub = preferOrigSub
+        }
         do {
             let st = try await api.startTorrentStream(
                 hash: hash,
@@ -703,14 +820,14 @@ final class MainViewModel: ObservableObject {
                 audioIndex: resolvedAudio,
                 seekSec: seekSec,
                 quality: quality,
-                preferVoice: defaultVoice,
-                preferOrigSub: preferOrigSub
+                preferVoice: effVoice,
+                preferOrigSub: effOrigSub
             )
             startingPlay = false
             let savedSub = store.titleSubPref(item.stableUid)
             var subIdx = savedSub ?? -1
             let sTracks = st.subtitle_tracks ?? []
-            if savedSub == nil && preferOrigSub && !sTracks.isEmpty {
+            if savedSub == nil && effOrigSub && !sTracks.isEmpty {
                 let ruTrack = sTracks.first {
                     let s = ($0.displayLabel + " " + $0.resolvedLang).lowercased()
                     return s.contains("ru") || s.contains("рус")

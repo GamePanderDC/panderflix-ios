@@ -380,7 +380,27 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
 
-                // Hero Slider (cleanly separated dots BELOW card — never overlapping overview!)
+                // Category Tabs (Всё | Аниме | Топ Аниме | Фильмы | Сериалы)
+                let catTabs: [(String, String)] = [
+                    ("all", "Всё"),
+                    ("anime", "Аниме"),
+                    ("anime_top", "Топ Аниме"),
+                    ("movies", "Фильмы"),
+                    ("series", "Сериалы"),
+                ]
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(catTabs, id: \.0) { tabKey, title in
+                            FilterChip(title: title, active: vm.homeCategoryTab == tabKey) {
+                                vm.switchHomeCategory(tab: tabKey)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                if vm.homeCategoryTab == "all" {
+                    // Hero Slider (cleanly separated dots BELOW card — never overlapping overview!)
                 if !vm.heroSlides.isEmpty {
                     let slideCount = min(8, vm.heroSlides.count)
                     VStack(spacing: 10) {
@@ -496,6 +516,71 @@ struct HomeView: View {
                                 }
                                 .padding(.horizontal, 16)
                             }
+                        }
+                    }
+                }
+                } else {
+                    if !vm.homeCategoryGenres.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                FilterChip(title: "Все жанры", active: vm.homeCategoryGenre.isEmpty) {
+                                    vm.switchHomeCategory(tab: vm.homeCategoryTab, genre: "")
+                                }
+                                ForEach(vm.homeCategoryGenres, id: \.self) { g in
+                                    FilterChip(title: g, active: vm.homeCategoryGenre == g) {
+                                        let next = vm.homeCategoryGenre == g ? "" : g
+                                        vm.switchHomeCategory(tab: vm.homeCategoryTab, genre: next)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+
+                    if vm.homeCategoryLoading && vm.homeCategoryItems.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(PfColors.accent)
+                            Spacer()
+                        }
+                        .frame(height: 220)
+                    } else if vm.homeCategoryItems.isEmpty {
+                        Text("Ничего не найдено в категории")
+                            .font(.system(size: 14))
+                            .foregroundStyle(PfColors.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 32)
+                    } else {
+                        let gridCols = [
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                        ]
+                        LazyVGrid(columns: gridCols, spacing: 14) {
+                            ForEach(vm.homeCategoryItems, id: \.stableUid) { item in
+                                Button {
+                                    vm.openDetail(item)
+                                } label: {
+                                    PosterCardView(item: item, api: vm.api, width: 108)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+
+                        if vm.homeCategoryHasMore {
+                            HStack {
+                                Spacer()
+                                if vm.homeCategoryLoading {
+                                    ProgressView().tint(PfColors.accent)
+                                } else {
+                                    GlassPillButton(title: "Загрузить ещё", icon: "chevron.down", primary: false) {
+                                        vm.loadMoreHomeCategory()
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .padding(.top, 4)
                         }
                     }
                 }
@@ -1603,25 +1688,45 @@ struct DetailView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // AniLiberty Section (always visible for anime so user knows status)
+                    // AnimeLib-style Unified Studios & Episodes
                     if item.type == "anime" {
+                        let ani = vm.detailAni
+                        let voicesPool: [AniLibertySource] = vm.detailAnimeVoices.isEmpty ? (ani.map { [$0] } ?? []) : vm.detailAnimeVoices
+                        let onlineKeys = voicesPool.map { ($0.name ?? "").lowercased() }
+                        let studioCounts = vm.detailTorrents.reduce(into: [String: Int]()) { acc, rel in
+                            for v in (rel.voices ?? []) { acc[v, default: 0] += 1 }
+                        }
+                        let torrentStudios = studioCounts
+                            .sorted { $0.value > $1.value }
+                            .map { $0.key }
+                            .filter { st in
+                                let low = st.lowercased()
+                                return !onlineKeys.contains { ok in
+                                    (ok.contains("anilib") && low.contains("anilib")) || (ok.contains("animevost") && low.contains("animevost"))
+                                }
+                            }
+                            .prefix(14)
+
                         LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 12) {
-                                if vm.detailLoadingFast {
-                                    HStack(spacing: 10) {
-                                        ProgressView().tint(PfColors.accent)
-                                        Text("Загружаем доступные студии и серии…")
-                                            .font(.system(size: 13.5))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                    }
-                                } else if let ani = vm.detailAni, !ani.episodes.isEmpty {
-                                    HStack {
-                                        Text("\((ani.name ?? "").isEmpty ? "AniLiberty HLS" : ani.name!) (\(ani.episodes.count) сер.)")
+                                HStack {
+                                    if !vm.detailSelectedStudioVoice.isEmpty {
+                                        Text("Озвучка: \(vm.detailSelectedStudioVoice)")
                                             .font(.system(size: 16, weight: .bold))
                                             .foregroundStyle(.white)
-                                        Spacer()
+                                    } else if let a = ani {
+                                        Text("\((a.name ?? "").isEmpty ? "AniLiberty HLS" : a.name!) (\(a.episodes.count) сер.)")
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    } else {
+                                        Text("Студии и озвучки")
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    Spacer()
+                                    if vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
                                         Button {
-                                            enqueueAllAni(ani)
+                                            enqueueAllAni(a)
                                         } label: {
                                             Label("Скачать все", systemImage: "arrow.down.circle.fill")
                                                 .font(.system(size: 12, weight: .bold))
@@ -1629,21 +1734,53 @@ struct DetailView: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                }
 
-                                    let voicesPool = vm.detailAnimeVoices.isEmpty ? [ani] : vm.detailAnimeVoices
-                                    if voicesPool.count > 1 {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 6) {
-                                                ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
-                                                    let isAct = (v.alias == ani.alias && !(v.alias ?? "").isEmpty) || (v.name == ani.name)
-                                                    FilterChip(title: "\((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
-                                                        vm.selectAnimeVoice(v)
-                                                    }
+                                if !voicesPool.isEmpty || !torrentStudios.isEmpty {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
+                                                let isAct = vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
+                                                FilterChip(title: "⚡ \((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
+                                                    vm.selectAnimeVoice(v)
+                                                }
+                                            }
+                                            ForEach(Array(torrentStudios), id: \.self) { st in
+                                                let isAct = vm.detailSelectedStudioVoice.caseInsensitiveCompare(st) == .orderedSame
+                                                FilterChip(title: st, active: isAct) {
+                                                    torrentFilterVoice = isAct ? "all" : st
+                                                    vm.selectTorrentStudio(item, studio: st)
                                                 }
                                             }
                                         }
                                     }
+                                }
 
+                                if !vm.detailSelectedStudioVoice.isEmpty {
+                                    if vm.openingTorrent {
+                                        HStack(spacing: 8) {
+                                            ProgressView().tint(PfColors.accent)
+                                            Text("Открываем релиз для «\(vm.detailSelectedStudioVoice)»…")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                    } else if vm.detailPack != nil {
+                                        Text("Открыты серии с автовыбором дорожки «\(vm.detailSelectedStudioVoice)» ↓")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(PfColors.accent)
+                                    } else {
+                                        Text("Выберите нужную раздачу в списке ниже ↓")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                } else if vm.detailLoadingFast {
+                                    HStack(spacing: 10) {
+                                        ProgressView().tint(PfColors.accent)
+                                        Text("Загружаем доступные студии и серии…")
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                } else if let ani = ani, !ani.episodes.isEmpty {
                                     let quals = aniQualities.filter { q in ani.episodes.first?.streams[q] != nil }
                                     if !quals.isEmpty {
                                         HStack(spacing: 6) {
@@ -1702,10 +1839,7 @@ struct DetailView: View {
                                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
                                         }
                                     }
-                                } else {
-                                    Text("Онлайн-озвучки")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .foregroundStyle(.white)
+                                } else if torrentStudios.isEmpty && !vm.detailLoadingTorrents {
                                     Text("Напрямую в AniLiberty / AnimeVost не найдено — выберите нужную студию в торрент-раздачах ниже (ТО Дубляжная, DreamCast, Studio Band и др.).")
                                         .font(.system(size: 13))
                                         .foregroundStyle(PfColors.textSecondary)
@@ -1724,7 +1858,7 @@ struct DetailView: View {
                         LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text("Файлы раздачи (\(pack.files.count))")
+                                    Text(vm.detailSelectedStudioVoice.isEmpty ? "Файлы раздачи (\(pack.files.count))" : "Файлы раздачи (\(pack.files.count)) · \(vm.detailSelectedStudioVoice)")
                                         .font(.system(size: 15, weight: .bold))
                                         .foregroundStyle(.white)
                                         .lineLimit(2)
