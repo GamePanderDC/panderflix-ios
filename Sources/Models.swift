@@ -233,11 +233,44 @@ struct TorrentRelease: Codable, Identifiable, Hashable, Sendable {
     var info_hash: String?
 }
 
+struct EmbedStudioInfo: Codable, Hashable, Sendable {
+    var team: String?
+    var player: String?
+    var type: String?
+    var embed_url: String?
+    var direct_streams: [String: String]?
+}
+
+struct EmbedEpisodeInfo: Codable, Identifiable, Hashable, Sendable {
+    var id: Int
+    var number: String?
+    var ordinal: Int?
+    var name: String?
+    var season: Int?
+}
+
+struct EmbedPlayerPack: Codable, Hashable, Sendable {
+    var source: String?
+    var slug: String?
+    var title: String?
+    var studios: [EmbedStudioInfo]?
+    var episodes: [EmbedEpisodeInfo]?
+}
+
+struct EmbedResolveResponse: Codable, Sendable {
+    var ok: Bool?
+    var error: String?
+    var ep_id: Int?
+    var players: [EmbedStudioInfo]?
+    var best: EmbedStudioInfo?
+}
+
 struct SourcesResponse: Codable, Sendable {
     var ok: Bool?
     var shiki_id: FlexString?
     var aniliberty: AniLibertySource?
     var anime_voices: [AniLibertySource]?
+    var embed_players: EmbedPlayerPack?
     var torrents: [TorrentRelease]?
 }
 
@@ -612,6 +645,9 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var offlineSubPath: String
     var offlineGroup: [OfflineDownloadItem]
     var offlineIndex: Int
+    var embedStudio: String = ""
+    var embedEpisodes: [EmbedEpisodeInfo] = []
+    var embedIndex: Int = 0
 }
 
 struct SubCue: Identifiable, Hashable, Sendable {

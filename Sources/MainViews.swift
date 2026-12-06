@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct RootContentView: View {
     @EnvironmentObject var vm: MainViewModel
@@ -54,9 +55,15 @@ struct RootContentView: View {
                 .preferredColorScheme(.dark)
         }
         .fullScreenCover(item: $vm.playerLaunch) { launch in
-            PlayerView(launch: launch)
-                .environmentObject(vm)
-                .preferredColorScheme(.dark)
+            if launch.mode == "embed" {
+                EmbedPlayerView(launch: launch)
+                    .environmentObject(vm)
+                    .preferredColorScheme(.dark)
+            } else {
+                PlayerView(launch: launch)
+                    .environmentObject(vm)
+                    .preferredColorScheme(.dark)
+            }
         }
     }
 }
@@ -1688,11 +1695,13 @@ struct DetailView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // AnimeLib-style Unified Studios & Episodes
+                    // AnimeLib-style Unified Studios & Episodes + Third-Party Players
                     if item.type == "anime" {
                         let ani = vm.detailAni
                         let voicesPool: [AniLibertySource] = vm.detailAnimeVoices.isEmpty ? (ani.map { [$0] } ?? []) : vm.detailAnimeVoices
                         let onlineKeys = voicesPool.map { ($0.name ?? "").lowercased() }
+                        let embedPack = vm.detailEmbedPack
+                        let embedStudios = embedPack?.studios ?? []
                         let studioCounts = vm.detailTorrents.reduce(into: [String: Int]()) { acc, rel in
                             for v in (rel.voices ?? []) { acc[v, default: 0] += 1 }
                         }
@@ -1710,7 +1719,11 @@ struct DetailView: View {
                         LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack {
-                                    if !vm.detailSelectedStudioVoice.isEmpty {
+                                    if !vm.detailSelectedEmbedStudio.isEmpty {
+                                        Text("🌐 \(vm.detailSelectedEmbedStudio)")
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    } else if !vm.detailSelectedStudioVoice.isEmpty {
                                         Text("Озвучка: \(vm.detailSelectedStudioVoice)")
                                             .font(.system(size: 16, weight: .bold))
                                             .foregroundStyle(.white)
@@ -1724,7 +1737,7 @@ struct DetailView: View {
                                             .foregroundStyle(.white)
                                     }
                                     Spacer()
-                                    if vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
+                                    if vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
                                         Button {
                                             enqueueAllAni(a)
                                         } label: {
@@ -1740,14 +1753,15 @@ struct DetailView: View {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 6) {
                                             ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
-                                                let isAct = vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
+                                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
                                                 FilterChip(title: "⚡ \((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
                                                     vm.selectAnimeVoice(v)
                                                 }
                                             }
                                             ForEach(Array(torrentStudios), id: \.self) { st in
-                                                let isAct = vm.detailSelectedStudioVoice.caseInsensitiveCompare(st) == .orderedSame
+                                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.caseInsensitiveCompare(st) == .orderedSame
                                                 FilterChip(title: st, active: isAct) {
+                                                    vm.detailSelectedEmbedStudio = ""
                                                     torrentFilterVoice = isAct ? "all" : st
                                                     vm.selectTorrentStudio(item, studio: st)
                                                 }
@@ -1756,7 +1770,45 @@ struct DetailView: View {
                                     }
                                 }
 
-                                if !vm.detailSelectedStudioVoice.isEmpty {
+                                if !embedStudios.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("🌐 Сторонние плееры (Kodik · \(embedStudios.count) озвучек / субтитров):")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 6) {
+                                                ForEach(Array(embedStudios.enumerated()), id: \.offset) { _, st in
+                                                    let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
+                                                    let isAct = vm.detailSelectedEmbedStudio.caseInsensitiveCompare(stName) == .orderedSame
+                                                    FilterChip(title: "🎬 \(stName)", active: isAct) {
+                                                        vm.selectEmbedStudio(stName)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !vm.detailSelectedEmbedStudio.isEmpty, let epPack = embedPack, let epList = epPack.episodes, !epList.isEmpty {
+                                    let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
+                                    LazyVGrid(columns: epCols, spacing: 8) {
+                                        ForEach(Array(epList.enumerated()), id: \.element.id) { idx, ep in
+                                            let ord = ep.ordinal ?? (idx + 1)
+                                            Button {
+                                                vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: epList)
+                                            } label: {
+                                                Text("\(ord)")
+                                                    .font(.system(size: 13.5, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
+                                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                } else if !vm.detailSelectedStudioVoice.isEmpty {
                                     if vm.openingTorrent {
                                         HStack(spacing: 8) {
                                             ProgressView().tint(PfColors.accent)
@@ -1776,7 +1828,7 @@ struct DetailView: View {
                                 } else if vm.detailLoadingFast {
                                     HStack(spacing: 10) {
                                         ProgressView().tint(PfColors.accent)
-                                        Text("Загружаем доступные студии и серии…")
+                                        Text("Загружаем доступные студии, сторонние плееры и серии…")
                                             .font(.system(size: 13.5))
                                             .foregroundStyle(PfColors.textSecondary)
                                     }
@@ -1839,7 +1891,7 @@ struct DetailView: View {
                                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
                                         }
                                     }
-                                } else if torrentStudios.isEmpty && !vm.detailLoadingTorrents {
+                                } else if torrentStudios.isEmpty && embedStudios.isEmpty && !vm.detailLoadingTorrents {
                                     Text("Напрямую в AniLiberty / AnimeVost не найдено — выберите нужную студию в торрент-раздачах ниже (ТО Дубляжная, DreamCast, Studio Band и др.).")
                                         .font(.system(size: 13))
                                         .foregroundStyle(PfColors.textSecondary)
@@ -2140,6 +2192,107 @@ private struct RelatedShelf: View {
                 }
                 .padding(.horizontal, 16)
             }
+        }
+    }
+}
+
+struct EmbedPlayerView: View {
+    @EnvironmentObject var vm: MainViewModel
+    let launch: PlayerLaunch
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            EmbedWebRepresentable(urlString: launch.streamUrl)
+                .ignoresSafeArea(edges: .bottom)
+
+            VStack {
+                HStack(spacing: 10) {
+                    GlassPillButton(title: "Закрыть", icon: "xmark") {
+                        vm.playerLaunch = nil
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(launch.title)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(launch.subtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(PfColors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if launch.embedIndex > 0 {
+                        IconCircleButton(icon: "chevron.left") {
+                            vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex - 1, episodesOverride: launch.embedEpisodes)
+                        }
+                    }
+                    if launch.embedIndex + 1 < launch.embedEpisodes.count {
+                        IconCircleButton(icon: "chevron.right") {
+                            vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex + 1, episodesOverride: launch.embedEpisodes)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.75))
+
+                Spacer()
+            }
+        }
+    }
+}
+
+private struct EmbedWebRepresentable: UIViewRepresentable {
+    let urlString: String
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.allowsPictureInPictureMediaPlayback = true
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.backgroundColor = .black
+        wv.isOpaque = false
+        wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
+        if let u = URL(string: urlString) {
+            wv.load(URLRequest(url: u))
+        }
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if uiView.url?.absoluteString != urlString, let u = URL(string: urlString) {
+            uiView.load(URLRequest(url: u))
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let allowedHosts = [
+            "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc",
+            "aniqit.com", "aniboom.one", "sovetromantica.com", "sibnet.ru",
+            "vk.com", "vkvideo.ru"
+        ]
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            return nil
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let host = navigationAction.request.url?.host?.lowercased() else {
+                decisionHandler(.allow)
+                return
+            }
+            if navigationAction.navigationType == .linkActivated {
+                let ok = allowedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
+                decisionHandler(ok ? .allow : .cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
     }
 }

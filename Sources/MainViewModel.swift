@@ -61,6 +61,8 @@ final class MainViewModel: ObservableObject {
     @Published var detailExtras: ExtrasPayload? = nil
     @Published var detailAni: AniLibertySource? = nil
     @Published var detailAnimeVoices: [AniLibertySource] = []
+    @Published var detailEmbedPack: EmbedPlayerPack? = nil
+    @Published var detailSelectedEmbedStudio: String = ""
     @Published var detailTorrents: [TorrentRelease] = []
     @Published var detailPack: TorrentOpenResponse? = nil
     @Published var detailLocalEpisodes: [JellyfinItem] = []
@@ -315,6 +317,8 @@ final class MainViewModel: ObservableObject {
         detailExtras = nil
         detailAni = nil
         detailAnimeVoices = []
+        detailEmbedPack = nil
+        detailSelectedEmbedStudio = ""
         detailSelectedStudioVoice = ""
         detailTorrents = []
         detailPack = nil
@@ -362,6 +366,7 @@ final class MainViewModel: ObservableObject {
                         detailLoadingFast = false
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
+                        detailEmbedPack = fast.embed_players
                         let dv = defaultVoice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let matchedVoice = (!dv.isEmpty && voicesPool.count > 1)
                             ? voicesPool.first(where: { ($0.name ?? "").lowercased().contains(dv) })
@@ -474,6 +479,7 @@ final class MainViewModel: ObservableObject {
 
     func selectAnimeVoice(_ src: AniLibertySource) {
         detailSelectedStudioVoice = ""
+        detailSelectedEmbedStudio = ""
         detailAni = src
         if let firstQuals = src.episodes.first?.streams.keys, !firstQuals.isEmpty, !firstQuals.contains(aniQuality) {
             if firstQuals.contains("1080p") { aniQuality = "1080p" }
@@ -730,6 +736,114 @@ final class MainViewModel: ObservableObject {
             } catch {
                 startingPlay = false
                 showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func selectEmbedStudio(_ studio: String) {
+        if detailSelectedEmbedStudio.caseInsensitiveCompare(studio) == .orderedSame {
+            detailSelectedEmbedStudio = ""
+        } else {
+            detailSelectedEmbedStudio = studio
+            detailSelectedStudioVoice = ""
+        }
+    }
+
+    func playEmbedEpisode(_ item: CatalogItem, studio: String, index: Int, episodesOverride: [EmbedEpisodeInfo]? = nil) {
+        let eps = episodesOverride ?? detailEmbedPack?.episodes ?? []
+        guard index >= 0 && index < eps.count else { return }
+        let ep = eps[index]
+        startingPlay = true
+        Task {
+            do {
+                let res = try await api.fetchEmbedEpisode(epId: ep.id, team: studio)
+                startingPlay = false
+                let best = res.best ?? res.players?.first
+                let eUrl = best?.embed_url ?? ""
+                let direct = best?.direct_streams?.values.first ?? ""
+                let epNum = ep.ordinal ?? (index + 1)
+                let stLabel = (best?.team?.isEmpty == false) ? (best?.team ?? studio) : studio
+                if !eUrl.isEmpty {
+                    playerLaunch = PlayerLaunch(
+                        item: item,
+                        mode: "embed",
+                        streamUrl: eUrl,
+                        title: item.displayTitle,
+                        subtitle: "Серия \(epNum) · \(stLabel)",
+                        episodeNum: epNum,
+                        durationSec: 0.0,
+                        resumePosSec: 0.0,
+                        seekOffsetSec: 0.0,
+                        sessionId: "",
+                        audioIndex: 0,
+                        subIndex: -1,
+                        audioTracks: [],
+                        subtitleTracks: [],
+                        aniliberty: nil,
+                        aniIndex: 0,
+                        aniQuality: "1080p",
+                        torrentHash: "",
+                        torrentFiles: [],
+                        torrentFileId: nil,
+                        torrentFileName: "",
+                        torrentMeta: nil,
+                        transcodeQuality: "auto",
+                        localPlayId: "",
+                        localMediaSourceId: "",
+                        localAudioStreamIndex: nil,
+                        localAudioStreams: [],
+                        localEpisodes: [],
+                        localEpIndex: 0,
+                        offlineId: "",
+                        offlineSubPath: "",
+                        offlineGroup: [],
+                        offlineIndex: 0,
+                        embedStudio: stLabel,
+                        embedEpisodes: eps,
+                        embedIndex: index
+                    )
+                } else if !direct.isEmpty {
+                    playerLaunch = PlayerLaunch(
+                        item: item,
+                        mode: "aniliberty",
+                        streamUrl: direct,
+                        title: item.displayTitle,
+                        subtitle: "Серия \(epNum) · \(stLabel)",
+                        episodeNum: epNum,
+                        durationSec: 0.0,
+                        resumePosSec: 0.0,
+                        seekOffsetSec: 0.0,
+                        sessionId: "",
+                        audioIndex: 0,
+                        subIndex: -1,
+                        audioTracks: [],
+                        subtitleTracks: [],
+                        aniliberty: nil,
+                        aniIndex: 0,
+                        aniQuality: "720p",
+                        torrentHash: "",
+                        torrentFiles: [],
+                        torrentFileId: nil,
+                        torrentFileName: "",
+                        torrentMeta: nil,
+                        transcodeQuality: "auto",
+                        localPlayId: "",
+                        localMediaSourceId: "",
+                        localAudioStreamIndex: nil,
+                        localAudioStreams: [],
+                        localEpisodes: [],
+                        localEpIndex: 0,
+                        offlineId: "",
+                        offlineSubPath: "",
+                        offlineGroup: [],
+                        offlineIndex: 0
+                    )
+                } else {
+                    showToast(res.error ?? "Сторонний плеер для серии не найден")
+                }
+            } catch {
+                startingPlay = false
+                showToast("Не удалось открыть сторонний плеер")
             }
         }
     }

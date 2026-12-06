@@ -409,6 +409,10 @@ final class PanderFlixAPI {
         )
     }
 
+    func fetchEmbedEpisode(epId: Int, team: String = "") async throws -> EmbedResolveResponse {
+        try await request("/pf-cinema/api/embed/episode?ep_id=\(epId)&team=\(enc(team))")
+    }
+
     func fetchShikiRate(shikiId: String) async throws -> ShikiRateResponse {
         try await request("/pf-cinema/api/shikimori-rate?shiki_id=\(enc(shikiId))")
     }
