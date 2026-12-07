@@ -1131,7 +1131,7 @@ final class MainViewModel: ObservableObject {
                         streamUrl: eUrl,
                         title: it.displayTitle,
                         subtitle: cw.subtitle ?? "Серия \(cw.episode_num ?? 1)",
-                        episode_num: cw.episode_num,
+                        episodeNum: cw.episode_num,
                         durationSec: 0.0,
                         resumePosSec: posSec,
                         seekOffsetSec: 0.0,
