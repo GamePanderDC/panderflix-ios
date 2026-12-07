@@ -2284,11 +2284,6 @@ struct EmbedPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    FilterChip(title: aiLabel, active: aiMode != "off") {
-                        aiMode = (aiMode == "off") ? "anime4k" : (aiMode == "anime4k" ? "kino" : "off")
-                        let msg = aiMode == "anime4k" ? "Режим Яркий (Аниме) включён" : (aiMode == "kino" ? "Режим Кино+ включён" : "Фильтр выключен")
-                        vm.showToast(msg)
-                    }
                     if launch.embedIndex > 0 {
                         IconCircleButton(icon: "chevron.left") {
                             vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex - 1, episodesOverride: launch.embedEpisodes)
