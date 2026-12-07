@@ -2249,9 +2249,9 @@ struct EmbedPlayerView: View {
 
     private var aiLabel: String {
         switch aiMode {
-        case "anime4k": return "✨ Anime4K"
+        case "anime4k": return "✨ Яркий"
         case "kino": return "✨ Кино+"
-        default: return "✨ AI"
+        default: return "✨ Картинка"
         }
     }
 
@@ -2286,7 +2286,7 @@ struct EmbedPlayerView: View {
                     Spacer()
                     FilterChip(title: aiLabel, active: aiMode != "off") {
                         aiMode = (aiMode == "off") ? "anime4k" : (aiMode == "anime4k" ? "kino" : "off")
-                        let msg = aiMode == "anime4k" ? "Anime4K (GPU фильтр резкости) включён" : (aiMode == "kino" ? "Кино+ (контраст и чёткость) включён" : "AI-фильтр выключен")
+                        let msg = aiMode == "anime4k" ? "Режим Яркий (Аниме) включён" : (aiMode == "kino" ? "Режим Кино+ включён" : "Фильтр выключен")
                         vm.showToast(msg)
                     }
                     if launch.embedIndex > 0 {
@@ -2341,10 +2341,12 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
           var lastSend = 0, curPos = 0, curDur = 0, seekTarget = \(seekSec);
           window.setPfAi = function(m) {
             var w = document.getElementById('wrap');
-            if (!w) return;
-            if (m === 'anime4k') w.style.filter = 'url(#pfEmbedAnime4K) contrast(1.06)';
-            else if (m === 'kino') w.style.filter = 'url(#pfEmbedKino) contrast(1.09) brightness(1.02)';
-            else w.style.filter = '';
+            var f = document.getElementById('fr');
+            var val = '';
+            if (m === 'anime4k') val = 'contrast(1.12) saturate(1.26) brightness(1.03)';
+            else if (m === 'kino') val = 'contrast(1.18) saturate(1.14) brightness(0.98)';
+            if (w) { w.style.filter = val; w.style.webkitFilter = val; }
+            if (f) { f.style.filter = val; f.style.webkitFilter = val; }
           };
           window.addEventListener('message', function(ev) {
             var d = ev && ev.data;
