@@ -24,6 +24,7 @@ struct ProfileView: View {
     @EnvironmentObject var vm: MainViewModel
     @State private var showEditProfile = false
     @State private var showAdminSheet = false
+    @State private var showTelegramSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -88,6 +89,11 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showAdminSheet) {
             ServerDiagnosticsSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showTelegramSheet) {
+            TelegramSettingsSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -215,6 +221,13 @@ struct ProfileView: View {
                                     vm.loadAdminHealth()
                                     showAdminSheet = true
                                 }
+                            }
+                            GlassPillButton(
+                                title: (links?.telegram?.linked == true) ? "Telegram ✓" : "Привязать Telegram",
+                                icon: "bell.fill"
+                            ) {
+                                vm.loadTelegramStatus()
+                                showTelegramSheet = true
                             }
                         }
                     }
@@ -843,5 +856,90 @@ private struct ServerDiagnosticsSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct TelegramSettingsSheet: View {
+    @EnvironmentObject var vm: MainViewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var chatIdDraft: String = ""
+    @State private var notifyEp: Bool = true
+    @State private var notifyDl: Bool = true
+    @State private var seeded: Bool = false
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                Form {
+                    if vm.telegramLoading && vm.telegramStatus == nil {
+                        ProgressView().tint(PfColors.accent)
+                    } else if let tg = vm.telegramStatus {
+                        if tg.bot_configured == true {
+                            Section("Быстрая привязка") {
+                                Button {
+                                    Task {
+                                        if let u = await vm.createTelegramDeepLink() {
+                                            openURL(u)
+                                            vm.showToast("Нажмите Start в Telegram-боте")
+                                        }
+                                    }
+                                } label: {
+                                    Label((tg.chat_id ?? "").isEmpty ? "Привязать Telegram в 1 клик" : "Перепривязать в 1 клик", systemImage: "paperplane.fill")
+                                        .foregroundStyle(PfColors.accent)
+                                }
+                            }
+                        }
+                        Section("Параметры и уведомления") {
+                            TextField("Chat ID (узнать через /id у бота)", text: $chatIdDraft)
+                                .keyboardType(.numbersAndPunctuation)
+                            Toggle("Новые серии и выход 1080p/4K", isOn: $notifyEp)
+                            Toggle("Завершение загрузок в медиатеку", isOn: $notifyDl)
+                        }
+                        Section("Проверка") {
+                            Button("Отправить тестовое сообщение") {
+                                vm.sendTelegramTest()
+                            }
+                            if !(tg.chat_id ?? "").isEmpty {
+                                Button("Отвязать Telegram", role: .destructive) {
+                                    vm.saveTelegramSettings(chatId: "")
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .navigationTitle("Telegram-бот")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") {
+                            vm.saveTelegramSettings(
+                                chatId: chatIdDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                notifyEpisodes: notifyEp,
+                                notifyDownloads: notifyDl
+                            )
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { syncDraft() }
+        .onChange(of: vm.telegramStatus?.chat_id ?? "") { _ in
+            if !seeded { syncDraft() }
+        }
+    }
+
+    private func syncDraft() {
+        guard let tg = vm.telegramStatus else { return }
+        chatIdDraft = tg.chat_id ?? ""
+        notifyEp = tg.notify_episodes ?? true
+        notifyDl = tg.notify_downloads ?? true
+        seeded = true
     }
 }

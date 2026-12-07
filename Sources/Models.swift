@@ -408,6 +408,25 @@ struct ServerCleanupResponse: Codable, Sendable {
     var caches_cleared: Int?
 }
 
+struct TelegramStatusResponse: Codable, Sendable {
+    var ok: Bool?
+    var is_admin: Bool?
+    var bot_configured: Bool?
+    var bot_username: String?
+    var chat_id: String?
+    var notify_episodes: Bool?
+    var notify_downloads: Bool?
+    var hd_alerts_count: Int?
+}
+
+struct TelegramLinkTokenResponse: Codable, Sendable {
+    var ok: Bool?
+    var token: String?
+    var bot_username: String?
+    var deep_link: String?
+    var expires_in: Int?
+}
+
 struct AudioTrackInfo: Codable, Identifiable, Hashable, Sendable {
     var id: Int { audio_index ?? index ?? 0 }
     var index: Int?

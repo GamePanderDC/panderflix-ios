@@ -654,6 +654,26 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/admin/cleanup", method: "POST", jsonBody: ["scope": scope])
     }
 
+    func fetchTelegramStatus() async throws -> TelegramStatusResponse {
+        try await request("/pf-cinema/api/telegram/status")
+    }
+
+    func createTelegramLinkToken() async throws -> TelegramLinkTokenResponse {
+        try await request("/pf-cinema/api/telegram/link-token", method: "POST", jsonBody: [:])
+    }
+
+    func saveTelegramSettings(chatId: String? = nil, notifyEpisodes: Bool? = nil, notifyDownloads: Bool? = nil) async throws -> TelegramStatusResponse {
+        var body: [String: Any] = [:]
+        if let cid = chatId { body["chat_id"] = cid }
+        if let ep = notifyEpisodes { body["notify_episodes"] = ep }
+        if let dl = notifyDownloads { body["notify_downloads"] = dl }
+        return try await request("/pf-cinema/api/telegram/settings", method: "POST", jsonBody: body)
+    }
+
+    func sendTelegramTest() async throws -> GenericOkResponse {
+        try await request("/pf-cinema/api/telegram/test", method: "POST", jsonBody: [:])
+    }
+
     func fetchProfile(syncShiki: Bool = false) async throws -> ProfileResponse {
         try await request("/pf-cinema/api/profile?sync_shiki=\(syncShiki ? "1" : "0")")
     }

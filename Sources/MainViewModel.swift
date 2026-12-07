@@ -106,6 +106,8 @@ final class MainViewModel: ObservableObject {
     @Published var socialMatchLoading: Bool = false
     @Published var adminHealth: ServerHealthResponse? = nil
     @Published var adminLoading: Bool = false
+    @Published var telegramStatus: TelegramStatusResponse? = nil
+    @Published var telegramLoading: Bool = false
 
     @Published var activeParty: WatchPartyState? = nil
     @Published var incomingHandoff: HandoffEntry? = nil
@@ -910,6 +912,48 @@ final class MainViewModel: ObservableObject {
                 showToast("Ошибка очистки кеша")
             }
             adminLoading = false
+        }
+    }
+
+    func loadTelegramStatus() {
+        telegramLoading = true
+        Task {
+            defer { telegramLoading = false }
+            if let st = try? await api.fetchTelegramStatus() {
+                telegramStatus = st
+            }
+        }
+    }
+
+    func createTelegramDeepLink() async -> URL? {
+        guard let res = try? await api.createTelegramLinkToken(), let s = res.deep_link, !s.isEmpty else {
+            showToast("Не удалось создать ссылку")
+            return nil
+        }
+        return URL(string: s)
+    }
+
+    func saveTelegramSettings(chatId: String? = nil, notifyEpisodes: Bool? = nil, notifyDownloads: Bool? = nil) {
+        Task {
+            do {
+                let st = try await api.saveTelegramSettings(chatId: chatId, notifyEpisodes: notifyEpisodes, notifyDownloads: notifyDownloads)
+                telegramStatus = st
+                showToast((st.chat_id ?? "").isEmpty ? "Telegram отвязан" : "Настройки Telegram сохранены")
+                await refreshProfile()
+            } catch {
+                showToast("Ошибка сохранения Telegram")
+            }
+        }
+    }
+
+    func sendTelegramTest() {
+        Task {
+            do {
+                _ = try await api.sendTelegramTest()
+                showToast("Тестовое сообщение отправлено в Telegram!")
+            } catch {
+                showToast("Не удалось отправить тест")
+            }
         }
     }
 
