@@ -1,0 +1,513 @@
+import SwiftUI
+
+private let pfProfileStatuses: [(key: String, label: String)] = [
+    ("all", "Все"),
+    ("watching", "Смотрю"),
+    ("planned", "В планах"),
+    ("completed", "Просмотрено"),
+    ("rewatching", "Пересматриваю"),
+    ("on_hold", "Отложено"),
+    ("dropped", "Брошено"),
+    ("favorites", "Избранное"),
+]
+
+private let pfEditStatuses: [(key: String, label: String)] = [
+    ("watching", "Смотрю"),
+    ("planned", "В планах"),
+    ("completed", "Просмотрено"),
+    ("rewatching", "Пересматриваю"),
+    ("on_hold", "Отложено"),
+    ("dropped", "Брошено"),
+]
+
+struct ProfileView: View {
+    @EnvironmentObject var vm: MainViewModel
+    @State private var showEditProfile = false
+    @State private var editingItem: ProfileListItem? = nil
+
+    private var filteredItems: [ProfileListItem] {
+        let raw = vm.profileData?.items ?? []
+        let q = vm.profileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw.filter { it in
+            let stOk: Bool
+            switch vm.profileStatusFilter {
+            case "all":
+                stOk = !(it.status ?? "").isEmpty || (it.score ?? 0) > 0
+            case "favorites":
+                stOk = it.favorite == true
+            default:
+                stOk = (it.status ?? "") == vm.profileStatusFilter
+            }
+            let tpOk = vm.profileTypeFilter == "all" || (it.type ?? "movie") == vm.profileTypeFilter
+            let qOk = q.isEmpty
+                || (it.title ?? "").lowercased().contains(q)
+                || (it.original_title ?? "").lowercased().contains(q)
+            return stOk && tpOk && qOk
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if vm.profileLoading && vm.profileData == nil {
+                    HStack {
+                        Spacer()
+                        ProgressView().tint(PfColors.accent)
+                        Spacer()
+                    }
+                    .frame(height: 260)
+                } else {
+                    profileHeaderCard
+                    statsStrip
+                    statusFilterStrip
+                    typeAndSearchControls
+                    itemsSection
+                }
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 100)
+        }
+        .refreshable {
+            await vm.refreshProfile()
+        }
+        .onAppear {
+            if vm.profileData == nil && !vm.profileLoading {
+                Task { await vm.refreshProfile() }
+            }
+        }
+        .sheet(isPresented: $showEditProfile) {
+            EditProfileSheet(
+                initialBio: vm.profileData?.profile?.bio ?? "",
+                initialBanner: vm.profileData?.profile?.banner_url ?? ""
+            ) { bio, banner in
+                vm.updateProfileSettings(bio: bio, bannerUrl: banner)
+                showEditProfile = false
+            }
+        }
+        .sheet(item: $editingItem) { target in
+            EditListItemSheet(item: target) { st, sc, rem in
+                if rem {
+                    vm.updateItemListEntry(target.toCatalogItem(), remove: true)
+                } else {
+                    vm.updateItemListEntry(target.toCatalogItem(), status: st, score: sc)
+                }
+                editingItem = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var profileHeaderCard: some View {
+        let prof = vm.profileData?.profile
+        let links = vm.profileData?.links
+
+        LiquidGlassCard(cornerRadius: 24) {
+            ZStack(alignment: .bottomLeading) {
+                if let bRaw = prof?.banner_url, !bRaw.isEmpty, let bUrl = vm.api.resolveImageUrl(bRaw, width: 900) {
+                    AsyncImage(url: bUrl) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.clear
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 220)
+                    .clipped()
+                    .overlay(
+                        LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(PfColors.accent.opacity(0.24))
+                                .frame(width: 62, height: 62)
+                            if let avRaw = prof?.avatar_url, !avRaw.isEmpty, let avUrl = vm.api.resolveImageUrl(avRaw, width: 256) {
+                                AsyncImage(url: avUrl) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: 26))
+                                        .foregroundStyle(.white)
+                                }
+                                .frame(width: 62, height: 62)
+                                .clipShape(Circle())
+                            } else {
+                                Image(systemName: "person.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1.5))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text((prof?.username?.isEmpty == false ? prof?.username : nil) ?? (vm.username.isEmpty ? "Профиль" : vm.username))
+                                .font(.system(size: 21, weight: .heavy))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+
+                            if let bio = prof?.bio, !bio.isEmpty {
+                                Text(bio)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(PfColors.textSecondary)
+                                    .lineLimit(2)
+                            }
+
+                            HStack(spacing: 6) {
+                                let shikiOk = links?.shikimori?.linked == true
+                                let shikiNick = links?.shikimori?.nickname ?? ""
+                                LinkPill(
+                                    label: shikiOk ? "Shikimori: \(shikiNick.isEmpty ? "подкл." : shikiNick)" : "Shikimori",
+                                    active: shikiOk
+                                )
+                                let tgOk = links?.telegram?.linked == true
+                                LinkPill(
+                                    label: tgOk ? "Telegram" : "Telegram выкл.",
+                                    active: tgOk
+                                )
+                            }
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            GlassPillButton(title: "Редактировать", icon: "pencil") {
+                                showEditProfile = true
+                            }
+                            if links?.shikimori?.linked == true {
+                                GlassPillButton(
+                                    title: vm.profileSyncing ? "Синхронизация…" : "Синхр. Shikimori",
+                                    icon: "arrow.triangle.2.circlepath",
+                                    primary: true
+                                ) {
+                                    if !vm.profileSyncing {
+                                        Task { await vm.refreshProfile(syncShiki: true) }
+                                    }
+                                }
+                            }
+                            GlassPillButton(title: "Обновить", icon: "arrow.clockwise") {
+                                Task { await vm.refreshProfile(syncShiki: false) }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private var statsStrip: some View {
+        if let s = vm.profileData?.stats {
+            let cards: [(String, String)] = [
+                ("Всего", "\(s.total ?? 0)"),
+                ("Фильмы", "\(s.movies ?? 0)"),
+                ("Сериалы", "\(s.series ?? 0)"),
+                ("Аниме", "\(s.anime ?? 0)"),
+                ("Средняя ★", (s.avg_score ?? 0.0) > 0 ? String(format: "%.1f", s.avg_score ?? 0.0) : "—"),
+                ("Серии", "\(s.episodes ?? 0)"),
+            ]
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(cards, id: \.0) { lbl, val in
+                        LiquidGlassCard(cornerRadius: 16) {
+                            VStack(spacing: 2) {
+                                Text(val)
+                                    .font(.system(size: 17, weight: .heavy))
+                                    .foregroundStyle(.white)
+                                Text(lbl)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var statusFilterStrip: some View {
+        let counts = vm.profileData?.counts
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(pfProfileStatuses, id: \.key) { st in
+                    let cnt: Int = {
+                        switch st.key {
+                        case "all": return counts?.all ?? 0
+                        case "watching": return counts?.watching ?? 0
+                        case "planned": return counts?.planned ?? 0
+                        case "completed": return counts?.completed ?? 0
+                        case "rewatching": return counts?.rewatching ?? 0
+                        case "on_hold": return counts?.on_hold ?? 0
+                        case "dropped": return counts?.dropped ?? 0
+                        case "favorites": return counts?.favorites ?? 0
+                        default: return 0
+                        }
+                    }()
+                    FilterChip(title: "\(st.label) (\(cnt))", active: vm.profileStatusFilter == st.key) {
+                        vm.profileStatusFilter = st.key
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var typeAndSearchControls: some View {
+        VStack(spacing: 10) {
+            HStack {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach([("all", "Все типы"), ("movie", "Фильмы"), ("series", "Сериалы"), ("anime", "Аниме")], id: \.0) { key, lbl in
+                            FilterChip(title: lbl, active: vm.profileTypeFilter == key) {
+                                vm.profileTypeFilter = key
+                            }
+                        }
+                    }
+                }
+
+                IconCircleButton(icon: vm.profileViewMode == "grid" ? "list.bullet" : "square.grid.2x2") {
+                    let next = vm.profileViewMode == "grid" ? "list" : "grid"
+                    vm.profileViewMode = next
+                    vm.updateProfileSettings(viewMode: next)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(PfColors.textSecondary)
+                TextField("Поиск по вашему списку…", text: $vm.profileSearchQuery)
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                if !vm.profileSearchQuery.isEmpty {
+                    Button { vm.profileSearchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(PfColors.textSecondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+            .padding(.horizontal, 16)
+        }
+    }
+
+    @ViewBuilder
+    private var itemsSection: some View {
+        if filteredItems.isEmpty {
+            Text("В этой вкладке пока пусто — ставьте статусы и оценки на карточках фильмов, сериалов и аниме.")
+                .font(.system(size: 13.5))
+                .foregroundStyle(PfColors.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 28)
+        } else if vm.profileViewMode == "grid" {
+            let cols = [
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10),
+            ]
+            LazyVGrid(columns: cols, spacing: 14) {
+                ForEach(filteredItems) { pItem in
+                    let cat = pItem.toCatalogItem()
+                    Button { vm.openDetail(cat) } label: {
+                        PosterCardView(
+                            item: cat,
+                            api: vm.api,
+                            width: 108,
+                            listBadge: ListBadgeInfo(status: pItem.status, score: pItem.score)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(filteredItems) { pItem in
+                    let cat = pItem.toCatalogItem()
+                    let badge = ListBadgeInfo(status: pItem.status, score: pItem.score)
+                    HStack(spacing: 12) {
+                        Button { vm.openDetail(cat) } label: {
+                            HStack(spacing: 12) {
+                                FallbackAsyncImage(
+                                    primaryUrl: vm.api.resolveImageUrl(cat.nonEmptyPoster, item: cat, width: 220),
+                                    fallbackUrl: vm.api.resolveImageUrl(cat.nonEmptyBackdrop, item: cat, width: 220)
+                                )
+                                .frame(width: 54, height: 80)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(cat.displayTitle)
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+
+                                    Text([cat.typeDisplay, cat.yearText].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(PfColors.textSecondary)
+
+                                    HStack(spacing: 6) {
+                                        if !badge.shortLabel.isEmpty {
+                                            BadgeText(text: badge.shortLabel, color: PfColors.accent)
+                                        }
+                                        if let sc = pItem.score, sc > 0 {
+                                            BadgeText(text: "★ \(sc)", color: .orange)
+                                        }
+                                        if let ep = pItem.episodes, ep > 0 {
+                                            Text("\(ep) эп.")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        IconCircleButton(icon: "slider.horizontal.3") {
+                            editingItem = pItem
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+}
+
+private struct LinkPill: View {
+    let label: String
+    let active: Bool
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(active ? Color(red: 0.65, green: 0.95, blue: 0.81) : PfColors.textSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background((active ? Color.green.opacity(0.22) : Color.white.opacity(0.10)), in: Capsule())
+            .overlay(Capsule().stroke((active ? Color.green.opacity(0.55) : Color.white.opacity(0.2)), lineWidth: 0.8))
+    }
+}
+
+private struct EditProfileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var bio: String
+    @State private var banner: String
+    let onSave: (String, String) -> Void
+
+    init(initialBio: String, initialBanner: String, onSave: @escaping (String, String) -> Void) {
+        _bio = State(initialValue: initialBio)
+        _banner = State(initialValue: initialBanner)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                Form {
+                    Section("О себе") {
+                        TextField("Краткое описание профиля", text: $bio, axis: .vertical)
+                            .lineLimit(2...4)
+                    }
+                    Section("Обложка (URL)") {
+                        TextField("https://…", text: $banner)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .navigationTitle("Редактировать профиль")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Отмена") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") {
+                            onSave(
+                                String(bio.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)),
+                                banner.trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct EditListItemSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: ProfileListItem
+    let onApply: (String?, Int?, Bool) -> Void
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Статус")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(PfColors.textSecondary)
+                        FlowChipsWrap {
+                            ForEach(pfEditStatuses, id: \.key) { st in
+                                FilterChip(title: st.label, active: (item.status ?? "") == st.key) {
+                                    onApply(st.key, nil, false)
+                                }
+                            }
+                        }
+
+                        Text("Ваша оценка ★")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(PfColors.textSecondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 8)], spacing: 8) {
+                            FilterChip(title: "Сброс", active: (item.score ?? 0) <= 0) {
+                                onApply(nil, 0, false)
+                            }
+                            ForEach((1...10).reversed(), id: \.self) { sc in
+                                FilterChip(title: "★ \(sc)", active: (item.score ?? 0) == sc) {
+                                    onApply(nil, sc, false)
+                                }
+                            }
+                        }
+
+                        GlassPillButton(title: "Убрать из списка", icon: "trash") {
+                            onApply(nil, nil, true)
+                        }
+                        .padding(.top, 8)
+                    }
+                    .padding(16)
+                }
+                .navigationTitle(item.title ?? "Редактировать")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct FlowChipsWrap<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
+            content()
+        }
+    }
+}

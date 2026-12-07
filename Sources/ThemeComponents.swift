@@ -136,8 +136,21 @@ struct PosterCardView: View {
     let item: CatalogItem
     let api: PanderFlixAPI
     var width: CGFloat = 128
+    var listBadge: ListBadgeInfo? = nil
 
     private var leftBadge: (text: String, color: Color)? {
+        if let stLbl = listBadge?.shortLabel, !stLbl.isEmpty {
+            let col: Color
+            switch listBadge?.status ?? "" {
+            case "watching", "rewatching": col = Color(red: 0.04, green: 0.52, blue: 1.0)
+            case "completed": col = Color(red: 0.09, green: 0.64, blue: 0.29)
+            case "planned": col = Color(red: 0.49, green: 0.23, blue: 0.93)
+            case "on_hold": col = Color(red: 0.85, green: 0.47, blue: 0.02)
+            case "dropped": col = Color(red: 0.86, green: 0.15, blue: 0.15)
+            default: col = Color(red: 0.04, green: 0.52, blue: 1.0)
+            }
+            return (stLbl, col)
+        }
         if let lid = item.local_id, !lid.isEmpty {
             return ("Локально", Color(red: 0.09, green: 0.64, blue: 0.29))
         }
@@ -196,7 +209,16 @@ struct PosterCardView: View {
 
                         Spacer(minLength: 4)
 
-                        if item.numericRating > 0.0 {
+                        let userScore = listBadge?.score ?? 0
+                        if userScore > 0 {
+                            HStack(spacing: 2) {
+                                Image(systemName: "star.fill").font(.system(size: 8.5)).foregroundStyle(.white)
+                                Text("\(userScore)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.92), in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 0.75))
+                        } else if item.numericRating > 0.0 {
                             HStack(spacing: 2) {
                                 Image(systemName: "star.fill").font(.system(size: 8.5)).foregroundStyle(.yellow)
                                 Text(item.ratingText).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)

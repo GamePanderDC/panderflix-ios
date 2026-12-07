@@ -247,14 +247,17 @@ struct EmbedEpisodeInfo: Codable, Identifiable, Hashable, Sendable {
     var ordinal: Int?
     var name: String?
     var season: Int?
+    var embed_url: String? = nil
 }
 
 struct EmbedPlayerPack: Codable, Hashable, Sendable {
     var source: String?
+    var provider: String? = nil
     var slug: String?
     var title: String?
     var studios: [EmbedStudioInfo]?
     var episodes: [EmbedEpisodeInfo]?
+    var studio_episodes: [String: [EmbedEpisodeInfo]]? = nil
 }
 
 struct EmbedResolveResponse: Codable, Sendable {
@@ -272,6 +275,7 @@ struct SourcesResponse: Codable, Sendable {
     var anime_voices: [AniLibertySource]?
     var embed_players: EmbedPlayerPack?
     var torrents: [TorrentRelease]?
+    var fast_dub_badge: String? = nil
 }
 
 struct TorrentFileEntry: Codable, Identifiable, Hashable, Sendable {
@@ -529,9 +533,155 @@ struct UserPrefsPayload: Codable, Sendable {
     var prefer_original_sub: Bool?
 }
 
+struct ListBadgeInfo: Codable, Hashable, Sendable {
+    var status: String?
+    var score: Int?
+
+    var shortLabel: String {
+        switch status ?? "" {
+        case "watching": return "Смотрю"
+        case "planned": return "В планах"
+        case "completed": return "Просм."
+        case "rewatching": return "Пересм."
+        case "on_hold": return "Отлож."
+        case "dropped": return "Брошено"
+        default: return ""
+        }
+    }
+}
+
 struct UserPrefsResponse: Codable, Sendable {
     var ok: Bool?
     var prefs: UserPrefsPayload?
+    var watched: [String: [Int]]?
+    var list_badges: [String: ListBadgeInfo]?
+}
+
+struct ProfileInfo: Codable, Hashable, Sendable {
+    var id: String?
+    var username: String?
+    var avatar_url: String?
+    var bio: String?
+    var banner_url: String?
+    var view_mode: String?
+    var joined_at: String?
+}
+
+struct ProfileShikiLink: Codable, Hashable, Sendable {
+    var linked: Bool?
+    var nickname: String?
+    var avatar: String?
+}
+
+struct ProfileTgLink: Codable, Hashable, Sendable {
+    var linked: Bool?
+    var chat_id: String?
+}
+
+struct ProfileLinks: Codable, Hashable, Sendable {
+    var shikimori: ProfileShikiLink?
+    var telegram: ProfileTgLink?
+}
+
+struct ProfileCounts: Codable, Hashable, Sendable {
+    var all: Int?
+    var watching: Int?
+    var planned: Int?
+    var completed: Int?
+    var on_hold: Int?
+    var dropped: Int?
+    var rewatching: Int?
+    var favorites: Int?
+}
+
+struct ProfileStats: Codable, Hashable, Sendable {
+    var total: Int?
+    var movies: Int?
+    var series: Int?
+    var anime: Int?
+    var rated: Int?
+    var avg_score: Double?
+    var episodes: Int?
+}
+
+struct ProfileListItem: Codable, Identifiable, Hashable, Sendable {
+    var uid: String
+    var id: String?
+    var type: String?
+    var title: String?
+    var original_title: String?
+    var year: FlexString?
+    var poster: String?
+    var backdrop: String?
+    var rating: FlexString?
+    var overview: String?
+    var genres: [String]?
+    var shiki_id: FlexString?
+    var tmdb_id: FlexString?
+    var imdb_id: String?
+    var aniliberty_alias: String?
+    var episodes_total: FlexString?
+    var local_id: String?
+    var local_cat: String?
+    var badge: String?
+    var status: String?
+    var score: Int?
+    var episodes: Int?
+    var favorite: Bool?
+    var updated_at: String?
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: uid,
+            id: id ?? uid,
+            type: type ?? "movie",
+            title: title,
+            original_title: original_title,
+            year: year,
+            poster: poster,
+            backdrop: backdrop,
+            rating: rating,
+            overview: overview,
+            genres: genres,
+            shiki_id: shiki_id,
+            imdb_id: imdb_id,
+            tmdb_id: tmdb_id,
+            aniliberty_alias: aniliberty_alias,
+            episodes_total: episodes_total,
+            local_id: local_id,
+            local_cat: local_cat,
+            badge: badge,
+            in_my_list: !(status ?? "").isEmpty || (score ?? 0) > 0
+        )
+    }
+}
+
+struct ProfileResponse: Codable, Sendable {
+    var ok: Bool?
+    var profile: ProfileInfo?
+    var links: ProfileLinks?
+    var counts: ProfileCounts?
+    var stats: ProfileStats?
+    var items: [ProfileListItem]?
+}
+
+struct ProfileUpdateResponse: Codable, Sendable {
+    var ok: Bool?
+    var profile: ProfileInfo?
+}
+
+struct ListEntryState: Codable, Hashable, Sendable {
+    var uid: String?
+    var status: String?
+    var score: Int?
+    var episodes: Int?
+    var favorite: Bool?
+}
+
+struct ListItemEntryResponse: Codable, Sendable {
+    var ok: Bool?
+    var entry: ListEntryState?
+    var shiki_linked: Bool?
 }
 
 struct WatchPartyParticipant: Codable, Identifiable, Hashable, Sendable {

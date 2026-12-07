@@ -7,6 +7,7 @@ enum AppTab: String, CaseIterable {
     case downloads = "Загрузки"
     case search = "Поиск"
     case favorites = "Избранное"
+    case profile = "Профиль"
 
     var icon: String {
         switch self {
@@ -15,6 +16,7 @@ enum AppTab: String, CaseIterable {
         case .downloads: return "arrow.down.circle.fill"
         case .search: return "magnifyingglass"
         case .favorites: return "heart.fill"
+        case .profile: return "person.fill"
         }
     }
 }
@@ -71,6 +73,8 @@ final class MainViewModel: ObservableObject {
     @Published var detailPack: TorrentOpenResponse? = nil
     @Published var detailLocalEpisodes: [JellyfinItem] = []
     @Published var detailShikiRate: ShikiRateResponse? = nil
+    @Published var detailListEntry: ListEntryState? = nil
+    @Published var detailFastDubBadge: String = ""
     @Published var detailResolvedShikiId: String = ""
     @Published var detailLoadingFast: Bool = false
     @Published var detailLoadingTorrents: Bool = false
@@ -95,6 +99,17 @@ final class MainViewModel: ObservableObject {
 
     @Published var activeParty: WatchPartyState? = nil
     @Published var incomingHandoff: HandoffEntry? = nil
+
+    // Unified Profile, Watchlists, Badges & Watched Episodes
+    @Published var listBadges: [String: ListBadgeInfo] = [:]
+    @Published var watchedEpisodes: [String: Set<Int>] = [:]
+    @Published var profileData: ProfileResponse? = nil
+    @Published var profileLoading: Bool = false
+    @Published var profileSyncing: Bool = false
+    @Published var profileStatusFilter: String = "all"
+    @Published var profileTypeFilter: String = "all"
+    @Published var profileSearchQuery: String = ""
+    @Published var profileViewMode: String = "list"
 
     private var toastTask: Task<Void, Never>? = nil
     private var homeCatalogTask: Task<Void, Never>? = nil
@@ -149,6 +164,102 @@ final class MainViewModel: ObservableObject {
             }
         case .downloads:
             break
+        case .profile:
+            if profileData == nil && !profileLoading {
+                Task { await refreshProfile() }
+            }
+        }
+    }
+
+    func badgeFor(_ item: CatalogItem) -> ListBadgeInfo? {
+        if let b = listBadges[item.stableUid] { return b }
+        if let u = item.uid, !u.isEmpty, let b = listBadges[u] { return b }
+        return nil
+    }
+
+    func isEpisodeWatched(_ item: CatalogItem, epNum: Int) -> Bool {
+        if let s = watchedEpisodes[item.stableUid], s.contains(epNum) { return true }
+        if let u = item.uid, !u.isEmpty, let s = watchedEpisodes[u], s.contains(epNum) { return true }
+        return false
+    }
+
+    func refreshProfile(syncShiki: Bool = false) async {
+        if syncShiki { profileSyncing = true } else { profileLoading = true }
+        defer {
+            profileLoading = false
+            profileSyncing = false
+        }
+        do {
+            let res = try await api.fetchProfile(syncShiki: syncShiki)
+            profileData = res
+            if let vm = res.profile?.view_mode, vm == "grid" || vm == "list" {
+                profileViewMode = vm
+            }
+            var nextMap = listBadges
+            for it in res.items ?? [] {
+                if !(it.status ?? "").isEmpty || (it.score ?? 0) > 0 {
+                    nextMap[it.uid] = ListBadgeInfo(status: it.status, score: it.score)
+                }
+            }
+            listBadges = nextMap
+            if syncShiki { showToast("Синхронизация с Shikimori завершена") }
+        } catch {
+            if syncShiki { showToast("Не удалось синхронизировать профиль") }
+        }
+    }
+
+    func updateItemListEntry(_ item: CatalogItem, status: String? = nil, score: Int? = nil, episodes: Int? = nil, remove: Bool = false) {
+        Task {
+            do {
+                let res = try await api.updateListEntry(item: item, status: status, score: score, episodes: episodes, remove: remove)
+                if let entry = res.entry {
+                    if activeDetailItem?.stableUid == item.stableUid {
+                        detailListEntry = entry
+                    }
+                    var nextMap = listBadges
+                    if remove || ((entry.status ?? "").isEmpty && (entry.score ?? 0) <= 0) {
+                        nextMap.removeValue(forKey: item.stableUid)
+                    } else {
+                        nextMap[item.stableUid] = ListBadgeInfo(status: entry.status, score: entry.score)
+                    }
+                    listBadges = nextMap
+                }
+                await refreshProfile()
+                showToast(remove ? "Удалено из списка" : "Список обновлён")
+            } catch {
+                showToast("Не удалось обновить список")
+            }
+        }
+    }
+
+    func updateProfileSettings(bio: String? = nil, bannerUrl: String? = nil, viewMode: String? = nil) {
+        Task {
+            do {
+                let res = try await api.updateProfileSettings(bio: bio, bannerUrl: bannerUrl, viewMode: viewMode)
+                if let p = res.profile, var cur = profileData {
+                    cur.profile = p
+                    profileData = cur
+                }
+                if let vm = viewMode, !vm.isEmpty {
+                    profileViewMode = vm
+                }
+                if bio != nil || bannerUrl != nil {
+                    showToast("Профиль сохранён")
+                }
+            } catch {
+                showToast("Не удалось сохранить профиль")
+            }
+        }
+    }
+
+    func markEpisodeWatched(_ item: CatalogItem, epNum: Int, watched: Bool = true) {
+        guard epNum > 0 else { return }
+        let u = item.stableUid
+        var cur = watchedEpisodes[u] ?? Set<Int>()
+        if watched { cur.insert(epNum) } else { cur.remove(epNum) }
+        watchedEpisodes[u] = cur
+        Task {
+            await api.markEpisodeWatched(uid: u, episodeNum: epNum, watched: watched)
         }
     }
 
@@ -187,7 +298,7 @@ final class MainViewModel: ObservableObject {
         async let cwReq = try? api.fetchContinueWatching()
         async let favReq = try? api.fetchFavorites()
         async let hoReq = api.fetchHandoff()
-        async let upReq = api.fetchUserPrefs()
+        async let upReq = api.fetchUserPrefsResponse()
 
         if let cat = await catReq {
             homeSections = cat.sections ?? []
@@ -200,13 +311,21 @@ final class MainViewModel: ObservableObject {
         if let cw = await cwReq { continueItems = cw }
         if let fv = await favReq { favorites = fv }
         incomingHandoff = await hoReq
-        if let up = await upReq {
-            defaultVoice = up.voice ?? defaultVoice
-            defaultQuality = up.quality ?? defaultQuality
-            preferOrigSub = up.prefer_original_sub ?? preferOrigSub
-            store.defaultVoice = defaultVoice
-            store.defaultQuality = defaultQuality
-            store.preferOrigSub = preferOrigSub
+        if let upr = await upReq {
+            if let badges = upr.list_badges, !badges.isEmpty {
+                listBadges = badges
+            }
+            if let w = upr.watched, !w.isEmpty {
+                watchedEpisodes = w.mapValues { Set($0) }
+            }
+            if let up = upr.prefs {
+                defaultVoice = up.voice ?? defaultVoice
+                defaultQuality = up.quality ?? defaultQuality
+                preferOrigSub = up.prefer_original_sub ?? preferOrigSub
+                store.defaultVoice = defaultVoice
+                store.defaultQuality = defaultQuality
+                store.preferOrigSub = preferOrigSub
+            }
         }
         await syncPendingOfflineProgress()
         offline.resumeAllWifiWaiting()
@@ -331,8 +450,10 @@ final class MainViewModel: ObservableObject {
         detailPack = nil
         detailLocalEpisodes = []
         detailShikiRate = nil
+        detailListEntry = nil
+        detailFastDubBadge = ""
         detailResolvedShikiId = item.shikiIdText
-        detailLoadingFast = item.type == "anime"
+        detailLoadingFast = (item.local_id ?? "").isEmpty
         detailLoadingTorrents = (item.local_id ?? "").isEmpty || item.type != "anime"
 
         Task {
@@ -354,7 +475,13 @@ final class MainViewModel: ObservableObject {
                 }
             }
 
-            // 3. Shikimori rate if linked
+            // 3. Universal library list + Shikimori rate
+            Task {
+                if let res = try? await api.fetchItemListEntry(uid: targetUid, shikiId: item.shikiIdText),
+                   activeDetailItem?.stableUid == targetUid {
+                    detailListEntry = res.entry
+                }
+            }
             if item.type == "anime" && !item.shikiIdText.isEmpty {
                 Task {
                     if let r = try? await api.fetchShikiRate(shikiId: item.shikiIdText),
@@ -364,13 +491,14 @@ final class MainViewModel: ObservableObject {
                 }
             }
 
-            // 4. Fast AniLiberty stream lookup for anime
-            if item.type == "anime" {
+            // 4. Fast sources lookup (AniLiberty + Kodik Embed for anime, movies, series)
+            if (item.local_id ?? "").isEmpty {
                 Task {
                     do {
                         let fast = try await api.fetchSources(item, mode: "fast")
                         guard activeDetailItem?.stableUid == targetUid else { return }
                         detailLoadingFast = false
+                        detailFastDubBadge = fast.fast_dub_badge ?? ""
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
                         detailEmbedPack = fast.embed_players
@@ -380,6 +508,10 @@ final class MainViewModel: ObservableObject {
                             : nil
                         let pickedVoice = matchedVoice ?? fast.aniliberty ?? voicesPool.first
                         detailAni = pickedVoice
+                        if pickedVoice == nil, let firstSt = fast.embed_players?.studios?.first {
+                            let sName = (firstSt.team?.isEmpty == false ? firstSt.team! : (firstSt.player ?? "Kodik"))
+                            detailSelectedEmbedStudio = sName
+                        }
                         let newSid = fast.shiki_id?.value ?? ""
                         if !newSid.isEmpty && detailResolvedShikiId.isEmpty {
                             detailResolvedShikiId = newSid
@@ -798,9 +930,56 @@ final class MainViewModel: ObservableObject {
         episodesOverride: [EmbedEpisodeInfo]? = nil,
         resumeSec: Double = 0.0
     ) {
-        let eps = episodesOverride ?? detailEmbedPack?.episodes ?? []
+        let eps = episodesOverride
+            ?? detailEmbedPack?.studio_episodes?[studio]
+            ?? detailEmbedPack?.episodes
+            ?? []
         guard index >= 0 && index < eps.count else { return }
         let ep = eps[index]
+        let epNum = ep.ordinal ?? (index + 1)
+        if let directUrl = ep.embed_url, !directUrl.isEmpty {
+            let launch = PlayerLaunch(
+                item: item,
+                mode: "embed",
+                streamUrl: directUrl,
+                title: item.displayTitle,
+                subtitle: (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)",
+                episodeNum: epNum,
+                durationSec: 0.0,
+                resumePosSec: resumeSec,
+                seekOffsetSec: 0.0,
+                sessionId: "",
+                audioIndex: 0,
+                subIndex: -1,
+                audioTracks: [],
+                subtitleTracks: [],
+                aniliberty: nil,
+                aniIndex: 0,
+                aniQuality: "1080p",
+                torrentHash: "",
+                torrentFiles: [],
+                torrentFileId: nil,
+                torrentFileName: "",
+                torrentMeta: nil,
+                transcodeQuality: "auto",
+                localPlayId: "",
+                localMediaSourceId: "",
+                localAudioStreamIndex: nil,
+                localAudioStreams: [],
+                localEpisodes: [],
+                localEpIndex: 0,
+                offlineId: "",
+                offlineSubPath: "",
+                offlineGroup: [],
+                offlineIndex: 0,
+                embedStudio: studio,
+                embedEpisodes: eps,
+                embedIndex: index
+            )
+            saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
+            playerLaunch = launch
+            return
+        }
         startingPlay = true
         Task {
             do {
@@ -1114,14 +1293,19 @@ final class MainViewModel: ObservableObject {
         if cw.mode == "embed" {
             startingPlay = true
             Task {
-                if let src = try? await api.fetchSources(it, mode: "fast"), let pack = src.embed_players, let eps = pack.episodes, !eps.isEmpty {
-                    startingPlay = false
+                if let src = try? await api.fetchSources(it, mode: "fast"), let pack = src.embed_players {
                     let studio = (pb?.embed_studio?.isEmpty == false ? pb?.embed_studio : nil) ?? pack.studios?.first?.team ?? "Kodik"
-                    let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
-                    let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
-                    let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
-                    playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
-                } else if let eUrl = pb?.embed_url, !eUrl.isEmpty {
+                    let eps = pack.studio_episodes?[studio] ?? pack.episodes ?? []
+                    if !eps.isEmpty {
+                        startingPlay = false
+                        let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
+                        let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
+                        let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
+                        playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
+                        return
+                    }
+                }
+                if let eUrl = pb?.embed_url, !eUrl.isEmpty {
                     startingPlay = false
                     let studio = pb?.embed_studio ?? "Kodik"
                     let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: cw.episode_num ?? 1, name: nil, season: nil)]
@@ -1323,10 +1507,16 @@ final class MainViewModel: ObservableObject {
                     await api.markShikiEpisode(shikiId: shikiId, episode: epNum, title: launch.item.displayTitle)
                 }
             }
+            if let epNum = launch.episodeNum, dur > 30, (pos / dur) >= 0.80, !isEpisodeWatched(launch.item, epNum: epNum) {
+                markEpisodeWatched(launch.item, epNum: epNum, watched: true)
+            }
         }
     }
 
     func onPlaybackEnded(_ launch: PlayerLaunch) {
+        if let epNum = launch.episodeNum {
+            markEpisodeWatched(launch.item, epNum: epNum, watched: true)
+        }
         if smartAutoDeleteWatched && launch.mode == "offline" && !launch.offlineId.isEmpty {
             offline.delete(launch.offlineId)
             showToast("Умный офлайн: файл удалён после просмотра")

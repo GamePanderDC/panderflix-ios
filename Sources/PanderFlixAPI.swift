@@ -404,6 +404,8 @@ final class PanderFlixAPI {
             let year: String
             let aniliberty_alias: String
             let shiki_id: String
+            let imdb_id: String
+            let tmdb_id: String
             let mode: String
         }
         return try await requestEncodable(
@@ -415,6 +417,8 @@ final class PanderFlixAPI {
                 year: item.yearText,
                 aniliberty_alias: item.aniliberty_alias ?? "",
                 shiki_id: item.shikiIdText,
+                imdb_id: item.imdb_id ?? "",
+                tmdb_id: item.tmdbIdText,
                 mode: mode
             )
         )
@@ -507,8 +511,12 @@ final class PanderFlixAPI {
         let _: GenericOkResponse = try await requestEncodable("/pf-cinema/api/tv/add", body: Req(item: copy, pinned: true, release: release))
     }
 
+    func fetchUserPrefsResponse() async -> UserPrefsResponse? {
+        try? await request("/pf-cinema/api/prefs")
+    }
+
     func fetchUserPrefs() async -> UserPrefsPayload? {
-        (try? await request("/pf-cinema/api/prefs") as UserPrefsResponse)?.prefs
+        (await fetchUserPrefsResponse())?.prefs
     }
 
     func saveUserPrefs(voice: String, quality: String, origSub: Bool) async throws -> UserPrefsPayload? {
@@ -518,6 +526,63 @@ final class PanderFlixAPI {
             "prefer_original_sub": origSub,
         ])
         return res.prefs
+    }
+
+    func fetchProfile(syncShiki: Bool = false) async throws -> ProfileResponse {
+        try await request("/pf-cinema/api/profile?sync_shiki=\(syncShiki ? "1" : "0")")
+    }
+
+    func fetchItemListEntry(uid: String, shikiId: String = "") async throws -> ListItemEntryResponse {
+        try await request("/pf-cinema/api/list/item?uid=\(enc(uid))&shiki_id=\(enc(shikiId))")
+    }
+
+    func updateListEntry(
+        item: CatalogItem,
+        status: String? = nil,
+        score: Int? = nil,
+        episodes: Int? = nil,
+        remove: Bool = false
+    ) async throws -> ListItemEntryResponse {
+        struct Req: Encodable {
+            let item: CatalogItem
+            let uid: String
+            let shiki_id: String?
+            let status: String?
+            let score: Int?
+            let episodes: Int?
+            let remove: Bool?
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable(
+            "/pf-cinema/api/list/update",
+            body: Req(
+                item: copy,
+                uid: item.stableUid,
+                shiki_id: item.shikiIdText.isEmpty ? nil : item.shikiIdText,
+                status: status,
+                score: score,
+                episodes: episodes,
+                remove: remove ? true : nil
+            )
+        )
+    }
+
+    func updateProfileSettings(bio: String? = nil, bannerUrl: String? = nil, viewMode: String? = nil) async throws -> ProfileUpdateResponse {
+        var body: [String: Any] = [:]
+        if let b = bio { body["bio"] = b }
+        if let bn = bannerUrl { body["banner_url"] = bn }
+        if let vm = viewMode { body["view_mode"] = vm }
+        return try await request("/pf-cinema/api/profile/update", method: "POST", jsonBody: body)
+    }
+
+    func markEpisodeWatched(uid: String, episodeNum: Int, watched: Bool = true) async {
+        guard !uid.isEmpty, episodeNum > 0 else { return }
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/watched", method: "POST", jsonBody: [
+            "uid": uid,
+            "episode_num": episodeNum,
+            "watched": watched,
+        ])
     }
 
     func fetchHandoff() async -> HandoffEntry? {

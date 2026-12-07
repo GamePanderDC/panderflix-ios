@@ -268,11 +268,13 @@ struct MainTabView: View {
                         SearchView()
                     case .favorites:
                         FavoritesView()
+                    case .profile:
+                        ProfileView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Floating 5-tab Liquid Glass Pill Bar (matching Android)
+                // Floating Liquid Glass Pill Bar
                 HStack(spacing: 2) {
                     ForEach(AppTab.allCases, id: \.self) { tab in
                         let selected = vm.selectedTab == tab
@@ -282,7 +284,7 @@ struct MainTabView: View {
                             VStack(spacing: 3) {
                                 ZStack(alignment: .topTrailing) {
                                     Image(systemName: tab.icon)
-                                        .font(.system(size: 16.5, weight: selected ? .bold : .medium))
+                                        .font(.system(size: 16, weight: selected ? .bold : .medium))
                                     if tab == .downloads {
                                         let activeCnt = vm.offline.entries.filter { $0.status == "DOWNLOADING" || $0.status == "PREPARING" || $0.status == "QUEUED" }.count
                                         if activeCnt > 0 {
@@ -296,12 +298,12 @@ struct MainTabView: View {
                                     }
                                 }
                                 Text(tab.rawValue)
-                                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                                    .font(.system(size: 9, weight: selected ? .bold : .medium))
                                     .lineLimit(1)
                             }
                             .foregroundStyle(selected ? .white : PfColors.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 7)
                             .background(
                                 Capsule().fill(selected ? PfColors.accent.opacity(0.32) : Color.clear)
                             )
@@ -339,10 +341,15 @@ struct HomeView: View {
                         Text("PanderFlix")
                             .font(.system(size: 25, weight: .heavy))
                             .foregroundStyle(.white)
-                        Text(vm.username.isEmpty ? "Онлайн-кинотеатр" : "Профиль: \(vm.username)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(PfColors.textSecondary)
-                            .lineLimit(1)
+                        Button {
+                            vm.selectTab(.profile)
+                        } label: {
+                            Text(vm.username.isEmpty ? "Онлайн-кинотеатр" : "Профиль: \(vm.username) ›")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PfColors.accent)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
                     }
                     Spacer()
 
@@ -519,7 +526,7 @@ struct HomeView: View {
                                         Button {
                                             vm.openDetail(item)
                                         } label: {
-                                            PosterCardView(item: item, api: vm.api, width: 122)
+                                            PosterCardView(item: item, api: vm.api, width: 122, listBadge: vm.badgeFor(item))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -547,7 +554,7 @@ struct HomeView: View {
                                     Button {
                                         vm.openDetail(item)
                                     } label: {
-                                        PosterCardView(item: item, api: vm.api, width: 108)
+                                        PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
                                     }
                                     .buttonStyle(.plain)
                                     .onAppear {
@@ -611,7 +618,7 @@ struct HomeView: View {
                                 Button {
                                     vm.openDetail(item)
                                 } label: {
-                                    PosterCardView(item: item, api: vm.api, width: 108)
+                                    PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
                                 }
                                 .buttonStyle(.plain)
                                 .onAppear {
@@ -913,7 +920,7 @@ struct LocalLibraryView: View {
                             Button {
                                 vm.openDetail(item)
                             } label: {
-                                PosterCardView(item: item, api: vm.api, width: 108)
+                                PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1011,7 +1018,7 @@ struct SearchView: View {
                                     HStack(alignment: .top, spacing: 12) {
                                         ForEach(vm.localItems.prefix(12), id: \.stableUid) { item in
                                             Button { vm.openDetail(item) } label: {
-                                                PosterCardView(item: item, api: vm.api, width: 112)
+                                                PosterCardView(item: item, api: vm.api, width: 112, listBadge: vm.badgeFor(item))
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -1042,7 +1049,7 @@ struct SearchView: View {
                                     HStack(alignment: .top, spacing: 12) {
                                         ForEach(vm.onlineSuggestions, id: \.stableUid) { item in
                                             Button { vm.openDetail(item) } label: {
-                                                PosterCardView(item: item, api: vm.api, width: 112)
+                                                PosterCardView(item: item, api: vm.api, width: 112, listBadge: vm.badgeFor(item))
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -1092,7 +1099,7 @@ struct SearchView: View {
                                 Button {
                                     vm.openDetail(item)
                                 } label: {
-                                    PosterCardView(item: item, api: vm.api, width: 108)
+                                    PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1153,7 +1160,7 @@ struct FavoritesView: View {
                             Button {
                                 vm.openDetail(item)
                             } label: {
-                                PosterCardView(item: item, api: vm.api, width: 108)
+                                PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1569,6 +1576,9 @@ struct DetailView: View {
                                         if item.numericRating > 0.0 {
                                             BadgeText(text: "★ \(item.ratingText)", color: .orange)
                                         }
+                                        if !vm.detailFastDubBadge.isEmpty {
+                                            BadgeText(text: "RU · \(vm.detailFastDubBadge)", color: .green)
+                                        }
                                     }
 
                                     if let rt = vm.detailExtras?.runtime, !rt.isEmpty {
@@ -1585,14 +1595,45 @@ struct DetailView: View {
                                 }
                             }
 
-                            // Shikimori Rate Pills if linked
-                            if item.type == "anime", !vm.detailResolvedShikiId.isEmpty, vm.detailShikiRate?.linked == true {
-                                let curStatus = vm.detailShikiRate?.rate?.status ?? ""
+                            // Universal List Status + 1..10 Score for Movies, Series, and Anime
+                            let curListSt = (vm.detailListEntry?.status?.isEmpty == false ? vm.detailListEntry?.status : nil) ?? vm.detailShikiRate?.rate?.status ?? ""
+                            let curListSc = (vm.detailListEntry?.score ?? 0) > 0 ? (vm.detailListEntry?.score ?? 0) : (vm.detailShikiRate?.rate?.score ?? 0)
+                            VStack(alignment: .leading, spacing: 6) {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
-                                        ForEach([("watching", "Смотрю"), ("planned", "В планах"), ("completed", "Просмотрено")], id: \.0) { st, lbl in
-                                            FilterChip(title: lbl, active: curStatus == st) {
-                                                vm.updateShikiRate(shikiId: vm.detailResolvedShikiId, status: st, score: nil)
+                                        ForEach([
+                                            ("watching", "Смотрю"),
+                                            ("planned", "В планах"),
+                                            ("completed", "Просмотрено"),
+                                            ("rewatching", "Пересматриваю"),
+                                            ("on_hold", "Отложено"),
+                                            ("dropped", "Брошено"),
+                                        ], id: \.0) { st, lbl in
+                                            FilterChip(title: lbl, active: curListSt == st) {
+                                                vm.updateItemListEntry(item, status: st)
+                                            }
+                                        }
+                                        Menu {
+                                            Button("Сбросить оценку") {
+                                                vm.updateItemListEntry(item, score: 0)
+                                            }
+                                            ForEach((1...10).reversed(), id: \.self) { sc in
+                                                Button {
+                                                    vm.updateItemListEntry(item, score: sc)
+                                                } label: {
+                                                    Label("★ \(sc)", systemImage: curListSc == sc ? "checkmark" : "star")
+                                                }
+                                            }
+                                        } label: {
+                                            FilterChip(
+                                                title: curListSc > 0 ? "★ \(curListSc) / 10" : "Оценить ★",
+                                                active: curListSc > 0
+                                            ) {}
+                                            .allowsHitTesting(false)
+                                        }
+                                        if !curListSt.isEmpty || curListSc > 0 {
+                                            FilterChip(title: "Убрать", active: false) {
+                                                vm.updateItemListEntry(item, remove: true)
                                             }
                                         }
                                     }
@@ -1724,13 +1765,14 @@ struct DetailView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // AnimeLib-style Unified Studios & Episodes + Third-Party Players
-                    if item.type == "anime" {
+                    // Unified Studios & Episodes + Third-Party Players (Anime, Movies, Series)
+                    if item.type == "anime" || !(vm.detailEmbedPack?.studios ?? []).isEmpty || (vm.detailLoadingFast && (item.local_id ?? "").isEmpty) {
                         let ani = vm.detailAni
                         let voicesPool: [AniLibertySource] = vm.detailAnimeVoices.isEmpty ? (ani.map { [$0] } ?? []) : vm.detailAnimeVoices
                         let onlineKeys = voicesPool.map { ($0.name ?? "").lowercased() }
                         let embedPack = vm.detailEmbedPack
                         let embedStudios = embedPack?.studios ?? []
+                        let activeEmbedEps = embedPack?.studio_episodes?[vm.detailSelectedEmbedStudio] ?? embedPack?.episodes ?? []
                         let studioCounts = vm.detailTorrents.reduce(into: [String: Int]()) { acc, rel in
                             for v in (rel.voices ?? []) { acc[v, default: 0] += 1 }
                         }
@@ -1818,21 +1860,32 @@ struct DetailView: View {
                                     }
                                 }
 
-                                if !vm.detailSelectedEmbedStudio.isEmpty, let epPack = embedPack, let epList = epPack.episodes, !epList.isEmpty {
-                                    let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
+                                if !vm.detailSelectedEmbedStudio.isEmpty, !activeEmbedEps.isEmpty {
+                                    let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
                                     LazyVGrid(columns: epCols, spacing: 8) {
-                                        ForEach(Array(epList.enumerated()), id: \.element.id) { idx, ep in
+                                        ForEach(Array(activeEmbedEps.enumerated()), id: \.element.id) { idx, ep in
                                             let ord = ep.ordinal ?? (idx + 1)
+                                            let watched = vm.isEpisodeWatched(item, epNum: ord)
+                                            let lbl = (item.type == "movie")
+                                                ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
+                                                : "\(ord)"
                                             Button {
-                                                vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: epList)
+                                                vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
                                             } label: {
-                                                Text("\(ord)")
-                                                    .font(.system(size: 13.5, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                                    .frame(maxWidth: .infinity)
-                                                    .padding(.vertical, 8)
-                                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                                HStack(spacing: 4) {
+                                                    if watched {
+                                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(PfColors.accent)
+                                                    }
+                                                    Text(lbl)
+                                                        .font(.system(size: 13.5, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .lineLimit(1)
+                                                }
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 8)
+                                                .padding(.horizontal, 6)
+                                                .background((watched ? PfColors.accent.opacity(0.22) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.6) : Color.white.opacity(0.14)), lineWidth: 1))
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -1889,15 +1942,21 @@ struct DetailView: View {
                                         ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
                                             let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
                                             let saved = vm.offline.findCompleted(dlId) != nil
+                                            let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
                                             HStack(spacing: 4) {
                                                 Button {
                                                     vm.playAniLiberty(item, src: ani, index: idx)
                                                 } label: {
-                                                    Text("\(ep.ordinal)")
-                                                        .font(.system(size: 13.5, weight: .bold))
-                                                        .foregroundStyle(.white)
-                                                        .frame(maxWidth: .infinity)
-                                                        .padding(.vertical, 8)
+                                                    HStack(spacing: 3) {
+                                                        if watched {
+                                                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
+                                                        }
+                                                        Text("\(ep.ordinal)")
+                                                            .font(.system(size: 13.5, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                    }
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
                                                 }
                                                 .buttonStyle(.plain)
 
@@ -1916,8 +1975,8 @@ struct DetailView: View {
                                                 }
                                                 .buttonStyle(.plain)
                                             }
-                                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                            .background((watched ? PfColors.accent.opacity(0.20) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.55) : Color.white.opacity(0.14)), lineWidth: 1))
                                         }
                                     }
                                 } else if torrentStudios.isEmpty && embedStudios.isEmpty && !vm.detailLoadingTorrents {
@@ -2216,6 +2275,7 @@ private struct BadgeText: View {
 }
 
 private struct RelatedShelf: View {
+    @EnvironmentObject var vm: MainViewModel
     let title: String
     let items: [CatalogItem]
     let api: PanderFlixAPI
@@ -2231,7 +2291,7 @@ private struct RelatedShelf: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(items, id: \.stableUid) { it in
                         Button { onTap(it) } label: {
-                            PosterCardView(item: it, api: api, width: 112)
+                            PosterCardView(item: it, api: api, width: 112, listBadge: vm.badgeFor(it))
                         }
                         .buttonStyle(.plain)
                     }
@@ -2262,10 +2322,14 @@ struct EmbedPlayerView: View {
             EmbedWebRepresentable(
                 urlString: launch.streamUrl,
                 resumeSec: Int(launch.resumePosSec),
-                aiMode: aiMode
-            ) { pos, dur in
-                vm.saveEmbedContinueProgress(launch: launch, posSec: pos, durSec: dur)
-            }
+                aiMode: aiMode,
+                onProgress: { pos, dur in
+                    vm.saveEmbedContinueProgress(launch: launch, posSec: pos, durSec: dur)
+                },
+                onEnded: {
+                    vm.onPlaybackEnded(launch)
+                }
+            )
             .ignoresSafeArea(edges: .bottom)
 
             VStack {
@@ -2310,8 +2374,9 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
     let resumeSec: Int
     let aiMode: String
     let onProgress: (Double, Double) -> Void
+    let onEnded: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onProgress: onProgress) }
+    func makeCoordinator() -> Coordinator { Coordinator(onProgress: onProgress, onEnded: onEnded) }
 
     private func buildWrapperHtml(url: String, seekSec: Int) -> String {
         let escaped = url.replacingOccurrences(of: "\"", with: "&quot;")
@@ -2368,7 +2433,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
             } else if (k === 'kodik_player_pause' && window.webkit && window.webkit.messageHandlers.pfEmbedProgress) {
               window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curPos, dur: curDur});
             } else if (k === 'kodik_player_video_ended' && window.webkit && window.webkit.messageHandlers.pfEmbedProgress) {
-              window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curDur > 0 ? curDur : curPos, dur: curDur});
+              window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curDur > 0 ? curDur : curPos, dur: curDur, ended: true});
             }
           });
         </script></body></html>
@@ -2396,6 +2461,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.onProgress = onProgress
+        context.coordinator.onEnded = onEnded
         if context.coordinator.loadedUrl != urlString {
             context.coordinator.loadedUrl = urlString
             uiView.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: URL(string: "https://kino.gamepander.ru/"))
@@ -2412,6 +2478,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var onProgress: (Double, Double) -> Void
+        var onEnded: () -> Void
         var loadedUrl: String = ""
         var lastAiMode: String = "off"
         private let allowedHosts = [
@@ -2420,16 +2487,19 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
             "vk.com", "vkvideo.ru", "kino.gamepander.ru"
         ]
 
-        init(onProgress: @escaping (Double, Double) -> Void) {
+        init(onProgress: @escaping (Double, Double) -> Void, onEnded: @escaping () -> Void) {
             self.onProgress = onProgress
+            self.onEnded = onEnded
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "pfEmbedProgress", let dict = message.body as? [String: Any] else { return }
             let pos = (dict["pos"] as? Double) ?? Double(dict["pos"] as? Int ?? 0)
             let dur = (dict["dur"] as? Double) ?? Double(dict["dur"] as? Int ?? 0)
+            let ended = (dict["ended"] as? Bool) ?? false
             DispatchQueue.main.async {
                 self.onProgress(pos, dur)
+                if ended { self.onEnded() }
             }
         }
 

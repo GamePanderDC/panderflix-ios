@@ -170,9 +170,12 @@ struct PlayerView: View {
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
 
-    // Sheets & Resume
+    // Sheets & Resume & Up Next Countdown
     @State private var showEpisodesSheet: Bool = false
     @State private var pendingResumeSeekSec: Double = 0.0
+    @State private var upNextSeconds: Int? = nil
+    @State private var upNextDismissed: Bool = false
+    @State private var upNextTask: Task<Void, Never>? = nil
 
     private var globalPosSec: Double {
         launch.seekOffsetSec + localPosSec
@@ -293,6 +296,35 @@ struct PlayerView: View {
                     }
                 }
 
+                // Apple TV+ Up Next Countdown Overlay
+                if let cdSec = upNextSeconds, !upNextDismissed, hasNextEpisode {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Следующая серия через \(cdSec)…")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                HStack(spacing: 8) {
+                                    GlassPillButton(title: "Смотреть", icon: "forward.end.fill", primary: true) {
+                                        cancelUpNextCountdown(dismissed: true)
+                                        playNextEpisode()
+                                    }
+                                    GlassPillButton(title: "Отмена", icon: "xmark") {
+                                        cancelUpNextCountdown(dismissed: true)
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 1))
+                            .padding(.trailing, 20)
+                            .padding(.bottom, showHud ? 108 : 28)
+                        }
+                    }
+                }
+
                 // Controls HUD
                 if showHud {
                     VStack {
@@ -322,6 +354,7 @@ struct PlayerView: View {
             startBackgroundTasks()
         }
         .onChange(of: launch.id) { _ in
+            cancelUpNextCountdown(dismissed: false)
             setupPlayer(for: launch)
         }
         .onDisappear {
@@ -743,6 +776,13 @@ struct PlayerView: View {
                     lastSavedAt = Date()
                     vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
                 }
+
+                // Apple TV+ Up Next countdown during final 16s credits
+                let effDur = max(current.durationSec, current.seekOffsetSec + itemDurationSec)
+                let rem = effDur - (current.seekOffsetSec + sec)
+                if effDur >= 300.0 && rem >= 2.0 && rem <= 16.0 && hasNextEpisode && !sleepEndOfEpisode && !upNextDismissed && upNextSeconds == nil {
+                    startUpNextCountdown(seconds: 15)
+                }
             }
         }
 
@@ -754,8 +794,8 @@ struct PlayerView: View {
                     vm.closePlayer()
                     return
                 }
-                if hasNextEpisode {
-                    playNextEpisode()
+                if hasNextEpisode && !upNextDismissed && upNextSeconds == nil {
+                    startUpNextCountdown(seconds: 5)
                 }
             }
         }
@@ -780,12 +820,39 @@ struct PlayerView: View {
     }
 
     private func cleanupPlayer() {
+        cancelUpNextCountdown(dismissed: false)
         cleanupObserversOnly()
         hideHudTask?.cancel()
         sleepTask?.cancel()
         partyTask?.cancel()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func startUpNextCountdown(seconds: Int) {
+        upNextTask?.cancel()
+        upNextSeconds = seconds
+        upNextTask = Task {
+            var cur = seconds
+            while cur > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled || upNextDismissed { return }
+                cur -= 1
+                upNextSeconds = cur
+            }
+            if !Task.isCancelled && !upNextDismissed {
+                upNextSeconds = nil
+                upNextDismissed = true
+                playNextEpisode()
+            }
+        }
+    }
+
+    private func cancelUpNextCountdown(dismissed: Bool) {
+        upNextTask?.cancel()
+        upNextTask = nil
+        upNextSeconds = nil
+        upNextDismissed = dismissed
     }
 
     private func togglePlayPause() {
