@@ -106,6 +106,9 @@ final class MainViewModel: ObservableObject {
     @Published var socialMatchLoading: Bool = false
     @Published var adminHealth: ServerHealthResponse? = nil
     @Published var adminLoading: Bool = false
+    @Published var heavyMedia: [HeavyMediaItem] = []
+    @Published var episodeProgress: [String: [String: Double]] = [:]
+    @Published var remoteState: RemoteStateResponse? = nil
     @Published var telegramStatus: TelegramStatusResponse? = nil
     @Published var telegramLoading: Bool = false
 
@@ -291,6 +294,68 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func markEpisodesUpTo(_ item: CatalogItem, upTo: Int) {
+        let clamped = min(max(upTo, 1), 2000)
+        let u = item.stableUid
+        var cur = watchedEpisodes[u] ?? Set<Int>()
+        for n in 1...clamped { cur.insert(n) }
+        watchedEpisodes[u] = cur
+        Task {
+            await api.markEpisodeWatched(uid: u, episodeNum: clamped, watched: true, upTo: clamped)
+            showToast("Отмечены серии 1–\(clamped)")
+        }
+    }
+
+    func episodeProgressRatio(_ item: CatalogItem, epNum: Int) -> Double {
+        if let m = episodeProgress[item.stableUid], let r = m[String(epNum)] { return min(max(r, 0), 1) }
+        if let u = item.uid, !u.isEmpty, let m = episodeProgress[u], let r = m[String(epNum)] { return min(max(r, 0), 1) }
+        return 0.0
+    }
+
+    func refreshRemoteState() {
+        Task {
+            remoteState = await api.fetchRemoteState()
+        }
+    }
+
+    func sendRemoteCommand(_ action: String, value: Double? = nil) {
+        Task {
+            do {
+                try await api.sendRemoteCmd(action: action, value: value)
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func importUserList(content: String) {
+        Task {
+            do {
+                let res = try await api.importUserList(content: content)
+                showToast("Импорт (\(res.format ?? "список")): \(res.imported ?? 0) тайтлов")
+                await refreshProfile(syncShiki: false)
+                await refreshHome()
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func deleteHeavyMedia(_ entry: HeavyMediaItem) {
+        adminLoading = true
+        Task {
+            defer { adminLoading = false }
+            do {
+                try await api.deleteHeavyMedia(source: entry.source ?? "", arrId: entry.arr_id ?? 0)
+                heavyMedia.removeAll { $0.id == entry.id }
+                showToast("Удалено: \(entry.title ?? "файл")")
+                if let h = try? await api.fetchAdminStatus() { adminHealth = h }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
     func login(server: String, user: String, pass: String) async throws {
         let sess = try await api.login(server: server, username: user, password: pass)
         isLoggedIn = true
@@ -348,6 +413,9 @@ final class MainViewModel: ObservableObject {
             }
             if let ts = upr.title_sources, !ts.isEmpty {
                 titleSources = ts
+            }
+            if let ep = upr.episode_progress {
+                episodeProgress = ep
             }
             if let cols = upr.collections {
                 userCollections = cols
@@ -896,6 +964,7 @@ final class MainViewModel: ObservableObject {
             if let h = try? await api.fetchAdminStatus() {
                 adminHealth = h
             }
+            heavyMedia = await api.fetchHeavyMedia()
         }
     }
 
@@ -1544,7 +1613,8 @@ final class MainViewModel: ObservableObject {
         audioIdx: Int = -1,
         seekSec: Double = 0.0,
         quality: String = "auto",
-        torrentMeta: TorrentRelease? = nil
+        torrentMeta: TorrentRelease? = nil,
+        nightMode: Bool = false
     ) async {
         let resolvedMeta = torrentMeta ?? activeTorrentMeta
         if torrentMeta != nil { activeTorrentMeta = torrentMeta }
@@ -1574,7 +1644,8 @@ final class MainViewModel: ObservableObject {
                 seekSec: seekSec,
                 quality: quality,
                 preferVoice: effVoice,
-                preferOrigSub: effOrigSub
+                preferOrigSub: effOrigSub,
+                nightMode: nightMode
             )
             startingPlay = false
             let savedSub = store.titleSubPref(item.stableUid)
@@ -1614,6 +1685,7 @@ final class MainViewModel: ObservableObject {
                 torrentFileName: file.name,
                 torrentMeta: resolvedMeta,
                 transcodeQuality: st.transcode_quality ?? quality,
+                nightMode: nightMode,
                 localPlayId: "",
                 localMediaSourceId: "",
                 localAudioStreamIndex: nil,

@@ -155,6 +155,17 @@ struct PlayerView: View {
     @State private var activeSubIndex: Int = -1
     @State private var parsedCues: [SubCue] = []
     @State private var subPollTask: Task<Void, Never>? = nil
+    @State private var subDelaySec: Double = 0.0
+    @State private var selectedExtSubUrl: String? = nil
+    @State private var extSubResults: [ExternalSubtitleItem] = []
+    @State private var extSubSearching: Bool = false
+    @State private var showExtSubSheet: Bool = false
+
+    // Speed, Buffering & Remote Telemetry
+    @State private var playbackSpeed: Float = 1.0
+    @State private var stallDates: [Date] = []
+    @State private var showBufferingBanner: Bool = false
+    @State private var remoteTask: Task<Void, Never>? = nil
 
     // Auto-skip & Sleep Timer
     @State private var autoSkippedSegments: Set<String> = []
@@ -184,8 +195,8 @@ struct PlayerView: View {
     }
 
     private var currentCueList: [SubCue] {
-        guard activeSubIndex >= 0 else { return [] }
-        let t = localPosSec
+        guard activeSubIndex >= 0 || selectedExtSubUrl != nil else { return [] }
+        let t = localPosSec - subDelaySec
         return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
     }
 
@@ -239,7 +250,7 @@ struct PlayerView: View {
                     },
                     onLongPressChanged: { active in
                         rate2xActive = active
-                        player.rate = active ? 2.0 : (isPlaying ? 1.0 : 0.0)
+                        player.rate = active ? 2.0 : (isPlaying ? playbackSpeed : 0.0)
                     },
                     onLeftVerticalDragStart: {
                         dragStartBrightness = Double(UIScreen.main.brightness)
@@ -282,6 +293,35 @@ struct PlayerView: View {
                     }
                 }
                 .allowsHitTesting(false)
+
+                if showBufferingBanner {
+                    VStack {
+                        HStack(spacing: 10) {
+                            Text("Частые фризы? Снизить до 720p")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                            GlassPillButton(title: "720p", icon: "sparkles.tv", primary: true) {
+                                showBufferingBanner = false
+                                stallDates.removeAll()
+                                if launch.mode == "torrent" {
+                                    switchTorrentQuality("720p")
+                                } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
+                                    vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: "720p", resumeSec: globalPosSec)
+                                }
+                            }
+                            GlassPillButton(title: "Скрыть") {
+                                showBufferingBanner = false
+                                stallDates.removeAll()
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.yellow.opacity(0.45), lineWidth: 1))
+                        .padding(.top, 70)
+                        Spacer()
+                    }
+                }
 
                 // Skip Opening / Ending Button
                 if let skip = currentSkipButton {
@@ -390,6 +430,21 @@ struct PlayerView: View {
             })
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showExtSubSheet) {
+            ExternalSubtitlesSheet(
+                results: extSubResults,
+                searching: extSubSearching,
+                selectedUrl: selectedExtSubUrl,
+                onSearch: {
+                    searchOpenSubtitles()
+                },
+                onSelect: { ext in
+                    showExtSubSheet = false
+                    loadExternalSubtitle(ext)
+                }
+            )
+            .preferredColorScheme(.dark)
+        }
     }
 
     // MARK: - Top Control Bar
@@ -478,35 +533,83 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Subtitles Menu
-                    if !launch.subtitleTracks.isEmpty || !launch.offlineSubPath.isEmpty {
-                        Menu {
-                            Button {
-                                selectSubtitle(-1)
-                            } label: {
-                                if activeSubIndex == -1 { Label("Выкл", systemImage: "checkmark") } else { Text("Выкл") }
-                            }
-                            if !launch.offlineSubPath.isEmpty {
-                                Button {
-                                    selectSubtitle(0)
-                                } label: {
-                                    if activeSubIndex == 0 { Label("Офлайн субтитры", systemImage: "checkmark") } else { Text("Офлайн субтитры") }
-                                }
-                            }
-                            ForEach(launch.subtitleTracks) { tr in
-                                Button {
-                                    selectSubtitle(tr.resolvedIndex)
-                                } label: {
-                                    if activeSubIndex == tr.resolvedIndex {
-                                        Label(tr.displayLabel, systemImage: "checkmark")
-                                    } else {
-                                        Text(tr.displayLabel)
-                                    }
-                                }
-                            }
+                    // Subtitles Menu (embedded + delay + OpenSubtitles search)
+                    Menu {
+                        Button {
+                            selectedExtSubUrl = nil
+                            selectSubtitle(-1)
                         } label: {
-                            HudIconLabel(icon: "captions.bubble", label: activeSubIndex >= 0 ? "Субт" : nil, active: activeSubIndex >= 0)
+                            if activeSubIndex == -1 && selectedExtSubUrl == nil { Label("Выкл", systemImage: "checkmark") } else { Text("Выкл") }
                         }
+                        if !launch.offlineSubPath.isEmpty {
+                            Button {
+                                selectedExtSubUrl = nil
+                                selectSubtitle(0)
+                            } label: {
+                                if activeSubIndex == 0 && selectedExtSubUrl == nil { Label("Офлайн субтитры", systemImage: "checkmark") } else { Text("Офлайн субтитры") }
+                            }
+                        }
+                        ForEach(launch.subtitleTracks) { tr in
+                            Button {
+                                selectedExtSubUrl = nil
+                                selectSubtitle(tr.resolvedIndex)
+                            } label: {
+                                if activeSubIndex == tr.resolvedIndex && selectedExtSubUrl == nil {
+                                    Label(tr.displayLabel, systemImage: "checkmark")
+                                } else {
+                                    Text(tr.displayLabel)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Задержка -0.5с (\(String(format: "%.1f", subDelaySec - 0.5))с)") {
+                            subDelaySec -= 0.5
+                        }
+                        Button("Сбросить задержку (0с)") {
+                            subDelaySec = 0.0
+                        }
+                        Button("Задержка +0.5с (\(String(format: "%.1f", subDelaySec + 0.5))с)") {
+                            subDelaySec += 0.5
+                        }
+                        Divider()
+                        Button("Найти в OpenSubtitles…") {
+                            showExtSubSheet = true
+                            if extSubResults.isEmpty {
+                                searchOpenSubtitles()
+                            }
+                        }
+                    } label: {
+                        let subOn = activeSubIndex >= 0 || selectedExtSubUrl != nil
+                        HudIconLabel(icon: "captions.bubble", label: subOn ? "Субт" : nil, active: subOn)
+                    }
+
+                    // Night Mode (Loudness FFmpeg) for torrent streams
+                    if launch.mode == "torrent" {
+                        HudIconPill(icon: "moon.stars.fill", label: launch.nightMode ? "Ночь" : nil, active: launch.nightMode) {
+                            let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+                                ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
+                            Task {
+                                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: launch.transcodeQuality, nightMode: !launch.nightMode)
+                            }
+                        }
+                    }
+
+                    // Playback Speed
+                    Menu {
+                        ForEach([Float(1.0), 1.25, 1.5, 2.0], id: \.self) { sp in
+                            Button {
+                                playbackSpeed = sp
+                                if isPlaying && !rate2xActive { player.rate = sp }
+                            } label: {
+                                if abs(playbackSpeed - sp) < 0.05 {
+                                    Label(String(format: "%.2gx", sp), systemImage: "checkmark")
+                                } else {
+                                    Text(String(format: "%.2gx", sp))
+                                }
+                            }
+                        }
+                    } label: {
+                        HudIconLabel(icon: "gauge.medium", label: abs(playbackSpeed - 1.0) > 0.05 ? String(format: "%.2gx", playbackSpeed) : nil, active: abs(playbackSpeed - 1.0) > 0.05)
                     }
 
                     // Torrent Quality Menu
@@ -726,6 +829,10 @@ struct PlayerView: View {
         localPosSec = 0.0
         itemDurationSec = current.durationSec
         activeSubIndex = current.subIndex
+        selectedExtSubUrl = nil
+        subDelaySec = 0.0
+        showBufferingBanner = false
+        stallDates.removeAll()
         parsedCues = []
         Task { await vm.loadSkipSegments(for: current) }
         if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
@@ -779,9 +886,22 @@ struct PlayerView: View {
                     itemDurationSec = dur
                 }
                 if let curItem = player.currentItem {
-                    isBuffering = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
+                    let nowBuf = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
+                    if nowBuf && !isBuffering && sec > 4.0 {
+                        let now = Date()
+                        stallDates = stallDates.filter { now.timeIntervalSince($0) <= 28.0 } + [now]
+                        let canDrop = (current.mode == "torrent" && ["auto", "1080p", "1440p"].contains(current.transcodeQuality)) ||
+                            (current.mode == "aniliberty" && current.aniQuality == "1080p")
+                        if stallDates.count >= 2 && canDrop {
+                            showBufferingBanner = true
+                        }
+                    }
+                    isBuffering = nowBuf
                 }
                 isPlaying = (player.rate > 0.01)
+                if isPlaying && !rate2xActive && playbackSpeed != 1.0 && abs(player.rate - playbackSpeed) > 0.05 {
+                    player.rate = playbackSpeed
+                }
 
                 // Unified Auto-Skip (AniLiberty + AniSkip / MKV Chapters)
                 if vm.autoSkipEnabled {
@@ -871,6 +991,7 @@ struct PlayerView: View {
         hideHudTask?.cancel()
         sleepTask?.cancel()
         partyTask?.cancel()
+        remoteTask?.cancel()
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
@@ -1060,7 +1181,7 @@ struct PlayerView: View {
                   (curIdx + 1) < launch.torrentFiles.count {
             let nextFile = launch.torrentFiles[curIdx + 1]
             Task {
-                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: nextFile, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality)
+                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: nextFile, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality, nightMode: launch.nightMode)
             }
         } else if launch.mode == "local", (launch.localEpIndex + 1) < launch.localEpisodes.count {
             let nextIdx = launch.localEpIndex + 1
@@ -1116,6 +1237,79 @@ struct PlayerView: View {
                         }
                     }
                 }
+            }
+        }
+        remoteTask?.cancel()
+        remoteTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if Task.isCancelled { break }
+                let cmds = await vm.api.reportRemoteState(
+                    title: launch.title,
+                    subtitle: launch.subtitle,
+                    mode: launch.mode,
+                    paused: !isPlaying,
+                    posSec: globalPosSec,
+                    durSec: totalDurationSec,
+                    vol: Double(player.volume)
+                )
+                for cmd in cmds {
+                    switch cmd.action {
+                    case "toggle_pause": togglePlayPause()
+                    case "play": player.play(); isPlaying = true
+                    case "pause": player.pause(); isPlaying = false
+                    case "seek": if let v = cmd.value { performSeek(to: v) }
+                    case "seek_rel": if let v = cmd.value { seekRelative(by: v) }
+                    case "next_ep": if hasNextEpisode { playNextEpisode() }
+                    case "prev_ep": playPrevEpisode()
+                    case "volume": if let v = cmd.value { player.volume = Float(min(max(v, 0.0), 1.0)) }
+                    case "stop": vm.closePlayer()
+                    default: break
+                    }
+                }
+            }
+        }
+    }
+
+    private func playPrevEpisode() {
+        if launch.mode == "aniliberty", let a = launch.aniliberty, launch.aniIndex > 0 {
+            vm.playAniLiberty(launch.item, src: a, index: launch.aniIndex - 1, quality: launch.aniQuality)
+        } else if launch.mode == "torrent", let fid = launch.torrentFileId,
+                  let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }), curIdx > 0 {
+            let prevFile = launch.torrentFiles[curIdx - 1]
+            Task {
+                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: prevFile, audioIdx: launch.audioIndex, seekSec: 0.0, quality: launch.transcodeQuality, nightMode: launch.nightMode)
+            }
+        } else if launch.mode == "local", launch.localEpIndex > 0 {
+            let idx = launch.localEpIndex - 1
+            let ep = launch.localEpisodes[idx]
+            let eNum = ep.IndexNumber ?? (idx + 1)
+            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+            vm.playLocalItem(launch.item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: launch.localEpisodes, epIndex: idx)
+        }
+    }
+
+    private func searchOpenSubtitles() {
+        guard !extSubSearching else { return }
+        extSubSearching = true
+        Task {
+            defer { extSubSearching = false }
+            let t = launch.item.type ?? "movie"
+            let imdb = launch.item.imdb_id ?? ""
+            let season = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })?.season ?? 1
+            let ep = launch.episodeNum ?? 1
+            extSubResults = await vm.api.searchExternalSubtitles(type: t, imdbId: imdb, season: season, episode: ep)
+        }
+    }
+
+    private func loadExternalSubtitle(_ ext: ExternalSubtitleItem) {
+        guard let url = ext.url, !url.isEmpty else { return }
+        selectedExtSubUrl = url
+        activeSubIndex = -1
+        subPollTask?.cancel()
+        subPollTask = Task {
+            if let raw = try? await vm.api.fetchText(url) {
+                parsedCues = SubtitleParser.parseVtt(raw)
             }
         }
     }
@@ -1417,6 +1611,63 @@ private struct EpisodeSwitcherSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Закрыть") { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ExternalSubtitlesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let results: [ExternalSubtitleItem]
+    let searching: Bool
+    let selectedUrl: String?
+    let onSearch: () -> Void
+    let onSelect: (ExternalSubtitleItem) -> Void
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                List {
+                    if searching {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(PfColors.accent)
+                            Spacer()
+                        }
+                        .listRowBackground(Color.clear)
+                    } else if results.isEmpty {
+                        Text("Субтитры OpenSubtitles не найдены.")
+                            .foregroundStyle(PfColors.textSecondary)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(results) { ext in
+                            Button {
+                                onSelect(ext)
+                            } label: {
+                                HStack {
+                                    Text(ext.label ?? ext.lang ?? "Subtitles")
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if selectedUrl == ext.url {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .navigationTitle("OpenSubtitles")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Обновить") { onSearch() }
                     }
                 }
             }

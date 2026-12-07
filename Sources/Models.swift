@@ -772,6 +772,7 @@ struct UserPrefsResponse: Codable, Sendable {
     var watched: [String: [Int]]?
     var list_badges: [String: ListBadgeInfo]?
     var title_sources: [String: TitleSourcePref]?
+    var episode_progress: [String: [String: Double]]?
     var collections: [UserCollection]?
     var altstore_url: String?
 }
@@ -813,6 +814,16 @@ struct ProfileCounts: Codable, Hashable, Sendable {
     var favorites: Int?
 }
 
+struct StatGenreCount: Codable, Hashable, Sendable {
+    var genre: String?
+    var count: Int?
+}
+
+struct StatVoiceCount: Codable, Hashable, Sendable {
+    var voice: String?
+    var count: Int?
+}
+
 struct ProfileStats: Codable, Hashable, Sendable {
     var total: Int?
     var movies: Int?
@@ -821,6 +832,10 @@ struct ProfileStats: Codable, Hashable, Sendable {
     var rated: Int?
     var avg_score: Double?
     var episodes: Int?
+    var hours_watched: Double?
+    var top_genres: [StatGenreCount]?
+    var score_hist: [String: Int]?
+    var top_voices: [StatVoiceCount]?
 }
 
 struct ProfileListItem: Codable, Identifiable, Hashable, Sendable {
@@ -1012,6 +1027,7 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var torrentFileName: String
     var torrentMeta: TorrentRelease?
     var transcodeQuality: String
+    var nightMode: Bool = false
     var localPlayId: String
     var localMediaSourceId: String
     var localAudioStreamIndex: Int?
@@ -1211,6 +1227,63 @@ func formatSecondsClock(_ sec: Double) -> String {
     let m = (s % 3600) / 60
     let r = s % 60
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
+}
+
+struct ExternalSubtitleItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var lang: String?
+    var label: String?
+    var url: String?
+}
+
+struct ExternalSubtitlesResponse: Codable, Sendable {
+    var ok: Bool?
+    var subtitles: [ExternalSubtitleItem]?
+}
+
+struct RemoteStateResponse: Codable, Sendable {
+    var ok: Bool?
+    var active: Bool?
+    var title: String?
+    var subtitle: String?
+    var mode: String?
+    var paused: Bool?
+    var position_sec: Double?
+    var duration_sec: Double?
+    var volume: Double?
+}
+
+struct RemoteCommandItem: Codable, Hashable, Sendable {
+    var id: String?
+    var action: String
+    var value: Double?
+}
+
+struct RemoteReportResponse: Codable, Sendable {
+    var ok: Bool?
+    var commands: [RemoteCommandItem]?
+}
+
+struct HeavyMediaItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var source: String?
+    var arr_id: Int?
+    var title: String?
+    var year: Int?
+    var size_gb: Double?
+    var played: Bool?
+}
+
+struct HeavyMediaResponse: Codable, Sendable {
+    var ok: Bool?
+    var items: [HeavyMediaItem]?
+}
+
+struct ImportListResponse: Codable, Sendable {
+    var ok: Bool?
+    var format: String?
+    var imported: Int?
+    var watched_marked: Int?
 }
 
 extension Color {

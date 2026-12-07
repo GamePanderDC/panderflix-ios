@@ -25,6 +25,7 @@ struct ProfileView: View {
     @State private var showEditProfile = false
     @State private var showAdminSheet = false
     @State private var showTelegramSheet = false
+    @State private var showImportSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -94,6 +95,11 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showTelegramSheet) {
             TelegramSettingsSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showImportSheet) {
+            ImportListSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -228,6 +234,9 @@ struct ProfileView: View {
                             ) {
                                 vm.loadTelegramStatus()
                                 showTelegramSheet = true
+                            }
+                            GlassPillButton(title: "Импорт", icon: "square.and.arrow.down.on.square") {
+                                showImportSheet = true
                             }
                         }
                     }
@@ -456,6 +465,7 @@ struct ProfileView: View {
                 ("Фильмы", "\(s.movies ?? 0)"),
                 ("Сериалы", "\(s.series ?? 0)"),
                 ("Аниме", "\(s.anime ?? 0)"),
+                ("Часов", (s.hours_watched ?? 0.0) > 0 ? String(format: "%.1f ч", s.hours_watched ?? 0.0) : "0 ч"),
                 ("Средняя ★", (s.avg_score ?? 0.0) > 0 ? String(format: "%.1f", s.avg_score ?? 0.0) : "—"),
                 ("Серии", "\(s.episodes ?? 0)"),
             ]
@@ -478,6 +488,8 @@ struct ProfileView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            ProfileInsightsCard(stats: s)
+                .padding(.horizontal, 16)
         }
     }
 
@@ -841,6 +853,34 @@ private struct ServerDiagnosticsSheet: View {
                                 .padding(14)
                             }
                         }
+
+                        if !vm.heavyMedia.isEmpty {
+                            LiquidGlassCard(cornerRadius: 18) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Крупные файлы (Radarr / Sonarr)")
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    ForEach(vm.heavyMedia.prefix(20)) { hm in
+                                        HStack(spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(hm.title ?? "Файл")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                                Text("\(hm.source ?? "") · \(String(format: "%.1f", hm.size_gb ?? 0.0)) ГБ\(hm.played == true ? " · Просмотрено" : "")")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(hm.played == true ? Color.green : PfColors.textSecondary)
+                                            }
+                                            Spacer()
+                                            GlassPillButton(title: "Удалить", icon: "trash") {
+                                                vm.deleteHeavyMedia(hm)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(14)
+                            }
+                        }
                     }
                     .padding(16)
                 }
@@ -941,5 +981,96 @@ private struct TelegramSettingsSheet: View {
         notifyEp = tg.notify_episodes ?? true
         notifyDl = tg.notify_downloads ?? true
         seeded = true
+    }
+}
+
+private struct ProfileInsightsCard: View {
+    let stats: ProfileStats
+
+    var body: some View {
+        let genres = stats.top_genres ?? []
+        let voices = stats.top_voices ?? []
+        let hist = stats.score_hist ?? [:]
+        if !genres.isEmpty || !voices.isEmpty || !hist.isEmpty {
+            LiquidGlassCard(cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Ваши итоги")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                    if !genres.isEmpty {
+                        Text("Топ жанры: " + genres.prefix(4).compactMap { g in
+                            guard let name = g.genre else { return nil }
+                            return "\(name) (\(g.count ?? 0))"
+                        }.joined(separator: " · "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(PfColors.textSecondary)
+                    }
+                    if !voices.isEmpty {
+                        Text("Озвучки: " + voices.prefix(3).compactMap { v in
+                            guard let name = v.voice else { return nil }
+                            return "\(name) (\(v.count ?? 0))"
+                        }.joined(separator: " · "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(PfColors.accent)
+                    }
+                    if !hist.isEmpty {
+                        let maxVal = max(1, hist.values.max() ?? 1)
+                        HStack(alignment: .bottom, spacing: 4) {
+                            ForEach(1...10, id: \.self) { score in
+                                let cnt = hist[String(score)] ?? 0
+                                let h = max(3.0, 26.0 * Double(cnt) / Double(maxVal))
+                                VStack(spacing: 2) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(cnt > 0 ? PfColors.accent : Color.white.opacity(0.15))
+                                        .frame(width: 14, height: h)
+                                    Text("\(score)")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+        }
+    }
+}
+
+private struct ImportListSheet: View {
+    @EnvironmentObject var vm: MainViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var rawText: String = ""
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Вставьте содержимое экспорта MyAnimeList XML, IMDb CSV или Кинопоиск CSV:")
+                        .font(.system(size: 13))
+                        .foregroundStyle(PfColors.textSecondary)
+                    TextEditor(text: $rawText)
+                        .font(.system(size: 12, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .padding(10)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    GlassPillButton(title: "Импортировать", icon: "square.and.arrow.down.on.square", primary: true) {
+                        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        vm.importUserList(content: trimmed)
+                        dismiss()
+                    }
+                }
+                .padding(16)
+                .navigationTitle("Импорт списка")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                }
+            }
+        }
     }
 }

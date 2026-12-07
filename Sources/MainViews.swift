@@ -329,6 +329,7 @@ struct HomeView: View {
     @EnvironmentObject var vm: MainViewModel
     @State private var showProfileSheet = false
     @State private var showPartySheet = false
+    @State private var showRemoteSheet = false
     @State private var partyCodeInput = ""
     @State private var heroIndex: Int = 0
 
@@ -360,6 +361,10 @@ struct HomeView: View {
                             .background(.ultraThinMaterial, in: Circle())
                     } else {
                         IconCircleButton(icon: "dice.fill") { vm.rollRandomTitle() }
+                    }
+                    IconCircleButton(icon: "dot.radiowaves.left.and.right") {
+                        vm.refreshRemoteState()
+                        showRemoteSheet = true
                     }
                     IconCircleButton(icon: "person.2.fill") { showPartySheet = true }
                     IconCircleButton(icon: "slider.horizontal.3") { showProfileSheet = true }
@@ -697,6 +702,11 @@ struct HomeView: View {
                 vm.joinParty(code: code)
             }
             .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showRemoteSheet) {
+            RemoteControlSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -1574,6 +1584,8 @@ struct DetailView: View {
     @State private var torrentFilterVoice: String = "all"
     @State private var torrentHideCam: Bool = false
     @State private var packSeasonFilter: String = "all"
+    @State private var showMarkUpToAlert: Bool = false
+    @State private var markUpToInput: String = ""
     private let aniQualities = ["1080p", "720p", "480p"]
 
     private var topVoices: [String] {
@@ -1985,6 +1997,17 @@ struct DetailView: View {
                                             .foregroundStyle(.white)
                                     }
                                     Spacer()
+                                    if let a = ani, !a.episodes.isEmpty {
+                                        Button("До серии…") {
+                                            markUpToInput = "\(a.episodes.count)"
+                                            showMarkUpToAlert = true
+                                        }
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(Color.white.opacity(0.10), in: Capsule())
+                                    }
                                     if vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
                                         Button {
                                             enqueueAllAni(a)
@@ -2120,37 +2143,48 @@ struct DetailView: View {
                                             let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
                                             let saved = vm.offline.findCompleted(dlId) != nil
                                             let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
-                                            HStack(spacing: 4) {
-                                                Button {
-                                                    vm.playAniLiberty(item, src: ani, index: idx)
-                                                } label: {
-                                                    HStack(spacing: 3) {
-                                                        if watched {
-                                                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
+                                            let prog = vm.episodeProgressRatio(item, epNum: ep.ordinal)
+                                            VStack(spacing: 0) {
+                                                HStack(spacing: 4) {
+                                                    Button {
+                                                        vm.playAniLiberty(item, src: ani, index: idx)
+                                                    } label: {
+                                                        HStack(spacing: 3) {
+                                                            if watched {
+                                                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
+                                                            }
+                                                            Text("\(ep.ordinal)")
+                                                                .font(.system(size: 13.5, weight: .bold))
+                                                                .foregroundStyle(.white)
                                                         }
-                                                        Text("\(ep.ordinal)")
-                                                            .font(.system(size: 13.5, weight: .bold))
-                                                            .foregroundStyle(.white)
+                                                        .frame(maxWidth: .infinity)
+                                                        .padding(.vertical, 8)
                                                     }
-                                                    .frame(maxWidth: .infinity)
-                                                    .padding(.vertical, 8)
-                                                }
-                                                .buttonStyle(.plain)
+                                                    .buttonStyle(.plain)
 
-                                                Button {
-                                                    let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
-                                                    if !url.isEmpty {
-                                                        if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
-                                                            vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
+                                                    Button {
+                                                        let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
+                                                        if !url.isEmpty {
+                                                            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
+                                                                vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
+                                                            }
                                                         }
+                                                    } label: {
+                                                        Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                                                            .font(.system(size: 13))
+                                                            .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
+                                                            .padding(.trailing, 6)
                                                     }
-                                                } label: {
-                                                    Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                                                        .font(.system(size: 13))
-                                                        .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                                                        .padding(.trailing, 6)
+                                                    .buttonStyle(.plain)
                                                 }
-                                                .buttonStyle(.plain)
+                                                if !watched && prog > 0.02 {
+                                                    ZStack(alignment: .leading) {
+                                                        Rectangle().fill(Color.white.opacity(0.12)).frame(height: 3)
+                                                        Rectangle().fill(PfColors.accent).frame(width: 56 * CGFloat(prog), height: 3)
+                                                    }
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.bottom, 3)
+                                                }
                                             }
                                             .background((watched ? PfColors.accent.opacity(0.20) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.55) : Color.white.opacity(0.14)), lineWidth: 1))
@@ -2165,6 +2199,16 @@ struct DetailView: View {
                             .padding(14)
                         }
                         .padding(.horizontal, 16)
+                        .alert("Отметить просмотренным до серии №", isPresented: $showMarkUpToAlert) {
+                            TextField("Номер серии (1–2000)", text: $markUpToInput)
+                                .keyboardType(.numberPad)
+                            Button("Отметить") {
+                                if let n = Int(markUpToInput.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 {
+                                    vm.markEpisodesUpTo(item, upTo: n)
+                                }
+                            }
+                            Button("Отмена", role: .cancel) {}
+                        }
                     }
 
                     // Opened Torrent Pack Files
@@ -2738,6 +2782,89 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
                 return
             }
             decisionHandler(.allow)
+        }
+    }
+}
+
+private struct RemoteControlSheet: View {
+    @EnvironmentObject var vm: MainViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let rs = vm.remoteState, rs.active == true {
+                        LiquidGlassCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(rs.title ?? "Активный плеер")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                                if let sub = rs.subtitle, !sub.isEmpty {
+                                    Text(sub).font(.system(size: 13)).foregroundStyle(PfColors.textSecondary)
+                                }
+                                Text("\((rs.paused == true) ? "⏸ Пауза" : "▶ Играет") · \(formatSecondsClock(rs.position_sec ?? 0)) / \(formatSecondsClock(rs.duration_sec ?? 0))")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(PfColors.accent)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                        }
+                    } else {
+                        LiquidGlassCard(cornerRadius: 18) {
+                            Text("Нет активного плеера. Запустите воспроизведение на ТВ или ПК.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(PfColors.textSecondary)
+                                .padding(14)
+                        }
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        GlassPillButton(title: (vm.remoteState?.paused == true) ? "Старт" : "Пауза", icon: (vm.remoteState?.paused == true) ? "play.fill" : "pause.fill", primary: true) {
+                            vm.sendRemoteCommand("toggle_pause")
+                        }
+                        GlassPillButton(title: "-15 с", icon: "gobackward.15") {
+                            vm.sendRemoteCommand("seek_rel", value: -15)
+                        }
+                        GlassPillButton(title: "+15 с", icon: "goforward.15") {
+                            vm.sendRemoteCommand("seek_rel", value: 15)
+                        }
+                        GlassPillButton(title: "Пред.", icon: "backward.end.fill") {
+                            vm.sendRemoteCommand("prev_ep")
+                        }
+                        GlassPillButton(title: "След.", icon: "forward.end.fill") {
+                            vm.sendRemoteCommand("next_ep")
+                        }
+                        GlassPillButton(title: "Стоп", icon: "stop.fill") {
+                            vm.sendRemoteCommand("stop")
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        FilterChip(title: "Звук 50%", active: (vm.remoteState?.volume ?? 1.0) <= 0.65) {
+                            vm.sendRemoteCommand("volume", value: 0.5)
+                        }
+                        FilterChip(title: "100%", active: (vm.remoteState?.volume ?? 1.0) > 0.65) {
+                            vm.sendRemoteCommand("volume", value: 1.0)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .navigationTitle("Пульт ТВ / ПК")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                }
+                .task {
+                    while !Task.isCancelled {
+                        vm.refreshRemoteState()
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
+                }
+            }
         }
     }
 }

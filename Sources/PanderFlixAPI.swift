@@ -578,7 +578,7 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/torrent/probe", method: "POST", jsonBody: body)
     }
 
-    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool) async throws -> StreamStartResponse {
+    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false) async throws -> StreamStartResponse {
         var body: [String: Any] = [
             "hash": hash,
             "file_id": fileId,
@@ -586,6 +586,7 @@ final class PanderFlixAPI {
             "seek_sec": seekSec,
             "transcode_quality": quality,
             "prefer_orig_sub": preferOrigSub,
+            "night_mode": nightMode,
         ]
         if !preferVoice.isEmpty { body["prefer_voice"] = preferVoice }
         return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body)
@@ -722,12 +723,59 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/profile/update", method: "POST", jsonBody: body)
     }
 
-    func markEpisodeWatched(uid: String, episodeNum: Int, watched: Bool = true) async {
-        guard !uid.isEmpty, episodeNum > 0 else { return }
-        let _: GenericOkResponse? = try? await request("/pf-cinema/api/watched", method: "POST", jsonBody: [
+    func markEpisodeWatched(uid: String, episodeNum: Int, watched: Bool = true, upTo: Int? = nil) async {
+        guard !uid.isEmpty, episodeNum > 0 || (upTo ?? 0) > 0 else { return }
+        var body: [String: Any] = [
             "uid": uid,
             "episode_num": episodeNum,
             "watched": watched,
+        ]
+        if let u = upTo, u > 0 { body["up_to"] = u }
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/watched", method: "POST", jsonBody: body)
+    }
+
+    func searchExternalSubtitles(type: String, imdbId: String, season: Int = 1, episode: Int = 1) async -> [ExternalSubtitleItem] {
+        let res: ExternalSubtitlesResponse? = try? await request("/pf-cinema/api/subtitles/search?type=\(enc(type))&imdb_id=\(enc(imdbId))&season=\(season)&episode=\(episode)")
+        return res?.subtitles ?? []
+    }
+
+    func fetchRemoteState() async -> RemoteStateResponse? {
+        try? await request("/pf-cinema/api/remote/state")
+    }
+
+    func sendRemoteCmd(action: String, value: Double? = nil) async throws {
+        var body: [String: Any] = ["action": action]
+        if let v = value { body["value"] = v }
+        let _: GenericOkResponse = try await request("/pf-cinema/api/remote/cmd", method: "POST", jsonBody: body)
+    }
+
+    func reportRemoteState(title: String, subtitle: String, mode: String, paused: Bool, posSec: Double, durSec: Double, vol: Double) async -> [RemoteCommandItem] {
+        let body: [String: Any] = [
+            "title": title,
+            "subtitle": subtitle,
+            "mode": mode,
+            "paused": paused,
+            "position_sec": posSec,
+            "duration_sec": durSec,
+            "volume": vol,
+        ]
+        let res: RemoteReportResponse? = try? await request("/pf-cinema/api/remote/report", method: "POST", jsonBody: body)
+        return res?.commands ?? []
+    }
+
+    func importUserList(content: String) async throws -> ImportListResponse {
+        try await request("/pf-cinema/api/profile/import", method: "POST", jsonBody: ["content": content])
+    }
+
+    func fetchHeavyMedia() async -> [HeavyMediaItem] {
+        let res: HeavyMediaResponse? = try? await request("/pf-cinema/api/admin/heavy-media")
+        return res?.items ?? []
+    }
+
+    func deleteHeavyMedia(source: String, arrId: Int) async throws {
+        let _: GenericOkResponse = try await request("/pf-cinema/api/admin/heavy-media/delete", method: "POST", jsonBody: [
+            "source": source,
+            "arr_id": arrId,
         ])
     }
 
