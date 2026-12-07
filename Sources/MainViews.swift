@@ -1048,6 +1048,53 @@ struct SearchView: View {
             if trimmed.count < 2 {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        if !vm.recentSearches.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Недавние запросы")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                    Spacer()
+                                    Button("Очистить") {
+                                        vm.clearRecentSearches()
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(PfColors.accent)
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(vm.recentSearches, id: \.self) { rs in
+                                            HStack(spacing: 6) {
+                                                Button {
+                                                    query = rs
+                                                    Task { await vm.runSearch(query: rs) }
+                                                } label: {
+                                                    Text(rs)
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(.white)
+                                                }
+                                                .buttonStyle(.plain)
+                                                Button {
+                                                    vm.removeRecentSearch(rs)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundStyle(PfColors.textSecondary)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
                         if !vm.localItems.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Рекомендации с вашего сервера")
@@ -1412,6 +1459,7 @@ private struct ProfilePrefsSheet: View {
     @State private var voice: String = ""
     @State private var quality: String = ""
     @State private var origSub: Bool = false
+    @State private var transcodeProfile: String = "auto"
 
     var body: some View {
         LiquidGlassBackdrop {
@@ -1443,6 +1491,12 @@ private struct ProfilePrefsSheet: View {
                             Text("4K / 2160p").tag("4k")
                             Text("720p").tag("720p")
                         }
+                        Picker("Стриминг по умолчанию (LTE / Wi-Fi)", selection: $transcodeProfile) {
+                            Text("Авто (без потерь)").tag("auto")
+                            Text("1080p").tag("1080p")
+                            Text("720p (LTE эконом.)").tag("720p")
+                            Text("480p (слабая сеть)").tag("480p")
+                        }
                         Toggle("Предпочитать оригинал + русские субтитры", isOn: $origSub)
                     }
                 }
@@ -1455,7 +1509,7 @@ private struct ProfilePrefsSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Сохранить") {
-                            vm.saveProfilePrefs(voice: voice.trimmingCharacters(in: .whitespaces), quality: quality, origSub: origSub)
+                            vm.saveProfilePrefs(voice: voice.trimmingCharacters(in: .whitespaces), quality: quality, origSub: origSub, transcodeProfile: transcodeProfile)
                             dismiss()
                         }
                     }
@@ -1466,6 +1520,7 @@ private struct ProfilePrefsSheet: View {
             voice = vm.defaultVoice
             quality = vm.defaultQuality
             origSub = vm.preferOrigSub
+            transcodeProfile = vm.defaultTranscodeProfile
         }
     }
 }
@@ -1517,6 +1572,7 @@ struct DetailView: View {
 
     @State private var torrentFilterQuality: String = "all"
     @State private var torrentFilterVoice: String = "all"
+    @State private var torrentHideCam: Bool = false
     @State private var packSeasonFilter: String = "all"
     private let aniQualities = ["1080p", "720p", "480p"]
 
@@ -1541,7 +1597,8 @@ struct DetailView: View {
             .filter { r in
                 let qOk = torrentFilterQuality == "all" || (r.quality ?? "") == torrentFilterQuality
                 let vOk = torrentFilterVoice == "all" || (r.voices ?? []).contains(torrentFilterVoice)
-                return qOk && vOk
+                let cOk = !torrentHideCam || !(r.is_cam ?? false)
+                return qOk && vOk && cOk
             }
             .sorted { a, b in
                 let a3d = a.is_3d ?? false
@@ -1770,6 +1827,16 @@ struct DetailView: View {
                                     } label: {
                                         GlassPillButton(title: "В коллекцию", icon: "text.badge.plus") {}
                                             .allowsHitTesting(false)
+                                    }
+                                    if (item.local_id ?? "").isEmpty {
+                                        let hasHdAlert = vm.hdAlerts.contains(item.stableUid)
+                                        GlassPillButton(
+                                            title: hasHdAlert ? "Жду HD ✓" : "Уведомить о HD",
+                                            icon: hasHdAlert ? "bell.fill" : "bell",
+                                            primary: hasHdAlert
+                                        ) {
+                                            vm.toggleHdAlert(item)
+                                        }
                                     }
                                 }
                             }
@@ -2144,13 +2211,19 @@ struct DetailView: View {
                                     HStack(spacing: 10) {
                                         Button {
                                             Task {
-                                                await vm.startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: f)
+                                                await vm.startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: f, quality: vm.defaultTranscodeProfile)
                                             }
                                         } label: {
                                             HStack {
-                                                Image(systemName: "play.fill")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(PfColors.accent)
+                                                if pack.recommended_file_id == f.id {
+                                                    Image(systemName: "sparkles")
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(.green)
+                                                } else {
+                                                    Image(systemName: "play.fill")
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(PfColors.accent)
+                                                }
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(f.episode != nil ? "Серия \(f.episode!) · \(f.name)" : f.name)
                                                         .font(.system(size: 13, weight: .semibold))
@@ -2202,9 +2275,14 @@ struct DetailView: View {
                                 }
                             }
 
-                            if !availableQualities.isEmpty || !topVoices.isEmpty {
+                            if !availableQualities.isEmpty || !topVoices.isEmpty || vm.detailTorrents.contains(where: { $0.is_cam == true }) {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
+                                        if vm.detailTorrents.contains(where: { $0.is_cam == true }) {
+                                            FilterChip(title: "Без экранок", active: torrentHideCam) {
+                                                torrentHideCam.toggle()
+                                            }
+                                        }
                                         if !availableQualities.isEmpty {
                                             FilterChip(title: "Любое качество", active: torrentFilterQuality == "all") { torrentFilterQuality = "all" }
                                             ForEach(availableQualities, id: \.self) { q in
@@ -2244,6 +2322,11 @@ struct DetailView: View {
                                                     if let q = rel.quality, !q.isEmpty {
                                                         BadgeText(text: q, color: PfColors.accent)
                                                     }
+                                                    if let er = rel.ep_range_label, !er.isEmpty {
+                                                        let nextEp = vm.detailNextUnwatchedEp ?? 0
+                                                        let isNext = nextEp > 0 && (rel.ep_range?.count ?? 0) == 2 && nextEp >= (rel.ep_range?[0] ?? 0) && nextEp <= (rel.ep_range?[1] ?? 0)
+                                                        BadgeText(text: isNext ? "▶ \(er)" : er, color: isNext ? .green : Color.purple)
+                                                    }
                                                     if let s = rel.seeders {
                                                         BadgeText(text: "▲ \(s)", color: s > 5 ? .green : .orange)
                                                     }
@@ -2259,6 +2342,16 @@ struct DetailView: View {
                                                             .lineLimit(1)
                                                     }
                                                 }
+                                                if (rel.audio_preview?.isEmpty == false) || (rel.subs_preview?.isEmpty == false) {
+                                                    HStack(spacing: 6) {
+                                                        if let ap = rel.audio_preview, !ap.isEmpty {
+                                                            BadgeText(text: "♫ \(ap.prefix(3).joined(separator: " · "))", color: PfColors.accent)
+                                                        }
+                                                        if let sp = rel.subs_preview, !sp.isEmpty {
+                                                            BadgeText(text: "CC \(sp.prefix(2).joined(separator: ", "))", color: .mint)
+                                                        }
+                                                    }
+                                                }
                                             }
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(10)
@@ -2268,6 +2361,23 @@ struct DetailView: View {
                                         .buttonStyle(.plain)
 
                                         VStack(spacing: 6) {
+                                            Button {
+                                                vm.probeTorrentRelease(item, release: rel)
+                                            } label: {
+                                                Group {
+                                                    if vm.probingTorrentId == rel.id {
+                                                        ProgressView().scaleEffect(0.65).tint(PfColors.accent)
+                                                    } else {
+                                                        Text("MKV")
+                                                            .font(.system(size: 9.5, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                    }
+                                                }
+                                                .frame(width: 34, height: 28)
+                                                .background(Color.white.opacity(0.10), in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+
                                             Button {
                                                 vm.downloadTorrentRelease(item, release: rel)
                                             } label: {

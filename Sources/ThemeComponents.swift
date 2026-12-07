@@ -246,6 +246,13 @@ struct PosterCardView: View {
                 .foregroundStyle(PfColors.textSecondary)
                 .lineLimit(1)
                 .frame(width: width, alignment: .leading)
+            if let rsn = item.reason, !rsn.isEmpty {
+                Text(rsn)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(PfColors.accent.opacity(0.95))
+                    .lineLimit(1)
+                    .frame(width: width, alignment: .leading)
+            }
         }
     }
 }

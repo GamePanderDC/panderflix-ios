@@ -557,13 +557,25 @@ final class PanderFlixAPI {
         return onlinePool.randomElement() ?? locals.randomElement()
     }
 
-    func openTorrent(release: TorrentRelease, item: CatalogItem) async throws -> TorrentOpenResponse {
-        try await request("/pf-cinema/api/torrent/open", method: "POST", jsonBody: [
+    func openTorrent(release: TorrentRelease, item: CatalogItem, targetEpisode: Int? = nil) async throws -> TorrentOpenResponse {
+        var body: [String: Any] = [
             "magnet_url": release.magnet_url ?? "",
             "download_url": release.download_url ?? "",
             "title": release.title.isEmpty ? item.displayTitle : release.title,
             "poster": item.poster ?? "",
-        ])
+        ]
+        if let te = targetEpisode, te > 0 { body["target_episode"] = te }
+        return try await request("/pf-cinema/api/torrent/open", method: "POST", jsonBody: body)
+    }
+
+    func probeTorrent(release: TorrentRelease, item: CatalogItem) async throws -> TorrentProbeResponse {
+        var body: [String: Any] = [
+            "magnet_url": release.magnet_url ?? "",
+            "download_url": release.download_url ?? "",
+            "title": release.title.isEmpty ? item.displayTitle : release.title,
+        ]
+        if let ih = release.info_hash, !ih.isEmpty { body["hash"] = ih }
+        return try await request("/pf-cinema/api/torrent/probe", method: "POST", jsonBody: body)
     }
 
     func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool) async throws -> StreamStartResponse {
@@ -602,13 +614,44 @@ final class PanderFlixAPI {
         (await fetchUserPrefsResponse())?.prefs
     }
 
-    func saveUserPrefs(voice: String, quality: String, origSub: Bool) async throws -> UserPrefsPayload? {
-        let res: UserPrefsResponse = try await request("/pf-cinema/api/prefs", method: "POST", jsonBody: [
+    func saveUserPrefs(
+        voice: String,
+        quality: String,
+        origSub: Bool,
+        transcodeProfile: String = "auto",
+        recentSearches: [String]? = nil
+    ) async throws -> UserPrefsPayload? {
+        var body: [String: Any] = [
             "voice": voice,
             "quality": quality,
             "prefer_original_sub": origSub,
-        ])
+            "transcode_profile": transcodeProfile.isEmpty ? "auto" : transcodeProfile,
+        ]
+        if let rs = recentSearches { body["recent_searches"] = rs }
+        let res: UserPrefsResponse = try await request("/pf-cinema/api/prefs", method: "POST", jsonBody: body)
         return res.prefs
+    }
+
+    func fetchSocialMatch(partnerUids: [String]) async throws -> SocialMatchResponse {
+        try await request("/pf-cinema/api/social/match?users=\(enc(partnerUids.joined(separator: ",")))")
+    }
+
+    func toggleHdAlert(item: CatalogItem) async throws -> HdAlertResponse {
+        struct Req: Encodable {
+            let uid: String
+            let item: CatalogItem
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable("/pf-cinema/api/alerts/hd", body: Req(uid: item.stableUid, item: copy))
+    }
+
+    func fetchAdminStatus() async throws -> ServerHealthResponse {
+        try await request("/pf-cinema/api/admin/status")
+    }
+
+    func runAdminCleanup(scope: String = "all") async throws -> ServerCleanupResponse {
+        try await request("/pf-cinema/api/admin/cleanup", method: "POST", jsonBody: ["scope": scope])
     }
 
     func fetchProfile(syncShiki: Bool = false) async throws -> ProfileResponse {

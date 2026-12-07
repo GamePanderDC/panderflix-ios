@@ -69,6 +69,24 @@ final class SessionStore {
         set { d.set(newValue, forKey: "pf_def_orig_sub") }
     }
 
+    var defaultTranscodeProfile: String {
+        get {
+            let v = d.string(forKey: "pf_def_transcode") ?? "auto"
+            return v.isEmpty ? "auto" : v
+        }
+        set { d.set(newValue.isEmpty ? "auto" : newValue, forKey: "pf_def_transcode") }
+    }
+
+    var recentSearches: [String] {
+        get { d.stringArray(forKey: "pf_recent_searches") ?? [] }
+        set { d.set(Array(newValue.prefix(8)), forKey: "pf_recent_searches") }
+    }
+
+    var hdAlerts: Set<String> {
+        get { Set(d.stringArray(forKey: "pf_hd_alerts") ?? []) }
+        set { d.set(Array(newValue), forKey: "pf_hd_alerts") }
+    }
+
     func titleAudioPref(_ uid: String) -> Int? {
         let k = "pf_aud_\(uid)"
         return d.object(forKey: k) as? Int

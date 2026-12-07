@@ -96,6 +96,16 @@ final class MainViewModel: ObservableObject {
     @Published var defaultVoice: String = ""
     @Published var defaultQuality: String = ""
     @Published var preferOrigSub: Bool = false
+    @Published var defaultTranscodeProfile: String = "auto"
+    @Published var recentSearches: [String] = []
+    @Published var hdAlerts: Set<String> = []
+    @Published var detailNextUnwatchedEp: Int? = nil
+    @Published var probingTorrentId: String? = nil
+    @Published var socialMatchPartners: [String] = []
+    @Published var socialMatchResult: SocialMatchResponse? = nil
+    @Published var socialMatchLoading: Bool = false
+    @Published var adminHealth: ServerHealthResponse? = nil
+    @Published var adminLoading: Bool = false
 
     @Published var activeParty: WatchPartyState? = nil
     @Published var incomingHandoff: HandoffEntry? = nil
@@ -141,6 +151,9 @@ final class MainViewModel: ObservableObject {
         self.defaultVoice = store.defaultVoice
         self.defaultQuality = store.defaultQuality
         self.preferOrigSub = store.preferOrigSub
+        self.defaultTranscodeProfile = store.defaultTranscodeProfile
+        self.recentSearches = store.recentSearches
+        self.hdAlerts = store.hdAlerts
 
         if isLoggedIn {
             Task { await refreshHome() }
@@ -344,9 +357,20 @@ final class MainViewModel: ObservableObject {
                 defaultVoice = up.voice ?? defaultVoice
                 defaultQuality = up.quality ?? defaultQuality
                 preferOrigSub = up.prefer_original_sub ?? preferOrigSub
+                let tp = up.transcode_profile ?? defaultTranscodeProfile
+                defaultTranscodeProfile = tp.isEmpty ? "auto" : tp
                 store.defaultVoice = defaultVoice
                 store.defaultQuality = defaultQuality
                 store.preferOrigSub = preferOrigSub
+                store.defaultTranscodeProfile = defaultTranscodeProfile
+                if let rs = up.recent_searches, !rs.isEmpty {
+                    recentSearches = Array(rs.prefix(8))
+                    store.recentSearches = recentSearches
+                }
+                if let ha = up.hd_alerts {
+                    hdAlerts = Set(ha)
+                    store.hdAlerts = hdAlerts
+                }
             }
         }
         await syncPendingOfflineProgress()
@@ -454,8 +478,44 @@ final class MainViewModel: ObservableObject {
         defer { searchLoading = false }
         do {
             searchResults = try await api.searchOnline(query: q, mediaType: t)
+            recordRecentSearch(q)
         } catch {
             showToast(error.localizedDescription)
+        }
+    }
+
+    func recordRecentSearch(_ raw: String) {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return }
+        var next = recentSearches.filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
+        next.insert(clean, at: 0)
+        if next.count > 8 { next = Array(next.prefix(8)) }
+        if next != recentSearches {
+            recentSearches = next
+            store.recentSearches = next
+            let v = defaultVoice, q = defaultQuality, os = preferOrigSub, tp = defaultTranscodeProfile
+            Task {
+                _ = try? await api.saveUserPrefs(voice: v, quality: q, origSub: os, transcodeProfile: tp, recentSearches: next)
+            }
+        }
+    }
+
+    func removeRecentSearch(_ q: String) {
+        let next = recentSearches.filter { $0.caseInsensitiveCompare(q) != .orderedSame }
+        recentSearches = next
+        store.recentSearches = next
+        let v = defaultVoice, dq = defaultQuality, os = preferOrigSub, tp = defaultTranscodeProfile
+        Task {
+            _ = try? await api.saveUserPrefs(voice: v, quality: dq, origSub: os, transcodeProfile: tp, recentSearches: next)
+        }
+    }
+
+    func clearRecentSearches() {
+        recentSearches = []
+        store.recentSearches = []
+        let v = defaultVoice, dq = defaultQuality, os = preferOrigSub, tp = defaultTranscodeProfile
+        Task {
+            _ = try? await api.saveUserPrefs(voice: v, quality: dq, origSub: os, transcodeProfile: tp, recentSearches: [])
         }
     }
 
@@ -474,6 +534,8 @@ final class MainViewModel: ObservableObject {
         detailShikiRate = nil
         detailListEntry = nil
         detailFastDubBadge = ""
+        detailNextUnwatchedEp = nil
+        probingTorrentId = nil
         detailResolvedShikiId = item.shikiIdText
         detailLoadingFast = (item.local_id ?? "").isEmpty
         detailLoadingTorrents = (item.local_id ?? "").isEmpty || item.type != "anime"
@@ -569,6 +631,7 @@ final class MainViewModel: ObservableObject {
                     guard activeDetailItem?.stableUid == targetUid else { return }
                     detailLoadingTorrents = false
                     detailTorrents = allSrc.torrents ?? []
+                    detailNextUnwatchedEp = allSrc.next_unwatched_ep
                     if detailAni == nil, let a = allSrc.aniliberty {
                         detailAni = a
                     }
@@ -770,8 +833,83 @@ final class MainViewModel: ObservableObject {
         Task {
             if let list = try? await api.fetchSocialProfiles() {
                 socialUsers = list
+                if socialMatchPartners.isEmpty {
+                    let firstFriend = list.first { $0.is_self != true }
+                    if let ff = firstFriend {
+                        socialMatchPartners = [ff.id]
+                    }
+                }
             }
             socialLoading = false
+        }
+    }
+
+    func toggleSocialMatchPartner(_ uid: String) {
+        if let idx = socialMatchPartners.firstIndex(of: uid) {
+            socialMatchPartners.remove(at: idx)
+        } else {
+            socialMatchPartners.append(uid)
+        }
+    }
+
+    func runSocialMatch() {
+        guard !socialMatchPartners.isEmpty else {
+            showToast("Выберите хотя бы одного друга")
+            return
+        }
+        socialMatchLoading = true
+        Task {
+            defer { socialMatchLoading = false }
+            do {
+                socialMatchResult = try await api.fetchSocialMatch(partnerUids: socialMatchPartners)
+            } catch {
+                showToast("Не удалось подобрать совпадения")
+            }
+        }
+    }
+
+    func toggleHdAlert(_ item: CatalogItem) {
+        Task {
+            do {
+                let res = try await api.toggleHdAlert(item: item)
+                if let list = res.alerts {
+                    hdAlerts = Set(list)
+                } else if res.subscribed == true {
+                    hdAlerts.insert(item.stableUid)
+                } else {
+                    hdAlerts.remove(item.stableUid)
+                }
+                store.hdAlerts = hdAlerts
+                showToast(res.subscribed == true ? "Уведомление в Telegram о 1080p/4K включено" : "Уведомление о HD отключено")
+            } catch {
+                showToast("Не удалось обновить уведомление")
+            }
+        }
+    }
+
+    func loadAdminHealth() {
+        adminLoading = true
+        Task {
+            defer { adminLoading = false }
+            if let h = try? await api.fetchAdminStatus() {
+                adminHealth = h
+            }
+        }
+    }
+
+    func runAdminCleanup(scope: String) {
+        adminLoading = true
+        Task {
+            do {
+                let res = try await api.runAdminCleanup(scope: scope)
+                showToast("Очищено (\(scope)): раздач \(res.torrents_removed ?? 0), кеш \(res.caches_cleared ?? 0)")
+                if let h = try? await api.fetchAdminStatus() {
+                    adminHealth = h
+                }
+            } catch {
+                showToast("Ошибка очистки кеша")
+            }
+            adminLoading = false
         }
     }
 
@@ -950,16 +1088,18 @@ final class MainViewModel: ObservableObject {
         activeTorrentMeta = release
         openingTorrent = true
         startingPlay = true
+        let targetEp: Int? = (item.type == "movie") ? nil : (detailNextUnwatchedEp ?? ((watchedEpisodes[item.stableUid]?.max() ?? 0) > 0 ? (watchedEpisodes[item.stableUid]!.max()! + 1) : nil))
         Task {
             do {
-                let pack = try await api.openTorrent(release: release, item: item)
+                let pack = try await api.openTorrent(release: release, item: item, targetEpisode: targetEp)
                 openingTorrent = false
                 detailPack = pack
+                let recFile = pack.recommended_file_id.flatMap { rid in pack.files.first(where: { $0.id == rid }) }
                 if pack.files.isEmpty {
                     startingPlay = false
                     showToast("Видеофайлы в раздаче не найдены")
-                } else if (pack.files.count == 1 || autoPlayMulti), let first = pack.files.first {
-                    await startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: first, audioIdx: -1, seekSec: 0.0, quality: "auto", torrentMeta: release)
+                } else if (pack.files.count == 1 || autoPlayMulti), let picked = (recFile ?? pack.files.first) {
+                    await startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: picked, audioIdx: -1, seekSec: 0.0, quality: defaultTranscodeProfile, torrentMeta: release)
                 } else {
                     startingPlay = false
                 }
@@ -967,6 +1107,25 @@ final class MainViewModel: ObservableObject {
                 openingTorrent = false
                 startingPlay = false
                 showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func probeTorrentRelease(_ item: CatalogItem, release: TorrentRelease) {
+        guard probingTorrentId == nil else { return }
+        probingTorrentId = release.id
+        Task {
+            defer { probingTorrentId = nil }
+            do {
+                let pr = try await api.probeTorrent(release: release, item: item)
+                if let idx = detailTorrents.firstIndex(where: { $0.id == release.id }) {
+                    var updated = detailTorrents[idx]
+                    updated.audio_preview = pr.audio_preview
+                    updated.subs_preview = pr.subs_preview
+                    detailTorrents[idx] = updated
+                }
+            } catch {
+                showToast("Не удалось прочитать дорожки MKV")
             }
         }
     }
@@ -1788,15 +1947,17 @@ final class MainViewModel: ObservableObject {
         if !wifiOnlyDownloads { offline.resumeAllWifiWaiting() }
     }
 
-    func saveProfilePrefs(voice: String, quality: String, origSub: Bool) {
+    func saveProfilePrefs(voice: String, quality: String, origSub: Bool, transcodeProfile: String = "auto") {
         defaultVoice = voice
         defaultQuality = quality
         preferOrigSub = origSub
+        defaultTranscodeProfile = transcodeProfile.isEmpty ? "auto" : transcodeProfile
         store.defaultVoice = voice
         store.defaultQuality = quality
         store.preferOrigSub = origSub
+        store.defaultTranscodeProfile = defaultTranscodeProfile
         Task {
-            _ = try? await api.saveUserPrefs(voice: voice, quality: quality, origSub: origSub)
+            _ = try? await api.saveUserPrefs(voice: voice, quality: quality, origSub: origSub, transcodeProfile: defaultTranscodeProfile)
             showToast("Настройки профиля сохранены")
         }
     }

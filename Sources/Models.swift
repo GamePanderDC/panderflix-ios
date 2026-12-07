@@ -88,6 +88,7 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var relation: String?
     var shiki_watched: Int?
     var in_my_list: Bool?
+    var reason: String? = nil
 
     var stableUid: String {
         if let u = uid, !u.isEmpty { return u }
@@ -225,12 +226,17 @@ struct TorrentRelease: Codable, Identifiable, Hashable, Sendable {
     var indexer: String?
     var is_ru: Bool?
     var is_3d: Bool?
+    var is_cam: Bool? = nil
     var seeders: Int?
     var size: Int64?
     var quality: String?
     var voices: [String]?
     var seasons: [Int]?
     var season_all: Bool?
+    var ep_range: [Int]? = nil
+    var ep_range_label: String? = nil
+    var audio_preview: [String]? = nil
+    var subs_preview: [String]? = nil
     var magnet_url: String?
     var download_url: String?
     var info_hash: String?
@@ -279,6 +285,7 @@ struct SourcesResponse: Codable, Sendable {
     var embed_players: EmbedPlayerPack?
     var torrents: [TorrentRelease]?
     var fast_dub_badge: String? = nil
+    var next_unwatched_ep: Int? = nil
 }
 
 struct TorrentFileEntry: Codable, Identifiable, Hashable, Sendable {
@@ -295,6 +302,110 @@ struct TorrentOpenResponse: Codable, Hashable, Sendable {
     var hash: String
     var title: String?
     var files: [TorrentFileEntry]
+    var recommended_file_id: Int? = nil
+}
+
+struct TorrentProbeResponse: Codable, Sendable {
+    var ok: Bool?
+    var hash: String?
+    var file_id: Int?
+    var audio_preview: [String]?
+    var subs_preview: [String]?
+}
+
+struct HdAlertResponse: Codable, Sendable {
+    var ok: Bool?
+    var subscribed: Bool?
+    var alerts: [String]?
+}
+
+struct SocialMatchItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String { uid }
+    var uid: String
+    var type: String?
+    var title: String?
+    var original_title: String?
+    var year: FlexString?
+    var poster: String?
+    var backdrop: String?
+    var rating: FlexString?
+    var overview: String?
+    var genres: [String]?
+    var shiki_id: FlexString?
+    var tmdb_id: FlexString?
+    var imdb_id: String?
+    var aniliberty_alias: String?
+    var match_users: [String]?
+    var is_mutual: Bool?
+
+    func toCatalogItem() -> CatalogItem {
+        let joinedUsers = (match_users ?? []).joined(separator: ", ")
+        let reasonStr = ((is_mutual == true ? "Взаимно · " : "") + joinedUsers).trimmingCharacters(in: .whitespaces)
+        return CatalogItem(
+            uid: uid,
+            id: uid,
+            type: type ?? "movie",
+            title: title,
+            original_title: original_title,
+            year: year,
+            poster: poster,
+            backdrop: backdrop,
+            rating: rating,
+            overview: overview,
+            genres: genres,
+            shiki_id: shiki_id,
+            imdb_id: imdb_id,
+            tmdb_id: tmdb_id,
+            aniliberty_alias: aniliberty_alias,
+            reason: reasonStr.isEmpty ? nil : reasonStr
+        )
+    }
+}
+
+struct SocialMatchResponse: Codable, Sendable {
+    var ok: Bool?
+    var mutual_count: Int?
+    var items: [SocialMatchItem]?
+}
+
+struct ServerDiskInfo: Codable, Identifiable, Sendable {
+    var id: String { drive ?? "disk" }
+    var drive: String?
+    var free_gb: Double?
+    var total_gb: Double?
+    var used_pct: Double?
+}
+
+struct ServerCacheStats: Codable, Sendable {
+    var img_mb: Double?
+    var hls_mb: Double?
+    var offline_mb: Double?
+    var feed_entries: Int?
+    var torrent_entries: Int?
+    var probe_entries: Int?
+}
+
+struct ServerServiceInfo: Codable, Identifiable, Sendable {
+    var id: String { name ?? "svc" }
+    var name: String?
+    var ok: Bool?
+}
+
+struct ServerHealthResponse: Codable, Sendable {
+    var ok: Bool?
+    var disks: [ServerDiskInfo]?
+    var caches: ServerCacheStats?
+    var torrents_count: Int?
+    var hls_sessions: Int?
+    var prowlarr_indexers: [String]?
+    var services: [ServerServiceInfo]?
+}
+
+struct ServerCleanupResponse: Codable, Sendable {
+    var ok: Bool?
+    var scope: String?
+    var torrents_removed: Int?
+    var caches_cleared: Int?
 }
 
 struct AudioTrackInfo: Codable, Identifiable, Hashable, Sendable {
@@ -534,6 +645,10 @@ struct UserPrefsPayload: Codable, Sendable {
     var voice: String?
     var quality: String?
     var prefer_original_sub: Bool?
+    var transcode_profile: String? = nil
+    var balancer_priority: [String]? = nil
+    var recent_searches: [String]? = nil
+    var hd_alerts: [String]? = nil
 }
 
 struct ListBadgeInfo: Codable, Hashable, Sendable {

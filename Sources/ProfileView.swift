@@ -23,6 +23,7 @@ private let pfEditStatuses: [(key: String, label: String)] = [
 struct ProfileView: View {
     @EnvironmentObject var vm: MainViewModel
     @State private var showEditProfile = false
+    @State private var showAdminSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -81,6 +82,14 @@ struct ProfileView: View {
             if vm.profileData == nil && !vm.profileLoading {
                 Task { await vm.refreshProfile() }
             }
+            if vm.adminHealth == nil {
+                vm.loadAdminHealth()
+            }
+        }
+        .sheet(isPresented: $showAdminSheet) {
+            ServerDiagnosticsSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showEditProfile) {
             EditProfileSheet(
@@ -200,6 +209,12 @@ struct ProfileView: View {
                                 let u = "\(base)\(vm.altstoreUrl)"
                                 UIPasteboard.general.string = u
                                 vm.showToast("Ссылка AltStore скопирована: \(u)")
+                            }
+                            if vm.adminHealth != nil {
+                                GlassPillButton(title: "Сервер", icon: "server.rack") {
+                                    vm.loadAdminHealth()
+                                    showAdminSheet = true
+                                }
                             }
                         }
                     }
@@ -336,6 +351,57 @@ struct ProfileView: View {
             HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 140)
         } else {
             LazyVStack(spacing: 10) {
+                let friends = vm.socialUsers.filter { $0.is_self != true }
+                if !friends.isEmpty {
+                    LiquidGlassCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Что посмотреть вдвоём")
+                                    .font(.system(size: 15.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                GlassPillButton(title: vm.socialMatchLoading ? "Подбор…" : "Подобрать", icon: "sparkles", primary: true) {
+                                    vm.runSocialMatch()
+                                }
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(friends) { fr in
+                                        let isSel = vm.socialMatchPartners.contains(fr.id)
+                                        FilterChip(title: "\(fr.username) · \(fr.match_pct ?? 0)%", active: isSel) {
+                                            vm.toggleSocialMatchPartner(fr.id)
+                                        }
+                                    }
+                                }
+                            }
+                            if let mRes = vm.socialMatchResult {
+                                if (mRes.items ?? []).isEmpty {
+                                    Text("Общих запланированных тайтлов не найдено")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                } else {
+                                    Text((mRes.mutual_count ?? 0) > 0 ? "Взаимных совпадений: \(mRes.mutual_count ?? 0)" : "Общие рекомендации друзей:")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(PfColors.accent)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(alignment: .top, spacing: 10) {
+                                            ForEach(mRes.items ?? []) { mi in
+                                                let cat = mi.toCatalogItem()
+                                                Button { vm.openDetail(cat) } label: {
+                                                    PosterCardView(item: cat, api: vm.api, width: 104, listBadge: vm.badgeFor(cat))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
                 ForEach(vm.socialUsers) { su in
                     Button { vm.openPublicProfile(su.id) } label: {
                         LiquidGlassCard(cornerRadius: 18) {
@@ -680,6 +746,102 @@ private struct FlowChipsWrap<Content: View>: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
             content()
+        }
+    }
+}
+
+private struct ServerDiagnosticsSheet: View {
+    @EnvironmentObject var vm: MainViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if vm.adminLoading {
+                            HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.padding(.vertical, 12)
+                        }
+                        if let h = vm.adminHealth {
+                            LiquidGlassCard(cornerRadius: 18) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Диски и активность")
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    ForEach(h.disks ?? []) { d in
+                                        HStack {
+                                            Text(d.drive ?? "Диск").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                                            Spacer()
+                                            Text("\(String(format: "%.1f", d.free_gb ?? 0)) / \(String(format: "%.1f", d.total_gb ?? 0)) ГБ свобод.")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                    }
+                                    if let c = h.caches {
+                                        Text("Постеры \(String(format: "%.1f", c.img_mb ?? 0)) МБ · HLS \(String(format: "%.1f", c.hls_mb ?? 0)) МБ · Фид \(c.feed_entries ?? 0) · Раздачи \(c.torrent_entries ?? 0) · MKV \(c.probe_entries ?? 0)")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                }
+                                .padding(14)
+                            }
+
+                            LiquidGlassCard(cornerRadius: 18) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Службы")
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                                        ForEach(h.services ?? []) { svc in
+                                            BadgeText(text: "\((svc.ok == true) ? "●" : "○") \(svc.name ?? "")", color: (svc.ok == true) ? .green : .red)
+                                        }
+                                    }
+                                    if let idx = h.prowlarr_indexers, !idx.isEmpty {
+                                        Text("Prowlarr (\(idx.count)): \(idx.joined(separator: ", "))")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                }
+                                .padding(14)
+                            }
+
+                            LiquidGlassCard(cornerRadius: 18) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Точечная очистка кеша")
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                                        GlassPillButton(title: "Сбросить поиск", icon: "magnifyingglass") {
+                                            vm.runAdminCleanup(scope: "search")
+                                        }
+                                        GlassPillButton(title: "Очистить раздачи", icon: "externaldrive.badge.xmark") {
+                                            vm.runAdminCleanup(scope: "torrents")
+                                        }
+                                        GlassPillButton(title: "Очистить превью", icon: "photo") {
+                                            vm.runAdminCleanup(scope: "thumbs")
+                                        }
+                                        GlassPillButton(title: "Сбросить всё", icon: "trash", primary: true) {
+                                            vm.runAdminCleanup(scope: "all")
+                                        }
+                                    }
+                                }
+                                .padding(14)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .navigationTitle("Диагностика сервера")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Обновить") { vm.loadAdminHealth() }
+                    }
+                }
+            }
         }
     }
 }
