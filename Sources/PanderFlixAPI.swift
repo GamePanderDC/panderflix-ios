@@ -112,6 +112,89 @@ final class PanderFlixAPI {
         return URL(string: "\(base)/pf-cinema/api/stream/thumb?mode=torrent&hash=\(enc(hash))&file_id=\(fileId)&t=\(tSec)")
     }
 
+    func buildStreamUrlThumbUrl(streamUrl: String, tSec: Int) -> URL? {
+        let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: "\(base)/pf-cinema/api/stream/thumb?mode=url&url=\(enc(streamUrl))&t=\(tSec)")
+    }
+
+    func buildLocalThumbUrl(itemId: String, tSec: Int) -> URL? {
+        let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: "\(base)/pf-cinema/api/stream/thumb?mode=local&item_id=\(enc(itemId))&t=\(tSec)")
+    }
+
+    func fetchSkipSegments(
+        item: CatalogItem,
+        mode: String,
+        episodeNum: Int?,
+        durationSec: Double,
+        hash: String = "",
+        fileId: Int = 1,
+        localItemId: String = ""
+    ) async -> [SkipSegment] {
+        var body: [String: Any] = [
+            "type": item.type ?? "movie",
+            "shiki_id": item.shikiIdText,
+            "episode_num": episodeNum ?? 0,
+            "duration": durationSec,
+            "mode": mode,
+            "torrent_file_id": fileId,
+        ]
+        if !hash.isEmpty { body["torrent_hash"] = hash }
+        if !localItemId.isEmpty { body["local_item_id"] = localItemId }
+        let res: SkipSegmentsResponse? = try? await request("/pf-cinema/api/skip-segments", method: "POST", jsonBody: body)
+        return res?.segments ?? []
+    }
+
+    func fetchCalendar() async throws -> CalendarResponse {
+        try await request("/pf-cinema/api/calendar")
+    }
+
+    func fetchPersonCredits(name: String, role: String = "cast") async throws -> PersonCreditsResponse {
+        try await request("/pf-cinema/api/person-credits?name=\(enc(name))&role=\(enc(role))")
+    }
+
+    func saveTitleSourcePref(uid: String, mode: String, voice: String = "", studio: String = "") async {
+        guard !uid.isEmpty else { return }
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/prefs/title", method: "POST", jsonBody: [
+            "uid": uid,
+            "mode": mode,
+            "voice": voice,
+            "studio": studio,
+        ])
+    }
+
+    func fetchSocialProfiles() async throws -> [SocialUserCard] {
+        let res: SocialProfilesResponse = try await request("/pf-cinema/api/users/profiles")
+        return res.users ?? []
+    }
+
+    func fetchPublicProfile(userId: String) async throws -> ProfileResponse {
+        try await request("/pf-cinema/api/profile?user_id=\(enc(userId))")
+    }
+
+    func createCollection(name: String) async throws -> CollectionsResponse {
+        try await request("/pf-cinema/api/collections/create", method: "POST", jsonBody: ["name": name])
+    }
+
+    func toggleCollectionItem(collectionId: String, item: CatalogItem) async throws -> CollectionsResponse {
+        struct Req: Encodable {
+            let collection_id: String
+            let uid: String
+            let item: CatalogItem
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable("/pf-cinema/api/collections/toggle-item", body: Req(collection_id: collectionId, uid: item.stableUid, item: copy))
+    }
+
+    func deleteCollection(collectionId: String) async throws -> CollectionsResponse {
+        try await request("/pf-cinema/api/collections/delete", method: "POST", jsonBody: ["id": collectionId])
+    }
+
+    func sendPartyReaction(code: String, emoji: String) async throws -> WatchPartyState {
+        try await request("/pf-cinema/api/party/react", method: "POST", jsonBody: ["code": code.uppercased(), "emoji": emoji])
+    }
+
     func buildLocalStreamUrl(itemId: String, mediaSourceId: String, audioIndex: Int? = nil) -> String {
         let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var u = "\(base)/Videos/\(enc(itemId))/stream?static=true&MediaSourceId=\(enc(mediaSourceId))&api_key=\(enc(userSession.accessToken))"
@@ -629,11 +712,23 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/party/join", method: "POST", jsonBody: ["code": code.uppercased()])
     }
 
-    func syncParty(code: String, posSec: Double? = nil, paused: Bool? = nil) async throws -> WatchPartyState {
-        var body: [String: Any] = ["code": code.uppercased()]
-        if let p = posSec { body["position_sec"] = p }
-        if let ps = paused { body["paused"] = ps }
-        return try await request("/pf-cinema/api/party/sync", method: "POST", jsonBody: body)
+    func syncParty(code: String, posSec: Double? = nil, paused: Bool? = nil, mode: String? = nil, episodeNum: Int? = nil, playback: WatchPartyPlayback? = nil) async throws -> WatchPartyState {
+        struct Req: Encodable {
+            let code: String
+            let position_sec: Double?
+            let paused: Bool?
+            let mode: String?
+            let episode_num: Int?
+            let playback: WatchPartyPlayback?
+        }
+        return try await requestEncodable("/pf-cinema/api/party/sync", body: Req(
+            code: code.uppercased(),
+            position_sec: posSec,
+            paused: paused,
+            mode: mode,
+            episode_num: episodeNum,
+            playback: playback
+        ))
     }
 
     func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "") async throws -> OfflinePrepareResponse {

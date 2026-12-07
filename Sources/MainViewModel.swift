@@ -110,6 +110,19 @@ final class MainViewModel: ObservableObject {
     @Published var profileTypeFilter: String = "all"
     @Published var profileSearchQuery: String = ""
     @Published var profileViewMode: String = "list"
+    @Published var profileSubTab: String = "lists"
+    @Published var titleSources: [String: TitleSourcePref] = [:]
+    @Published var userCollections: [UserCollection] = []
+    @Published var altstoreUrl: String = "/pf-cinema/app/altstore.json"
+    @Published var calendarData: CalendarResponse? = nil
+    @Published var calendarLoading: Bool = false
+    @Published var personCreditsDialog: PersonCreditsResponse? = nil
+    @Published var personCreditsLoading: Bool = false
+    @Published var socialUsers: [SocialUserCard] = []
+    @Published var socialLoading: Bool = false
+    @Published var viewedPublicProfile: ProfileResponse? = nil
+    @Published var playerSkipSegments: [SkipSegment] = []
+    var seenReactionIds = Set<String>()
 
     private var toastTask: Task<Void, Never>? = nil
     private var homeCatalogTask: Task<Void, Never>? = nil
@@ -318,6 +331,15 @@ final class MainViewModel: ObservableObject {
             if let w = upr.watched, !w.isEmpty {
                 watchedEpisodes = w.mapValues { Set($0) }
             }
+            if let ts = upr.title_sources, !ts.isEmpty {
+                titleSources = ts
+            }
+            if let cols = upr.collections {
+                userCollections = cols
+            }
+            if let aurl = upr.altstore_url, !aurl.isEmpty {
+                altstoreUrl = aurl
+            }
             if let up = upr.prefs {
                 defaultVoice = up.voice ?? defaultVoice
                 defaultQuality = up.quality ?? defaultQuality
@@ -502,13 +524,17 @@ final class MainViewModel: ObservableObject {
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
                         detailEmbedPack = fast.embed_players
-                        let dv = defaultVoice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let savedSrc = titleSources[targetUid]
+                        let dv = ((savedSrc?.mode == "aniliberty" && !(savedSrc?.voice ?? "").isEmpty) ? savedSrc!.voice! : defaultVoice)
+                            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let matchedVoice = (!dv.isEmpty && voicesPool.count > 1)
                             ? voicesPool.first(where: { ($0.name ?? "").lowercased().contains(dv) })
                             : nil
                         let pickedVoice = matchedVoice ?? fast.aniliberty ?? voicesPool.first
                         detailAni = pickedVoice
-                        if pickedVoice == nil, let firstSt = fast.embed_players?.studios?.first {
+                        if savedSrc?.mode == "embed", let st = savedSrc?.studio, !st.isEmpty {
+                            detailSelectedEmbedStudio = st
+                        } else if pickedVoice == nil, let firstSt = fast.embed_players?.studios?.first {
                             let sName = (firstSt.team?.isEmpty == false ? firstSt.team! : (firstSt.player ?? "Kodik"))
                             detailSelectedEmbedStudio = sName
                         }
@@ -568,6 +594,20 @@ final class MainViewModel: ObservableObject {
             homeCategoryGenres = []
             homeCategoryHasMore = false
             homeCategoryLoading = false
+            return
+        }
+        if tab == "calendar" {
+            calendarLoading = true
+            homeCatalogTask = Task {
+                do {
+                    let cal = try await api.fetchCalendar()
+                    if Task.isCancelled { return }
+                    calendarData = cal
+                } catch {
+                    if !Task.isCancelled { showToast("Не удалось загрузить расписание") }
+                }
+                calendarLoading = false
+            }
             return
         }
         homeCategoryLoading = true
@@ -655,11 +695,153 @@ final class MainViewModel: ObservableObject {
         detailSelectedStudioVoice = ""
         detailSelectedEmbedStudio = ""
         detailAni = src
+        if let it = activeDetailItem {
+            saveTitleSourceSelection(it, mode: "aniliberty", voice: src.name ?? "")
+        }
         if let firstQuals = src.episodes.first?.streams.keys, !firstQuals.isEmpty, !firstQuals.contains(aniQuality) {
             if firstQuals.contains("1080p") { aniQuality = "1080p" }
             else if firstQuals.contains("720p") { aniQuality = "720p" }
             else if let fq = firstQuals.first { aniQuality = fq }
         }
+    }
+
+    func saveTitleSourceSelection(_ item: CatalogItem, mode: String, voice: String = "", studio: String = "") {
+        let u = item.stableUid
+        titleSources[u] = TitleSourcePref(mode: mode, voice: voice, studio: studio)
+        Task { await api.saveTitleSourcePref(uid: u, mode: mode, voice: voice, studio: studio) }
+    }
+
+    func quickPlaySmart(_ item: CatalogItem) {
+        let savedSrc = titleSources[item.stableUid]
+        if let lid = item.local_id, !lid.isEmpty, savedSrc?.mode == "local" {
+            if let first = detailLocalEpisodes.first {
+                playLocalItem(item, playId: first.id, subtitle: "Серия \(first.IndexNumber ?? 1)", episodeNum: first.IndexNumber ?? 1, allEpisodes: detailLocalEpisodes, epIndex: 0)
+            } else {
+                playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
+            }
+            return
+        }
+        if savedSrc?.mode == "embed", let pack = detailEmbedPack, let studios = pack.studios, !studios.isEmpty {
+            let stName = (savedSrc?.studio?.isEmpty == false ? savedSrc!.studio! : nil) ?? studios.first?.team ?? "Kodik"
+            let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+            if !eps.isEmpty {
+                playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                return
+            }
+        }
+        if let ani = detailAni, !ani.episodes.isEmpty {
+            let idx = ani.episodes.firstIndex(where: { !isEpisodeWatched(item, epNum: $0.ordinal) }) ?? 0
+            playAniLiberty(item, src: ani, index: idx)
+            return
+        }
+        if !detailTorrents.isEmpty {
+            quickPlayBestTorrent(item, torrents: detailTorrents)
+            return
+        }
+        if let pack = detailEmbedPack, let st0 = pack.studios?.first {
+            let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
+            let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+            if !eps.isEmpty {
+                playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                return
+            }
+        }
+        showToast("Источники ещё загружаются…")
+    }
+
+    func openPersonCredits(_ name: String, role: String = "cast") {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return }
+        personCreditsLoading = true
+        personCreditsDialog = PersonCreditsResponse(ok: true, person: PersonInfo(name: clean, photo: nil, bio: nil), items: [])
+        Task {
+            do {
+                let res = try await api.fetchPersonCredits(name: clean, role: role)
+                personCreditsDialog = res
+            } catch {
+                showToast("Не удалось загрузить фильмографию")
+            }
+            personCreditsLoading = false
+        }
+    }
+
+    func loadSocialProfiles() {
+        socialLoading = true
+        Task {
+            if let list = try? await api.fetchSocialProfiles() {
+                socialUsers = list
+            }
+            socialLoading = false
+        }
+    }
+
+    func openPublicProfile(_ userId: String) {
+        Task {
+            do {
+                viewedPublicProfile = try await api.fetchPublicProfile(userId: userId)
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func createCollection(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            do {
+                let res = try await api.createCollection(name: clean)
+                userCollections = res.collections ?? []
+                profileData?.collections = userCollections
+                showToast("Коллекция создана")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func toggleCollectionItem(collectionId: String, item: CatalogItem) {
+        Task {
+            do {
+                let res = try await api.toggleCollectionItem(collectionId: collectionId, item: item)
+                userCollections = res.collections ?? []
+                profileData?.collections = userCollections
+                showToast(res.added == true ? "Добавлено в коллекцию" : "Убрано из коллекции")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func deleteCollection(_ collectionId: String) {
+        Task {
+            if let res = try? await api.deleteCollection(collectionId: collectionId) {
+                userCollections = res.collections ?? []
+                profileData?.collections = userCollections
+            }
+        }
+    }
+
+    func loadSkipSegments(for launch: PlayerLaunch) async {
+        playerSkipSegments = []
+        guard launch.mode != "offline", launch.mode != "embed" else { return }
+        let segs = await api.fetchSkipSegments(
+            item: launch.item,
+            mode: launch.mode,
+            episodeNum: launch.episodeNum,
+            durationSec: launch.durationSec,
+            hash: launch.torrentHash,
+            fileId: launch.torrentFileId ?? 1,
+            localItemId: launch.localPlayId.isEmpty ? (launch.item.local_id ?? "") : launch.localPlayId
+        )
+        if playerLaunch?.id == launch.id {
+            playerSkipSegments = segs
+        }
+    }
+
+    func sendPartyEmoji(_ emoji: String) {
+        guard let code = activeParty?.code, !code.isEmpty else { return }
+        Task { _ = try? await api.sendPartyReaction(code: code, emoji: emoji) }
     }
 
     func updateShikiRate(shikiId: String, status: String?, score: Int?) {
@@ -920,6 +1102,9 @@ final class MainViewModel: ObservableObject {
         } else {
             detailSelectedEmbedStudio = studio
             detailSelectedStudioVoice = ""
+            if let it = activeDetailItem {
+                saveTitleSourceSelection(it, mode: "embed", studio: studio)
+            }
         }
     }
 
@@ -1521,27 +1706,47 @@ final class MainViewModel: ObservableObject {
             offline.delete(launch.offlineId)
             showToast("Умный офлайн: файл удалён после просмотра")
         }
-        if smartAutoDownloadNext && launch.mode == "aniliberty", let ani = launch.aniliberty {
-            let nextIdx = launch.aniIndex + 1
-            if nextIdx < ani.episodes.count {
-                let ep = ani.episodes[nextIdx]
-                let url = ep.streams[launch.aniQuality] ?? ep.streams.values.first ?? ""
-                if !url.isEmpty {
-                    let dlId = "ani:\(launch.item.stableUid):\(ep.ordinal):\(launch.aniQuality)"
-                    _ = offline.enqueue(
-                        id: dlId,
-                        groupKey: launch.item.stableUid,
-                        uid: launch.item.stableUid,
-                        title: launch.item.displayTitle,
-                        subtitle: "Серия \(ep.ordinal)",
-                        type: "anime",
-                        episodeNum: ep.ordinal,
-                        mode: "aniliberty",
-                        url: url,
-                        posterUrl: launch.item.nonEmptyPoster ?? "",
-                        quality: launch.aniQuality
-                    )
-                    showToast("Умный офлайн: качаем серию \(ep.ordinal)")
+        if smartAutoDownloadNext {
+            if launch.mode == "aniliberty", let ani = launch.aniliberty {
+                for offset in 1...2 {
+                    let nextIdx = launch.aniIndex + offset
+                    if nextIdx < ani.episodes.count {
+                        let ep = ani.episodes[nextIdx]
+                        let url = ep.streams[launch.aniQuality] ?? ep.streams.values.first ?? ""
+                        if !url.isEmpty {
+                            let dlId = "ani:\(launch.item.stableUid):\(ep.ordinal):\(launch.aniQuality)"
+                            _ = offline.enqueue(
+                                id: dlId,
+                                groupKey: launch.item.stableUid,
+                                uid: launch.item.stableUid,
+                                title: launch.item.displayTitle,
+                                subtitle: "Серия \(ep.ordinal)",
+                                type: "anime",
+                                episodeNum: ep.ordinal,
+                                mode: "aniliberty",
+                                url: url,
+                                posterUrl: launch.item.nonEmptyPoster ?? "",
+                                quality: launch.aniQuality
+                            )
+                        }
+                    }
+                }
+            } else if launch.mode == "torrent", !launch.torrentHash.isEmpty, launch.torrentFiles.count > 1,
+                      let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == launch.torrentFileId }) {
+                for offset in 1...2 {
+                    let idx = curIdx + offset
+                    if idx < launch.torrentFiles.count {
+                        downloadTorrentFile(launch.item, hash: launch.torrentHash, file: launch.torrentFiles[idx])
+                    }
+                }
+            } else if launch.mode == "local", launch.localEpisodes.count > 1 {
+                for offset in 1...2 {
+                    let idx = launch.localEpIndex + offset
+                    if idx < launch.localEpisodes.count {
+                        let ep = launch.localEpisodes[idx]
+                        let eNum = ep.IndexNumber ?? (idx + 1)
+                        downloadLocalItem(launch.item, playId: ep.id, subtitle: "Серия \(eNum)", episodeNum: eNum)
+                    }
                 }
             }
         }

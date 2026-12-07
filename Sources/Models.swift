@@ -78,6 +78,9 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var aniliberty_alias: String?
     var episodes_total: FlexString?
     var published_episode: FlexString?
+    var next_episode: FlexString? = nil
+    var air_date: String? = nil
+    var episode_title: String? = nil
     var local_id: String?
     var local_cat: String?
     var on_tv: Bool?
@@ -550,11 +553,92 @@ struct ListBadgeInfo: Codable, Hashable, Sendable {
     }
 }
 
+struct TitleSourcePref: Codable, Hashable, Sendable {
+    var mode: String?
+    var voice: String?
+    var studio: String?
+}
+
+struct UserCollection: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var description: String?
+    var items: [CatalogItem]?
+}
+
+struct CollectionsResponse: Codable, Sendable {
+    var ok: Bool?
+    var added: Bool?
+    var collections: [UserCollection]?
+}
+
+struct SkipSegment: Codable, Identifiable, Hashable, Sendable {
+    var id: String { "\(type):\(Int(start))" }
+    var type: String
+    var start: Double
+    var end: Double
+    var label: String?
+}
+
+struct SkipSegmentsResponse: Codable, Sendable {
+    var ok: Bool?
+    var segments: [SkipSegment]?
+}
+
+struct CalendarResponse: Codable, Sendable {
+    var ok: Bool?
+    var today: [CatalogItem]?
+    var tomorrow: [CatalogItem]?
+    var yesterday: [CatalogItem]?
+    var series_upcoming: [CatalogItem]?
+}
+
+struct PersonInfo: Codable, Hashable, Sendable {
+    var name: String
+    var photo: String?
+    var bio: String?
+}
+
+struct PersonCreditsResponse: Codable, Sendable {
+    var ok: Bool?
+    var person: PersonInfo?
+    var items: [CatalogItem]?
+}
+
+struct SocialUserCard: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var username: String
+    var avatar_url: String?
+    var bio: String?
+    var is_self: Bool?
+    var total: Int?
+    var avg_score: Double?
+    var collections_count: Int?
+    var match_pct: Int?
+    var top_items: [CatalogItem]?
+}
+
+struct SocialProfilesResponse: Codable, Sendable {
+    var ok: Bool?
+    var users: [SocialUserCard]?
+}
+
+struct PartyReaction: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var user_id: String?
+    var name: String?
+    var emoji: String?
+    var ts: Double?
+}
+
 struct UserPrefsResponse: Codable, Sendable {
     var ok: Bool?
     var prefs: UserPrefsPayload?
     var watched: [String: [Int]]?
     var list_badges: [String: ListBadgeInfo]?
+    var title_sources: [String: TitleSourcePref]?
+    var collections: [UserCollection]?
+    var altstore_url: String?
 }
 
 struct ProfileInfo: Codable, Hashable, Sendable {
@@ -663,6 +747,9 @@ struct ProfileResponse: Codable, Sendable {
     var counts: ProfileCounts?
     var stats: ProfileStats?
     var items: [ProfileListItem]?
+    var collections: [UserCollection]?
+    var match_pct: Int?
+    var read_only: Bool?
 }
 
 struct ProfileUpdateResponse: Codable, Sendable {
@@ -710,6 +797,7 @@ struct WatchPartyState: Codable, Sendable {
     var item: CatalogItem?
     var playback: WatchPartyPlayback?
     var participants: [WatchPartyParticipant]?
+    var reactions: [PartyReaction]?
 }
 
 struct HandoffEntry: Codable, Sendable {

@@ -59,9 +59,16 @@ struct ProfileView: View {
                 } else {
                     profileHeaderCard
                     statsStrip
-                    statusFilterStrip
-                    typeAndSearchControls
-                    itemsSection
+                    profileSubTabStrip
+                    if vm.profileSubTab == "lists" {
+                        statusFilterStrip
+                        typeAndSearchControls
+                        itemsSection
+                    } else if vm.profileSubTab == "collections" {
+                        collectionsSection
+                    } else {
+                        socialSection
+                    }
                 }
             }
             .padding(.top, 10)
@@ -188,6 +195,12 @@ struct ProfileView: View {
                             GlassPillButton(title: "Обновить", icon: "arrow.clockwise") {
                                 Task { await vm.refreshProfile(syncShiki: false) }
                             }
+                            GlassPillButton(title: "AltStore iOS", icon: "square.and.arrow.down") {
+                                let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                                let u = "\(base)\(vm.altstoreUrl)"
+                                UIPasteboard.general.string = u
+                                vm.showToast("Ссылка AltStore скопирована: \(u)")
+                            }
                         }
                     }
                 }
@@ -195,6 +208,165 @@ struct ProfileView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private var profileSubTabStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                FilterChip(title: "Списки", active: vm.profileSubTab == "lists") {
+                    vm.profileSubTab = "lists"
+                }
+                FilterChip(title: "Коллекции (\(vm.userCollections.count))", active: vm.profileSubTab == "collections") {
+                    vm.profileSubTab = "collections"
+                }
+                FilterChip(title: "Друзья", active: vm.profileSubTab == "social") {
+                    vm.profileSubTab = "social"
+                    vm.viewedPublicProfile = nil
+                    if vm.socialUsers.isEmpty && !vm.socialLoading {
+                        vm.loadSocialProfiles()
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    @State private var newCollectionName: String = ""
+
+    @ViewBuilder
+    private var collectionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                TextField("Новая коллекция…", text: $newCollectionName)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                GlassPillButton(title: "Создать", icon: "plus", primary: true) {
+                    if !newCollectionName.trimmingCharacters(in: .whitespaces).isEmpty {
+                        vm.createCollection(newCollectionName)
+                        newCollectionName = ""
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            if vm.userCollections.isEmpty {
+                Text("Пока нет коллекций — добавляйте тайтлы через «В коллекцию».")
+                    .font(.system(size: 13))
+                    .foregroundStyle(PfColors.textSecondary)
+                    .padding(.horizontal, 16)
+            } else {
+                ForEach(vm.userCollections) { col in
+                    LiquidGlassCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("\(col.name) (\(col.items?.count ?? 0))")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                IconCircleButton(icon: "trash") {
+                                    vm.deleteCollection(col.id)
+                                }
+                            }
+                            if let items = col.items, !items.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(spacing: 10) {
+                                        ForEach(items, id: \.stableUid) { cItem in
+                                            Button { vm.openDetail(cItem) } label: {
+                                                PosterCardView(item: cItem, api: vm.api, width: 108, listBadge: vm.badgeFor(cItem))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var socialSection: some View {
+        if let viewed = vm.viewedPublicProfile {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("\(viewed.profile?.username ?? "Профиль") · \(viewed.match_pct ?? 0)%")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    GlassPillButton(title: "К друзьям", icon: "chevron.left") {
+                        vm.viewedPublicProfile = nil
+                    }
+                }
+                .padding(.horizontal, 16)
+
+                ForEach(viewed.items ?? []) { pItem in
+                    let cat = pItem.toCatalogItem()
+                    Button { vm.openDetail(cat) } label: {
+                        HStack(spacing: 10) {
+                            FallbackAsyncImage(
+                                primaryUrl: vm.api.resolveImageUrl(cat.nonEmptyPoster, item: cat, width: 180),
+                                fallbackUrl: nil
+                            )
+                            .frame(width: 44, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(cat.displayTitle).font(.system(size: 14, weight: .bold)).foregroundStyle(.white).lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if let sc = pItem.score, sc > 0 { BadgeText(text: "★ \(sc)", color: .orange) }
+                                    Text(cat.typeDisplay).font(.system(size: 11)).foregroundStyle(PfColors.textSecondary)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                }
+            }
+        } else if vm.socialLoading && vm.socialUsers.isEmpty {
+            HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 140)
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(vm.socialUsers) { su in
+                    Button { vm.openPublicProfile(su.id) } label: {
+                        LiquidGlassCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(su.username + (su.is_self == true ? " (Вы)" : ""))
+                                        .font(.system(size: 15.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    Text("\(su.match_pct ?? 0)% · ★ \((su.avg_score ?? 0) > 0 ? String(format: "%.1f", su.avg_score ?? 0) : "—")")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundStyle(PfColors.accent)
+                                }
+                                if let top = su.top_items, !top.isEmpty {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(top, id: \.stableUid) { ti in
+                                                PosterCardView(item: ti, api: vm.api, width: 88)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
     }
 
     @ViewBuilder

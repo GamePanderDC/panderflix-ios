@@ -87,8 +87,7 @@ private struct AirPlayPickerRepresentable: UIViewRepresentable {
 
 private struct AuthedThumbView: View {
     let api: PanderFlixAPI
-    let hash: String
-    let fileId: Int
+    let url: URL?
     let sec: Int
 
     @State private var image: UIImage? = nil
@@ -111,9 +110,8 @@ private struct AuthedThumbView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
         .task(id: sec) {
             try? await Task.sleep(nanoseconds: 140_000_000)
-            guard !Task.isCancelled,
-                  let url = api.buildThumbUrl(hash: hash, fileId: fileId, tSec: max(0, sec)) else { return }
-            var req = URLRequest(url: url)
+            guard !Task.isCancelled, let u = url else { return }
+            var req = URLRequest(url: u)
             for (k, v) in api.authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode < 400,
@@ -192,15 +190,19 @@ struct PlayerView: View {
     }
 
     private var currentSkipButton: (label: String, target: Double)? {
-        guard launch.mode == "aniliberty", let ani = launch.aniliberty,
-              launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count else { return nil }
-        let ep = ani.episodes[launch.aniIndex]
         let t = globalPosSec
-        if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
-            return ("Пропустить заставку", op.stop)
+        if launch.mode == "aniliberty", let ani = launch.aniliberty,
+           launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
+            let ep = ani.episodes[launch.aniIndex]
+            if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
+                return ("Пропустить заставку", op.stop)
+            }
+            if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
+                return ("Пропустить эндинг", ed.stop)
+            }
         }
-        if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
-            return ("Пропустить эндинг", ed.stop)
+        if let seg = vm.playerSkipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
+            return (seg.label ?? "Пропустить", seg.end)
         }
         return nil
     }
@@ -424,7 +426,7 @@ struct PlayerView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if launch.mode == "aniliberty" {
+                    if launch.mode != "offline" && launch.mode != "embed" {
                         HudIconPill(
                             icon: vm.autoSkipEnabled ? "forward.frame.fill" : "forward.frame",
                             label: vm.autoSkipEnabled ? "Авто" : nil,
@@ -562,7 +564,20 @@ struct PlayerView: View {
                         vm.sendHandoff(launch, posSec: globalPosSec)
                     }
 
-                    // Watch Party
+                    // Watch Party + Emoji Reactions
+                    if vm.activeParty != nil {
+                        ForEach(["❤️", "😂", "😮", "🔥"], id: \.self) { em in
+                            Button {
+                                vm.sendPartyEmoji(em)
+                            } label: {
+                                Text(em)
+                                    .font(.system(size: 16))
+                                    .frame(width: 32, height: 32)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     HudIconPill(icon: "person.2.fill", active: vm.activeParty != nil) {
                         vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
                     }
@@ -594,13 +609,25 @@ struct PlayerView: View {
 
     private var bottomControlBar: some View {
         VStack(spacing: 10) {
-            if isScrubbing && launch.mode == "torrent" && !launch.torrentHash.isEmpty {
+            let thumbSec = max(0, Int(scrubTargetSec))
+            let previewThumbUrl: URL? = {
+                if launch.mode == "torrent" && !launch.torrentHash.isEmpty {
+                    return vm.api.buildThumbUrl(hash: launch.torrentHash, fileId: launch.torrentFileId ?? 1, tSec: thumbSec)
+                }
+                if launch.mode == "aniliberty" && launch.streamUrl.hasPrefix("https://") {
+                    return vm.api.buildStreamUrlThumbUrl(streamUrl: launch.streamUrl, tSec: thumbSec)
+                }
+                if launch.mode == "local" && !launch.localPlayId.isEmpty {
+                    return vm.api.buildLocalThumbUrl(itemId: launch.localPlayId, tSec: thumbSec)
+                }
+                return nil
+            }()
+            if isScrubbing, let ptUrl = previewThumbUrl {
                 VStack(spacing: 4) {
                     AuthedThumbView(
                         api: vm.api,
-                        hash: launch.torrentHash,
-                        fileId: launch.torrentFileId ?? 1,
-                        sec: Int(scrubTargetSec)
+                        url: ptUrl,
+                        sec: thumbSec
                     )
                     Text(formatSecondsClock(scrubTargetSec))
                         .font(.system(size: 12, weight: .bold))
@@ -700,6 +727,13 @@ struct PlayerView: View {
         itemDurationSec = current.durationSec
         activeSubIndex = current.subIndex
         parsedCues = []
+        Task { await vm.loadSkipSegments(for: current) }
+        if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
+            Task {
+                let pb = WatchPartyPlayback(ani_index: current.aniIndex, ani_quality: current.aniQuality, hash: current.torrentHash, file_id: current.torrentFileId ?? 1, title: current.title)
+                _ = try? await vm.api.syncParty(code: code, posSec: current.resumePosSec, paused: false, mode: current.mode, episodeNum: current.episodeNum, playback: pb)
+            }
+        }
 
         let url: URL
         if current.mode == "offline" {
@@ -749,24 +783,36 @@ struct PlayerView: View {
                 }
                 isPlaying = (player.rate > 0.01)
 
-                // AniLiberty Auto-Skip
-                if vm.autoSkipEnabled && current.mode == "aniliberty",
-                   let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
-                    let ep = ani.episodes[current.aniIndex]
+                // Unified Auto-Skip (AniLiberty + AniSkip / MKV Chapters)
+                if vm.autoSkipEnabled {
                     let g = current.seekOffsetSec + sec
-                    if let op = ep.resolvedOpening, g >= op.start && g < op.stop - 1.5 {
-                        let key = "op:\(current.aniIndex)"
-                        if !autoSkippedSegments.contains(key) {
-                            autoSkippedSegments.insert(key)
-                            performSeek(to: op.stop)
-                            vm.showToast("Автопропуск заставки")
+                    var handledAni = false
+                    if current.mode == "aniliberty", let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
+                        let ep = ani.episodes[current.aniIndex]
+                        if let op = ep.resolvedOpening, g >= op.start && g < op.stop - 1.5 {
+                            handledAni = true
+                            let key = "op:\(current.aniIndex)"
+                            if !autoSkippedSegments.contains(key) {
+                                autoSkippedSegments.insert(key)
+                                performSeek(to: op.stop)
+                                vm.showToast("Автопропуск заставки")
+                            }
+                        } else if let ed = ep.resolvedEnding, g >= ed.start && g < ed.stop - 1.5 {
+                            handledAni = true
+                            let key = "ed:\(current.aniIndex)"
+                            if !autoSkippedSegments.contains(key) {
+                                autoSkippedSegments.insert(key)
+                                performSeek(to: ed.stop)
+                                vm.showToast("Автопропуск эндинга")
+                            }
                         }
-                    } else if let ed = ep.resolvedEnding, g >= ed.start && g < ed.stop - 1.5 {
-                        let key = "ed:\(current.aniIndex)"
+                    }
+                    if !handledAni, let seg = vm.playerSkipSegments.first(where: { g >= $0.start && g < $0.end - 1.5 }) {
+                        let key = "sk:\(seg.type):\(Int(seg.start))"
                         if !autoSkippedSegments.contains(key) {
                             autoSkippedSegments.insert(key)
-                            performSeek(to: ed.stop)
-                            vm.showToast("Автопропуск эндинга")
+                            performSeek(to: seg.end)
+                            vm.showToast("Автопропуск: \(seg.label ?? "сегмент")")
                         }
                     }
                 }
@@ -1042,7 +1088,25 @@ struct PlayerView: View {
                     }
                 } else {
                     if let remote = try? await vm.api.syncParty(code: code) {
+                        for rx in remote.reactions ?? [] {
+                            if !vm.seenReactionIds.contains(rx.id) {
+                                vm.seenReactionIds.insert(rx.id)
+                                vm.showToast("\(rx.emoji ?? "") \(rx.name ?? "")")
+                            }
+                        }
                         vm.activeParty = remote
+                        if let rEp = remote.episode_num, rEp != launch.episodeNum {
+                            let it = remote.item ?? launch.item
+                            if remote.mode == "aniliberty", let ani = launch.aniliberty {
+                                vm.playAniLiberty(it, src: ani, index: min(max(0, remote.playback?.ani_index ?? 0), ani.episodes.count - 1), quality: remote.playback?.ani_quality, resumeSec: remote.position_sec ?? 0.0)
+                                return
+                            } else if remote.mode == "torrent", let h = remote.playback?.hash, !h.isEmpty {
+                                let fid = remote.playback?.file_id ?? 1
+                                let f = launch.torrentFiles.first(where: { $0.id == fid }) ?? TorrentFileEntry(id: fid, name: remote.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: rEp)
+                                await vm.startTorrentPlayback(item: it, hash: h, files: launch.torrentFiles.isEmpty ? [f] : launch.torrentFiles, file: f, seekSec: remote.position_sec ?? 0.0)
+                                return
+                            }
+                        }
                         if let rPaused = remote.paused {
                             if rPaused && isPlaying { player.pause(); isPlaying = false }
                             else if !rPaused && !isPlaying { player.play(); isPlaying = true }

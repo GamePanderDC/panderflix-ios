@@ -402,6 +402,7 @@ struct HomeView: View {
                     ("anime_top", "Топ Аниме"),
                     ("movies", "Фильмы"),
                     ("series", "Сериалы"),
+                    ("calendar", "Календарь"),
                     ("shiki_watching", "Смотрю"),
                     ("shiki_planned", "В планах"),
                 ]
@@ -573,6 +574,45 @@ struct HomeView: View {
                                     Spacer()
                                 }
                                 .padding(.vertical, 8)
+                            }
+                        }
+                    }
+                } else if vm.homeCategoryTab == "calendar" {
+                    if vm.calendarLoading && vm.calendarData == nil {
+                        HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 220)
+                    } else {
+                        let cal = vm.calendarData
+                        let buckets: [(String, [CatalogItem])] = [
+                            ("Ваши сериалы (скоро)", cal?.series_upcoming ?? []),
+                            ("Аниме · Сегодня", cal?.today ?? []),
+                            ("Аниме · Завтра", cal?.tomorrow ?? []),
+                            ("Аниме · Вчера", cal?.yesterday ?? []),
+                        ].filter { !$0.1.isEmpty }
+                        if buckets.isEmpty {
+                            Text("Расписание выходов серий пока пусто")
+                                .font(.system(size: 14))
+                                .foregroundStyle(PfColors.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 32)
+                        } else {
+                            ForEach(buckets, id: \.0) { bTitle, bItems in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(bTitle)
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 16)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(alignment: .top, spacing: 12) {
+                                            ForEach(bItems, id: \.stableUid) { item in
+                                                Button { vm.openDetail(item) } label: {
+                                                    PosterCardView(item: item, api: vm.api, width: 122, listBadge: vm.badgeFor(item))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1641,14 +1681,33 @@ struct DetailView: View {
                             }
 
                             if let dir = vm.detailExtras?.director, !dir.isEmpty {
-                                Text((item.type == "anime" ? "Студия: " : "Режиссёр: ") + dir)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(PfColors.textSecondary)
+                                let dirRole = item.type == "anime" ? "studio" : "director"
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        Text(item.type == "anime" ? "Студия:" : "Режиссёр:")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                        ForEach(dir.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, id: \.self) { dn in
+                                            FilterChip(title: dn, active: false) {
+                                                vm.openPersonCredits(dn, role: dirRole)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if let cast = vm.detailExtras?.cast, !cast.isEmpty {
-                                Text("В ролях: \(cast.prefix(6).joined(separator: ", "))")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(PfColors.textSecondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        Text("В ролях:")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                        ForEach(cast.prefix(6), id: \.self) { actor in
+                                            FilterChip(title: actor, active: false) {
+                                                vm.openPersonCredits(actor, role: "cast")
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             let desc = (item.overview?.isEmpty == false ? item.overview : nil) ?? vm.detailAni?.description
@@ -1679,13 +1738,7 @@ struct DetailView: View {
                                         }
                                     } else {
                                         GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
-                                            if let ani = vm.detailAni, !ani.episodes.isEmpty {
-                                                vm.playAniLiberty(item, src: ani, index: 0)
-                                            } else if !vm.detailTorrents.isEmpty {
-                                                vm.quickPlayBestTorrent(item, torrents: vm.detailTorrents)
-                                            } else {
-                                                vm.showToast("Источники ещё загружаются…")
-                                            }
+                                            vm.quickPlaySmart(item)
                                         }
                                         GlassPillButton(title: "На ТВ", icon: "tv") {
                                             vm.sendToTv(item)
@@ -1700,12 +1753,69 @@ struct DetailView: View {
                                     ) {
                                         vm.toggleFavorite(item)
                                     }
+
+                                    Menu {
+                                        if vm.userCollections.isEmpty {
+                                            Text("Создайте коллекцию в Профиле")
+                                        } else {
+                                            ForEach(vm.userCollections) { col in
+                                                let has = col.items?.contains(where: { $0.stableUid == item.stableUid }) == true
+                                                Button {
+                                                    vm.toggleCollectionItem(collectionId: col.id, item: item)
+                                                } label: {
+                                                    Label(col.name, systemImage: has ? "checkmark" : "plus")
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        GlassPillButton(title: "В коллекцию", icon: "text.badge.plus") {}
+                                            .allowsHitTesting(false)
+                                    }
                                 }
                             }
                         }
                         .padding(16)
                     }
                     .padding(.horizontal, 16)
+                    .sheet(item: $vm.personCreditsDialog) { pRes in
+                        LiquidGlassBackdrop {
+                            NavigationStack {
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 14) {
+                                        if vm.personCreditsLoading {
+                                            HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 160)
+                                        } else if let bio = pRes.person?.bio, !bio.isEmpty {
+                                            Text(bio)
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                                .padding(.horizontal, 16)
+                                        }
+                                        let cols = [GridItem(.adaptive(minimum: 108, maximum: 144), spacing: 12)]
+                                        LazyVGrid(columns: cols, spacing: 14) {
+                                            ForEach(pRes.items ?? [], id: \.stableUid) { pIt in
+                                                Button {
+                                                    vm.personCreditsDialog = nil
+                                                    vm.openDetail(pIt)
+                                                } label: {
+                                                    PosterCardView(item: pIt, api: vm.api, width: 108, listBadge: vm.badgeFor(pIt))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                    }
+                                    .padding(.vertical, 16)
+                                }
+                                .navigationTitle(pRes.person?.name ?? "Фильмография")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("Закрыть") { vm.personCreditsDialog = nil }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // Local Server Series Episodes
                     if !(item.local_id ?? "").isEmpty, !vm.detailLocalEpisodes.isEmpty {
