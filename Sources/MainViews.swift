@@ -661,7 +661,7 @@ struct HomeView: View {
     }
 }
 
-private struct IconCircleButton: View {
+struct IconCircleButton: View {
     let icon: String
     let action: () -> Void
     var body: some View {
@@ -2243,7 +2243,7 @@ struct DetailView: View {
     }
 }
 
-private struct FilterChip: View {
+struct FilterChip: View {
     let title: String
     let active: Bool
     let action: () -> Void
@@ -2261,7 +2261,7 @@ private struct FilterChip: View {
     }
 }
 
-private struct BadgeText: View {
+struct BadgeText: View {
     let text: String
     let color: Color
     var body: some View {
