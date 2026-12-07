@@ -304,7 +304,11 @@ final class PanderFlixAPI {
         audioIndex: Int = 0,
         torrentMeta: TorrentRelease? = nil,
         aniIndex: Int = 0,
-        aniQuality: String = "1080p"
+        aniQuality: String = "1080p",
+        embedEpId: Int? = nil,
+        embedStudio: String = "",
+        embedIndex: Int = 0,
+        embedUrl: String = ""
     ) async {
         struct SaveCwReq: Encodable {
             let uid: String
@@ -328,6 +332,13 @@ final class PanderFlixAPI {
                 ani_title: item.displayTitle,
                 ani_index: aniIndex,
                 ani_quality: aniQuality
+            )
+        } else if mode == "embed" {
+            pb = ContinuePlaybackData(
+                embed_ep_id: embedEpId,
+                embed_studio: embedStudio.isEmpty ? nil : embedStudio,
+                embed_index: embedIndex,
+                embed_url: embedUrl.isEmpty ? nil : embedUrl
             )
         } else {
             pb = ContinuePlaybackData(

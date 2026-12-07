@@ -387,13 +387,16 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
 
-                // Category Tabs (Всё | Аниме | Топ Аниме | Фильмы | Сериалы)
+                // Category Tabs (Всё | Свежие серии | Аниме | Топ Аниме | Фильмы | Сериалы | Смотрю | В планах)
                 let catTabs: [(String, String)] = [
                     ("all", "Всё"),
+                    ("anime_new", "Свежие серии"),
                     ("anime", "Аниме"),
                     ("anime_top", "Топ Аниме"),
                     ("movies", "Фильмы"),
                     ("series", "Сериалы"),
+                    ("shiki_watching", "Смотрю"),
+                    ("shiki_planned", "В планах"),
                 ]
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -526,6 +529,46 @@ struct HomeView: View {
                         }
                     }
                 }
+                    // Infinite Discovery Feed at bottom of "Всё"
+                    if !vm.homeDiscoverItems.isEmpty || !vm.homeSections.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Бесконечная лента")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+
+                            let dCols = [
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10),
+                            ]
+                            LazyVGrid(columns: dCols, spacing: 14) {
+                                ForEach(vm.homeDiscoverItems, id: \.stableUid) { item in
+                                    Button {
+                                        vm.openDetail(item)
+                                    } label: {
+                                        PosterCardView(item: item, api: vm.api, width: 108)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onAppear {
+                                        vm.loadMoreHomeDiscoverIfNeeded(currentItem: item)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+
+                            if vm.homeDiscoverHasMore {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                        .tint(PfColors.accent)
+                                        .onAppear { vm.loadMoreHomeDiscover() }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 8)
+                            }
+                        }
+                    }
                 } else {
                     if !vm.homeCategoryGenres.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -571,6 +614,9 @@ struct HomeView: View {
                                     PosterCardView(item: item, api: vm.api, width: 108)
                                 }
                                 .buttonStyle(.plain)
+                                .onAppear {
+                                    vm.loadMoreHomeCategoryIfNeeded(currentItem: item)
+                                }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -578,16 +624,12 @@ struct HomeView: View {
                         if vm.homeCategoryHasMore {
                             HStack {
                                 Spacer()
-                                if vm.homeCategoryLoading {
-                                    ProgressView().tint(PfColors.accent)
-                                } else {
-                                    GlassPillButton(title: "Загрузить ещё", icon: "chevron.down", primary: false) {
-                                        vm.loadMoreHomeCategory()
-                                    }
-                                }
+                                ProgressView()
+                                    .tint(PfColors.accent)
+                                    .onAppear { vm.loadMoreHomeCategory() }
                                 Spacer()
                             }
-                            .padding(.top, 4)
+                            .padding(.vertical, 8)
                         }
                     }
                 }
@@ -1472,21 +1514,8 @@ struct DetailView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Ambient full-screen blurred backdrop matching Android DetailScreen
-            LiquidGlassBackdrop {
-                if let bUrl = backdropUrl {
-                    FallbackAsyncImage(
-                        primaryUrl: bUrl,
-                        fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400)
-                    )
-                    .ignoresSafeArea()
-                    .blur(radius: 36)
-                    .opacity(0.30)
-                }
-            }
-
-            ScrollView {
+        GeometryReader { geo in
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 18) {
                     // Clean Nav Bar
                     HStack {
@@ -2108,7 +2137,24 @@ struct DetailView: View {
                         RelatedShelf(title: "Похожее", items: sim, api: vm.api) { vm.openDetail($0) }
                     }
                 }
+                .frame(width: geo.size.width, alignment: .leading)
                 .padding(.bottom, 36)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .background {
+                LiquidGlassBackdrop {
+                    if let bUrl = backdropUrl {
+                        FallbackAsyncImage(
+                            primaryUrl: bUrl,
+                            fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400)
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .ignoresSafeArea()
+                        .blur(radius: 36)
+                        .opacity(0.30)
+                    }
+                }
             }
         }
     }
@@ -2199,16 +2245,31 @@ private struct RelatedShelf: View {
 struct EmbedPlayerView: View {
     @EnvironmentObject var vm: MainViewModel
     let launch: PlayerLaunch
+    @State private var aiMode: String = "off" // "off" | "anime4k" | "kino"
+
+    private var aiLabel: String {
+        switch aiMode {
+        case "anime4k": return "✨ Anime4K"
+        case "kino": return "✨ Кино+"
+        default: return "✨ AI"
+        }
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            EmbedWebRepresentable(urlString: launch.streamUrl)
-                .ignoresSafeArea(edges: .bottom)
+            EmbedWebRepresentable(
+                urlString: launch.streamUrl,
+                resumeSec: Int(launch.resumePosSec),
+                aiMode: aiMode
+            ) { pos, dur in
+                vm.saveEmbedContinueProgress(launch: launch, posSec: pos, durSec: dur)
+            }
+            .ignoresSafeArea(edges: .bottom)
 
             VStack {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     GlassPillButton(title: "Закрыть", icon: "xmark") {
                         vm.playerLaunch = nil
                     }
@@ -2223,6 +2284,11 @@ struct EmbedPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    FilterChip(title: aiLabel, active: aiMode != "off") {
+                        aiMode = (aiMode == "off") ? "anime4k" : (aiMode == "anime4k" ? "kino" : "off")
+                        let msg = aiMode == "anime4k" ? "Anime4K (GPU фильтр резкости) включён" : (aiMode == "kino" ? "Кино+ (контраст и чёткость) включён" : "AI-фильтр выключен")
+                        vm.showToast(msg)
+                    }
                     if launch.embedIndex > 0 {
                         IconCircleButton(icon: "chevron.left") {
                             vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex - 1, episodesOverride: launch.embedEpisodes)
@@ -2246,11 +2312,77 @@ struct EmbedPlayerView: View {
 
 private struct EmbedWebRepresentable: UIViewRepresentable {
     let urlString: String
+    let resumeSec: Int
+    let aiMode: String
+    let onProgress: (Double, Double) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(onProgress: onProgress) }
+
+    private func buildWrapperHtml(url: String, seekSec: Int) -> String {
+        let escaped = url.replacingOccurrences(of: "\"", with: "&quot;")
+        return """
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <style>html,body,#wrap,iframe{margin:0;padding:0;width:100%;height:100%;background:#000;border:0;overflow:hidden;}</style>
+        </head><body>
+        <svg width="0" height="0" style="position:absolute">
+          <defs>
+            <filter id="pfEmbedAnime4K" color-interpolation-filters="sRGB">
+              <feConvolveMatrix order="3" kernelMatrix="0 -0.65 0 -0.65 3.6 -0.65 0 -0.65 0" preserveAlpha="true" result="s"/>
+              <feColorMatrix in="s" type="saturate" values="1.10"/>
+            </filter>
+            <filter id="pfEmbedKino" color-interpolation-filters="sRGB">
+              <feConvolveMatrix order="3" kernelMatrix="0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0" preserveAlpha="true" result="c"/>
+              <feColorMatrix in="c" type="saturate" values="1.14"/>
+            </filter>
+          </defs>
+        </svg>
+        <div id="wrap"><iframe id="fr" src="\(escaped)" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
+        <script>
+          var lastSend = 0, curPos = 0, curDur = 0, seekTarget = \(seekSec);
+          window.setPfAi = function(m) {
+            var w = document.getElementById('wrap');
+            if (!w) return;
+            if (m === 'anime4k') w.style.filter = 'url(#pfEmbedAnime4K) contrast(1.06)';
+            else if (m === 'kino') w.style.filter = 'url(#pfEmbedKino) contrast(1.09) brightness(1.02)';
+            else w.style.filter = '';
+          };
+          window.addEventListener('message', function(ev) {
+            var d = ev && ev.data;
+            if (typeof d === 'string') { try { d = JSON.parse(d); } catch(e) { return; } }
+            if (!d || typeof d !== 'object') return;
+            var k = String(d.key || d.event || '');
+            if (k === 'kodik_player_duration_change' && Number(d.value) > 0) curDur = Number(d.value);
+            else if (k === 'kodik_player_time_update') {
+              var t = Number(d.value != null ? d.value : d.time);
+              if (t >= 0) {
+                curPos = t;
+                var now = Date.now();
+                if (now - lastSend > 7000 && window.webkit && window.webkit.messageHandlers.pfEmbedProgress) {
+                  lastSend = now;
+                  window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curPos, dur: curDur});
+                }
+              }
+            } else if (k === 'kodik_player_play' && seekTarget > 5) {
+              var f = document.getElementById('fr');
+              if (f && f.contentWindow) {
+                try { f.contentWindow.postMessage(JSON.stringify({key:'kodik_player_seek', value: seekTarget}), '*'); } catch(e) {}
+              }
+              seekTarget = 0;
+            } else if (k === 'kodik_player_pause' && window.webkit && window.webkit.messageHandlers.pfEmbedProgress) {
+              window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curPos, dur: curDur});
+            } else if (k === 'kodik_player_video_ended' && window.webkit && window.webkit.messageHandlers.pfEmbedProgress) {
+              window.webkit.messageHandlers.pfEmbedProgress.postMessage({pos: curDur > 0 ? curDur : curPos, dur: curDur});
+            }
+          });
+        </script></body></html>
+        """
+    }
 
     func makeUIView(context: Context) -> WKWebView {
+        let ucc = WKUserContentController()
+        ucc.add(context.coordinator, name: "pfEmbedProgress")
         let cfg = WKWebViewConfiguration()
+        cfg.userContentController = ucc
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.allowsPictureInPictureMediaPlayback = true
@@ -2259,24 +2391,50 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
         wv.isOpaque = false
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
-        if let u = URL(string: urlString) {
-            wv.load(URLRequest(url: u))
-        }
+        context.coordinator.loadedUrl = urlString
+        context.coordinator.lastAiMode = aiMode
+        wv.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: URL(string: "https://kino.gamepander.ru/"))
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if uiView.url?.absoluteString != urlString, let u = URL(string: urlString) {
-            uiView.load(URLRequest(url: u))
+        context.coordinator.onProgress = onProgress
+        if context.coordinator.loadedUrl != urlString {
+            context.coordinator.loadedUrl = urlString
+            uiView.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: URL(string: "https://kino.gamepander.ru/"))
+        }
+        if context.coordinator.lastAiMode != aiMode {
+            context.coordinator.lastAiMode = aiMode
+            uiView.evaluateJavaScript("window.setPfAi && window.setPfAi('\(aiMode)');", completionHandler: nil)
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "pfEmbedProgress")
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        var onProgress: (Double, Double) -> Void
+        var loadedUrl: String = ""
+        var lastAiMode: String = "off"
         private let allowedHosts = [
             "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc",
             "aniqit.com", "aniboom.one", "sovetromantica.com", "sibnet.ru",
-            "vk.com", "vkvideo.ru"
+            "vk.com", "vkvideo.ru", "kino.gamepander.ru"
         ]
+
+        init(onProgress: @escaping (Double, Double) -> Void) {
+            self.onProgress = onProgress
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "pfEmbedProgress", let dict = message.body as? [String: Any] else { return }
+            let pos = (dict["pos"] as? Double) ?? Double(dict["pos"] as? Int ?? 0)
+            let dur = (dict["dur"] as? Double) ?? Double(dict["dur"] as? Int ?? 0)
+            DispatchQueue.main.async {
+                self.onProgress(pos, dur)
+            }
+        }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             return nil

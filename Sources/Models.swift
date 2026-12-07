@@ -482,6 +482,10 @@ struct ContinuePlaybackData: Codable, Hashable, Sendable {
     var tor_file_id: Int?
     var tor_file_name: String?
     var tor_audio_index: Int?
+    var embed_ep_id: Int?
+    var embed_studio: String?
+    var embed_index: Int?
+    var embed_url: String?
 }
 
 struct ContinueWatchingEntry: Codable, Identifiable, Hashable, Sendable {

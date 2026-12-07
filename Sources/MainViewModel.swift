@@ -41,6 +41,10 @@ final class MainViewModel: ObservableObject {
     @Published var homeCategoryPage: Int = 1
     @Published var homeCategoryHasMore: Bool = false
     @Published var homeCategoryLoading: Bool = false
+    @Published var homeDiscoverItems: [CatalogItem] = []
+    @Published var homeDiscoverPage: Int = 0
+    @Published var homeDiscoverHasMore: Bool = true
+    @Published var homeDiscoverLoading: Bool = false
 
     // Local Library tab state
     @Published var localItems: [CatalogItem] = []
@@ -189,6 +193,9 @@ final class MainViewModel: ObservableObject {
             homeSections = cat.sections ?? []
             heroSlides = buildBalancedHeroSlides(homeSections)
             if onlineSuggestions.isEmpty { rebuildOnlineSuggestions() }
+            if homeDiscoverItems.isEmpty {
+                loadMoreHomeDiscover()
+            }
         }
         if let cw = await cwReq { continueItems = cw }
         if let fv = await favReq { favorites = fv }
@@ -477,6 +484,41 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func loadMoreHomeCategoryIfNeeded(currentItem: CatalogItem) {
+        guard !homeCategoryLoading, homeCategoryHasMore, homeCategoryTab != "all" else { return }
+        if let idx = homeCategoryItems.firstIndex(where: { $0.stableUid == currentItem.stableUid }),
+           idx >= max(0, homeCategoryItems.count - 6) {
+            loadMoreHomeCategory()
+        }
+    }
+
+    func loadMoreHomeDiscover() {
+        guard !homeDiscoverLoading, homeDiscoverHasMore else { return }
+        let nextPage = max(1, homeDiscoverPage + 1)
+        homeDiscoverLoading = true
+        Task {
+            do {
+                let res = try await api.fetchCatalog(tab: "discover", page: nextPage)
+                var seen = Set(homeDiscoverItems.map { $0.stableUid })
+                let extra = (res.items ?? []).filter { seen.insert($0.stableUid).inserted }
+                homeDiscoverItems.append(contentsOf: extra)
+                homeDiscoverPage = nextPage
+                homeDiscoverHasMore = (res.has_more ?? false) && !extra.isEmpty
+                homeDiscoverLoading = false
+            } catch {
+                homeDiscoverLoading = false
+            }
+        }
+    }
+
+    func loadMoreHomeDiscoverIfNeeded(currentItem: CatalogItem) {
+        guard !homeDiscoverLoading, homeDiscoverHasMore else { return }
+        if let idx = homeDiscoverItems.firstIndex(where: { $0.stableUid == currentItem.stableUid }),
+           idx >= max(0, homeDiscoverItems.count - 6) {
+            loadMoreHomeDiscover()
+        }
+    }
+
     func selectAnimeVoice(_ src: AniLibertySource) {
         detailSelectedStudioVoice = ""
         detailSelectedEmbedStudio = ""
@@ -749,7 +791,13 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func playEmbedEpisode(_ item: CatalogItem, studio: String, index: Int, episodesOverride: [EmbedEpisodeInfo]? = nil) {
+    func playEmbedEpisode(
+        _ item: CatalogItem,
+        studio: String,
+        index: Int,
+        episodesOverride: [EmbedEpisodeInfo]? = nil,
+        resumeSec: Double = 0.0
+    ) {
         let eps = episodesOverride ?? detailEmbedPack?.episodes ?? []
         guard index >= 0 && index < eps.count else { return }
         let ep = eps[index]
@@ -764,7 +812,7 @@ final class MainViewModel: ObservableObject {
                 let epNum = ep.ordinal ?? (index + 1)
                 let stLabel = (best?.team?.isEmpty == false) ? (best?.team ?? studio) : studio
                 if !eUrl.isEmpty {
-                    playerLaunch = PlayerLaunch(
+                    let launch = PlayerLaunch(
                         item: item,
                         mode: "embed",
                         streamUrl: eUrl,
@@ -772,7 +820,7 @@ final class MainViewModel: ObservableObject {
                         subtitle: "Серия \(epNum) · \(stLabel)",
                         episodeNum: epNum,
                         durationSec: 0.0,
-                        resumePosSec: 0.0,
+                        resumePosSec: resumeSec,
                         seekOffsetSec: 0.0,
                         sessionId: "",
                         audioIndex: 0,
@@ -802,6 +850,8 @@ final class MainViewModel: ObservableObject {
                         embedEpisodes: eps,
                         embedIndex: index
                     )
+                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
+                    playerLaunch = launch
                 } else if !direct.isEmpty {
                     playerLaunch = PlayerLaunch(
                         item: item,
@@ -811,7 +861,7 @@ final class MainViewModel: ObservableObject {
                         subtitle: "Серия \(epNum) · \(stLabel)",
                         episodeNum: epNum,
                         durationSec: 0.0,
-                        resumePosSec: 0.0,
+                        resumePosSec: resumeSec,
                         seekOffsetSec: 0.0,
                         sessionId: "",
                         audioIndex: 0,
@@ -844,6 +894,28 @@ final class MainViewModel: ObservableObject {
             } catch {
                 startingPlay = false
                 showToast("Не удалось открыть сторонний плеер")
+            }
+        }
+    }
+
+    func saveEmbedContinueProgress(launch: PlayerLaunch, posSec: Double, durSec: Double) {
+        guard launch.mode == "embed" else { return }
+        let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
+        Task {
+            await api.saveContinueWatching(
+                item: launch.item,
+                mode: "embed",
+                subtitle: launch.subtitle,
+                episodeNum: launch.episodeNum,
+                position: max(0.0, posSec),
+                duration: max(0.0, durSec),
+                embedEpId: epId,
+                embedStudio: launch.embedStudio,
+                embedIndex: launch.embedIndex,
+                embedUrl: launch.streamUrl
+            )
+            if let cw = try? await api.fetchContinueWatching() {
+                continueItems = cw
             }
         }
     }
@@ -1038,6 +1110,66 @@ final class MainViewModel: ObservableObject {
         let it = cw.item ?? CatalogItem(uid: cw.uid, id: cw.uid, type: "movie", title: cw.resolvedTitle)
         let posSec = max(0.0, cw.resolvedPos)
         let pb = cw.playback
+
+        if cw.mode == "embed" {
+            startingPlay = true
+            Task {
+                if let src = try? await api.fetchSources(it, mode: "fast"), let pack = src.embed_players, let eps = pack.episodes, !eps.isEmpty {
+                    startingPlay = false
+                    let studio = (pb?.embed_studio?.isEmpty == false ? pb?.embed_studio : nil) ?? pack.studios?.first?.team ?? "Kodik"
+                    let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
+                    let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
+                    let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
+                    playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
+                } else if let eUrl = pb?.embed_url, !eUrl.isEmpty {
+                    startingPlay = false
+                    let studio = pb?.embed_studio ?? "Kodik"
+                    let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: cw.episode_num ?? 1, name: nil, season: nil)]
+                    playerLaunch = PlayerLaunch(
+                        item: it,
+                        mode: "embed",
+                        streamUrl: eUrl,
+                        title: it.displayTitle,
+                        subtitle: cw.subtitle ?? "Серия \(cw.episode_num ?? 1)",
+                        episode_num: cw.episode_num,
+                        durationSec: 0.0,
+                        resumePosSec: posSec,
+                        seekOffsetSec: 0.0,
+                        sessionId: "",
+                        audioIndex: 0,
+                        subIndex: -1,
+                        audioTracks: [],
+                        subtitleTracks: [],
+                        aniliberty: nil,
+                        aniIndex: 0,
+                        aniQuality: "1080p",
+                        torrentHash: "",
+                        torrentFiles: [],
+                        torrentFileId: nil,
+                        torrentFileName: "",
+                        torrentMeta: nil,
+                        transcodeQuality: "auto",
+                        localPlayId: "",
+                        localMediaSourceId: "",
+                        localAudioStreamIndex: nil,
+                        localAudioStreams: [],
+                        localEpisodes: [],
+                        localEpIndex: 0,
+                        offlineId: "",
+                        offlineSubPath: "",
+                        offlineGroup: [],
+                        offlineIndex: 0,
+                        embedStudio: studio,
+                        embedEpisodes: fallbackEps,
+                        embedIndex: 0
+                    )
+                } else {
+                    startingPlay = false
+                    openDetail(it)
+                }
+            }
+            return
+        }
 
         if cw.mode == "aniliberty" {
             startingPlay = true
