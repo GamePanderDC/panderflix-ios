@@ -599,10 +599,11 @@ struct PersonInfo: Codable, Hashable, Sendable {
     var bio: String?
 }
 
-struct PersonCreditsResponse: Codable, Sendable {
+struct PersonCreditsResponse: Codable, Identifiable, Sendable {
     var ok: Bool?
     var person: PersonInfo?
     var items: [CatalogItem]?
+    var id: String { person?.name ?? "person" }
 }
 
 struct SocialUserCard: Codable, Identifiable, Hashable, Sendable {
