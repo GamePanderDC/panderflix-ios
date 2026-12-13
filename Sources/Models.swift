@@ -277,6 +277,55 @@ struct EmbedResolveResponse: Codable, Sendable {
     var best: EmbedStudioInfo?
 }
 
+struct GpuStatusResponse: Codable, Sendable {
+    var ok: Bool?
+    var online: Bool?
+    var gpu: String?
+    var name: String?
+    var active_jobs: Int?
+    var jobs_done: Int?
+}
+
+struct EmbedStreamResolveResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var error: String?
+    var stream_type: String?
+    var provider: String?
+    var url: String?
+    var streams: [String: String]?
+    var audio_names: [String]?
+    var subtitles: [SubtitleTrackInfo]?
+    var duration: Double?
+    var embed_url: String?
+}
+
+struct TrailerResolveResponse: Codable, Sendable {
+    var ok: Bool?
+    var yt_id: String?
+    var direct_url: String?
+    var direct_hls: String?
+    var rutube_embed: String?
+    var embed_url: String?
+}
+
+struct QuickPlayResponse: Codable, Sendable {
+    var ok: Bool?
+    var error: String?
+    var action: String?
+    var cw: ContinueWatchingEntry?
+    var local_id: String?
+    var aniliberty: AniLibertySource?
+    var studio: String?
+    var embed_players: EmbedPlayerPack?
+    var ep_index: Int?
+    var resolved_stream: EmbedStreamResolveResponse?
+    var hash: String?
+    var files: [TorrentFileEntry]?
+    var file: TorrentFileEntry?
+    var release: TorrentRelease?
+    var shiki_id: FlexString?
+}
+
 struct SourcesResponse: Codable, Sendable {
     var ok: Bool?
     var shiki_id: FlexString?
@@ -472,6 +521,7 @@ struct SubtitleTrackInfo: Codable, Identifiable, Hashable, Sendable {
     var lang: String?
     var title: String?
     var label: String?
+    var url: String? = nil
     var forced: Bool?
 
     var resolvedIndex: Int { sub_index ?? index ?? 0 }
@@ -1041,6 +1091,13 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var embedStudio: String = ""
     var embedEpisodes: [EmbedEpisodeInfo] = []
     var embedIndex: Int = 0
+    var embedDirectUrl: String = ""
+    var embedAudioNames: [String] = []
+    var embedExtSubtitles: [SubtitleTrackInfo] = []
+    var embedPackSnapshot: EmbedPlayerPack? = nil
+    var isOnlineGpu: Bool = false
+    var gpuQuality: String = "fsrcnnx_4k"
+    var isAnimeContent: Bool = false
 }
 
 struct SubCue: Identifiable, Hashable, Sendable {

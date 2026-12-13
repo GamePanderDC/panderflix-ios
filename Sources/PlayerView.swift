@@ -8,6 +8,31 @@ import UIKit
 final class PlayerHostUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private lazy var metalView: MetalEnhancerView? = MetalEnhancerView(frame: bounds)
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        metalView?.frame = bounds
+    }
+
+    func configureEnhancer(player: AVPlayer, videoGravity: AVLayerVideoGravity, aiMode: String, pipActive: Bool) {
+        let useMetal = (aiMode != "off") && !pipActive && !player.isExternalPlaybackActive
+        guard let mv = metalView else { return }
+        if mv.superview !== self {
+            mv.frame = bounds
+            addSubview(mv)
+        }
+        mv.videoGravity = videoGravity
+        mv.aiMode = aiMode
+        if useMetal {
+            mv.attach(to: player.currentItem)
+            mv.isHidden = false
+            mv.isPaused = false
+        } else {
+            mv.isHidden = true
+            mv.isPaused = true
+        }
+    }
 }
 
 final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
@@ -50,6 +75,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
     let player: AVPlayer
     let videoGravity: AVLayerVideoGravity
     let pipHolder: PipControllerHolder
+    let aiMode: String
 
     func makeUIView(context: Context) -> PlayerHostUIView {
         let view = PlayerHostUIView()
@@ -57,6 +83,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
         view.playerLayer.player = player
         view.playerLayer.videoGravity = videoGravity
         pipHolder.attach(to: view.playerLayer)
+        view.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive)
         return view
     }
 
@@ -68,6 +95,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
             uiView.playerLayer.videoGravity = videoGravity
         }
         pipHolder.attach(to: uiView.playerLayer)
+        uiView.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive)
     }
 }
 
@@ -164,6 +192,8 @@ struct PlayerView: View {
     // Speed, Buffering & Remote Telemetry
     @State private var playbackSpeed: Float = 1.0
     @State private var stallDates: [Date] = []
+    @State private var stallStartAt: Date? = nil
+    @State private var bufferingBannerDismissed: Bool = false
     @State private var showBufferingBanner: Bool = false
     @State private var remoteTask: Task<Void, Never>? = nil
 
@@ -223,8 +253,13 @@ struct PlayerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // Video Layer + PiP
-                PlayerSurfaceRepresentable(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
+                // Video Layer + Metal AI Shader + PiP
+                PlayerSurfaceRepresentable(
+                    player: player,
+                    videoGravity: videoGravity,
+                    pipHolder: pipHolder,
+                    aiMode: vm.resolvedAiMode(for: launch)
+                )
                     .ignoresSafeArea()
 
                 // Subtitles Layer
@@ -311,6 +346,7 @@ struct PlayerView: View {
                             }
                             GlassPillButton(title: "Скрыть") {
                                 showBufferingBanner = false
+                                bufferingBannerDismissed = true
                                 stallDates.removeAll()
                             }
                         }
@@ -427,6 +463,9 @@ struct PlayerView: View {
                     let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
                     vm.playLocalItem(launch.item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: launch.localEpisodes, epIndex: idx)
                 }
+            }, onSelectEmbedEp: { idx in
+                showEpisodesSheet = false
+                vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: idx, episodesOverride: launch.embedEpisodes)
             })
             .preferredColorScheme(.dark)
         }
@@ -498,7 +537,7 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Audio Tracks (Torrent & Local Jellyfin)
+                    // Audio & Studio Tracks (Local, Online HLS / Collaps + Studios, Torrent)
                     if launch.mode == "local" && launch.localAudioStreams.count > 1 {
                         Menu {
                             ForEach(launch.localAudioStreams) { st in
@@ -514,6 +553,49 @@ struct PlayerView: View {
                             }
                         } label: {
                             HudIconLabel(icon: "waveform", label: "Звук")
+                        }
+                    } else if launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1) {
+                        Menu {
+                            if !launch.audioTracks.isEmpty {
+                                Section("Дорожки внутри плеера") {
+                                    ForEach(launch.audioTracks) { tr in
+                                        Button {
+                                            selectOnlineAudio(tr.resolvedIndex)
+                                        } label: {
+                                            let lbl = (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
+                                            if tr.resolvedIndex == launch.audioIndex {
+                                                Label(lbl, systemImage: "checkmark")
+                                            } else {
+                                                Text(lbl)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let studios = launch.embedPackSnapshot?.studios, !studios.isEmpty {
+                                Section("Озвучки и источники (\(studios.count))") {
+                                    ForEach(Array(studios.enumerated()), id: \.offset) { _, st in
+                                        let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
+                                        Button {
+                                            vm.saveTitleSourceSelection(launch.item, mode: "embed", studio: stName)
+                                            let targetEps = launch.embedPackSnapshot?.studio_episodes?[stName]
+                                                ?? launch.embedPackSnapshot?.episodes
+                                                ?? launch.embedEpisodes
+                                            let epIdx = launch.episodeNum.flatMap { n in targetEps.firstIndex(where: { $0.ordinal == n }) }
+                                                ?? min(max(0, launch.embedIndex), max(0, targetEps.count - 1))
+                                            vm.playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: targetEps, resumeSec: globalPosSec)
+                                        } label: {
+                                            if launch.embedStudio.caseInsensitiveCompare(stName) == .orderedSame {
+                                                Label("🎬 \(stName)", systemImage: "checkmark")
+                                            } else {
+                                                Text("🎬 \(stName)")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "waveform", label: "Озвучка")
                         }
                     } else if launch.audioTracks.count > 1 {
                         Menu {
@@ -612,41 +694,95 @@ struct PlayerView: View {
                         HudIconLabel(icon: "gauge.medium", label: abs(playbackSpeed - 1.0) > 0.05 ? String(format: "%.2gx", playbackSpeed) : nil, active: abs(playbackSpeed - 1.0) > 0.05)
                     }
 
-                    // Torrent Quality Menu
+                    // RX 9070 4K Toggle + Quality Menu + Metal 4K AI
+                    if launch.mode == "hls" || launch.mode == "aniliberty" {
+                        let rxLabel = vm.onlineGpuUpgrading ? "RX…" : (launch.isOnlineGpu ? "⚡ RX9070" : "RX 9070")
+                        HudIconPill(icon: "bolt.fill", label: rxLabel, active: launch.isOnlineGpu || vm.onlineGpuUpgrading) {
+                            vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                        }
+                    }
+
+                    let aiModeNow = vm.resolvedAiMode(for: launch)
+                    let aiPillLbl = aiModeNow == "anime4k" ? "Anime4K" : (aiModeNow == "kino" ? "Кино+" : "AI:Выкл")
+                    HudIconPill(icon: "wand.and.stars", label: aiPillLbl, active: aiModeNow != "off") {
+                        vm.cycleAiMode(for: launch)
+                    }
+
                     if launch.mode == "torrent" {
                         Menu {
-                            ForEach(["auto", "1080p", "720p", "480p"], id: \.self) { q in
+                            ForEach([("auto", "AUTO (Direct)"), ("4k", "⚡ 4K (RX 9070)"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p")], id: \.0) { (q, lbl) in
                                 Button {
                                     switchTorrentQuality(q)
                                 } label: {
                                     if launch.transcodeQuality == q {
-                                        Label(q.uppercased(), systemImage: "checkmark")
+                                        Label(lbl, systemImage: "checkmark")
                                     } else {
-                                        Text(q.uppercased())
+                                        Text(lbl)
                                     }
                                 }
                             }
                         } label: {
                             HudIconLabel(icon: "sparkles.tv", label: launch.transcodeQuality.uppercased())
                         }
-                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
-                        let streams = ani.episodes[launch.aniIndex].streams
-                        if streams.count > 1 {
-                            Menu {
-                                ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
-                                    Button {
-                                        vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
-                                    } label: {
-                                        if launch.aniQuality == q {
-                                            Label(q, systemImage: "checkmark")
-                                        } else {
-                                            Text(q)
-                                        }
+                    } else if launch.mode == "hls" || (launch.mode == "aniliberty" && launch.isOnlineGpu) {
+                        Menu {
+                            ForEach([
+                                ("anime4k_4k", "⚡ RX 9070: Anime4K 4K"),
+                                ("fsrcnnx_4k", "⚡ RX 9070: FSRCNNX 4K"),
+                                ("anime4k_1440p", "⚡ RX 9070: Anime4K 1440p"),
+                                ("fsrcnnx_1440p", "⚡ RX 9070: FSRCNNX 1440p"),
+                            ], id: \.0) { (gq, lbl) in
+                                Button {
+                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
+                                } label: {
+                                    if launch.isOnlineGpu && launch.gpuQuality == gq {
+                                        Label(lbl, systemImage: "checkmark")
+                                    } else {
+                                        Text(lbl)
                                     }
                                 }
-                            } label: {
-                                HudIconLabel(icon: "sparkles.tv", label: launch.aniQuality)
                             }
+                            if launch.isOnlineGpu {
+                                Divider()
+                                Button("Прямой поток (без RX 9070)") {
+                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                                }
+                            }
+                            if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
+                                Divider()
+                                let streams = ani.episodes[launch.aniIndex].streams
+                                ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
+                                    Button("AniLiberty: \(q)") {
+                                        vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HudIconLabel(icon: "sparkles.tv", label: launch.isOnlineGpu ? "4K" : "HD")
+                        }
+                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
+                        let streams = ani.episodes[launch.aniIndex].streams
+                        Menu {
+                            ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
+                                Button {
+                                    vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                } label: {
+                                    if launch.aniQuality == q {
+                                        Label(q, systemImage: "checkmark")
+                                    } else {
+                                        Text(q)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("⚡ RX 9070: Anime4K 4K") {
+                                vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: "anime4k_4k")
+                            }
+                            Button("⚡ RX 9070: FSRCNNX 4K") {
+                                vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: "fsrcnnx_4k")
+                            }
+                        } label: {
+                            HudIconLabel(icon: "sparkles.tv", label: launch.aniQuality)
                         }
                     }
 
@@ -717,6 +853,9 @@ struct PlayerView: View {
                 if launch.mode == "torrent" && !launch.torrentHash.isEmpty {
                     return vm.api.buildThumbUrl(hash: launch.torrentHash, fileId: launch.torrentFileId ?? 1, tSec: thumbSec)
                 }
+                if launch.mode == "hls" && !launch.embedDirectUrl.isEmpty {
+                    return vm.api.buildStreamUrlThumbUrl(streamUrl: vm.api.resolveUrl(launch.embedDirectUrl), tSec: thumbSec)
+                }
                 if launch.mode == "aniliberty" && launch.streamUrl.hasPrefix("https://") {
                     return vm.api.buildStreamUrlThumbUrl(streamUrl: launch.streamUrl, tSec: thumbSec)
                 }
@@ -770,6 +909,16 @@ struct PlayerView: View {
             }
 
             HStack(spacing: 28) {
+                if hasPrevEpisode {
+                    Button {
+                        playPrevEpisode()
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     seekRelative(by: -15.0)
                     flashSeekBadge("-15 с")
@@ -851,22 +1000,32 @@ struct PlayerView: View {
             return
         }
 
-        let headers = (current.mode == "torrent" || current.mode == "local") ? vm.api.authHeaders() : [:]
+        let needsAuth = (current.mode == "torrent" || current.mode == "local" || current.streamUrl.contains("/pf-cinema/"))
+        let headers = needsAuth ? vm.api.authHeaders() : [:]
         let asset = headers.isEmpty
             ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let playerItem = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: playerItem)
 
-        if current.resumePosSec > 1.5 && current.mode != "torrent" {
-            pendingResumeSeekSec = current.resumePosSec
-            let cm = CMTime(seconds: current.resumePosSec, preferredTimescale: 600)
+        let relSeekSec = current.resumePosSec - current.seekOffsetSec
+        if relSeekSec > 1.5 && current.mode != "torrent" {
+            pendingResumeSeekSec = relSeekSec
+            let cm = CMTime(seconds: relSeekSec, preferredTimescale: 600)
             player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         } else {
             pendingResumeSeekSec = 0.0
         }
         player.play()
         isPlaying = true
+
+        if current.mode == "hls" && !current.isOnlineGpu && current.audioIndex > 0 {
+            let targetAud = current.audioIndex
+            Task {
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                await applyLocalHlsAudioOption(index: targetAud)
+            }
+        }
 
         // Periodic Time Observer (0.4s)
         let interval = CMTime(seconds: 0.4, preferredTimescale: 600)
@@ -881,20 +1040,28 @@ struct PlayerView: View {
                 }
                 if sec.isFinite && sec >= 0 {
                     localPosSec = sec
+                    vm.activePlaybackPosSec = current.seekOffsetSec + sec
                 }
                 if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     itemDurationSec = dur
                 }
                 if let curItem = player.currentItem {
                     let nowBuf = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
-                    if nowBuf && !isBuffering && sec > 4.0 {
-                        let now = Date()
-                        stallDates = stallDates.filter { now.timeIntervalSince($0) <= 28.0 } + [now]
-                        let canDrop = (current.mode == "torrent" && ["auto", "1080p", "1440p"].contains(current.transcodeQuality)) ||
-                            (current.mode == "aniliberty" && current.aniQuality == "1080p")
-                        if stallDates.count >= 2 && canDrop {
-                            showBufferingBanner = true
+                    if nowBuf {
+                        if stallStartAt == nil {
+                            stallStartAt = Date()
+                        } else if let sAt = stallStartAt, Date().timeIntervalSince(sAt) >= 2.5, !bufferingBannerDismissed, sec > 10.0 {
+                            let now = Date()
+                            stallStartAt = nil
+                            stallDates = stallDates.filter { now.timeIntervalSince($0) <= 90.0 } + [now]
+                            let canDrop = (current.mode == "torrent" && ["auto", "1080p", "1440p"].contains(current.transcodeQuality)) ||
+                                (current.mode == "aniliberty" && current.aniQuality == "1080p")
+                            if stallDates.count >= 3 && canDrop {
+                                showBufferingBanner = true
+                            }
                         }
+                    } else {
+                        stallStartAt = nil
                     }
                     isBuffering = nowBuf
                 }
@@ -1040,13 +1207,15 @@ struct PlayerView: View {
 
     private func performSeek(to targetGlobalSec: Double) {
         let clamped = min(max(0.0, targetGlobalSec), max(1.0, totalDurationSec))
-        if launch.mode == "torrent" {
+        if launch.mode == "torrent" || launch.isOnlineGpu {
             let localTarget = clamped - launch.seekOffsetSec
             let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
                 CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
             } ?? 0.0
             if localTarget >= 0.0 && localTarget <= bufferedEnd + 4.0 {
                 player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            } else if launch.isOnlineGpu {
+                vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: clamped, silentIfOffline: false)
             } else {
                 let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
                     ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
@@ -1058,6 +1227,21 @@ struct PlayerView: View {
             player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         scheduleAutoHideHud()
+    }
+
+    private func applyLocalHlsAudioOption(index: Int) async {
+        guard let item = player.currentItem else { return }
+        if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+           index >= 0, index < group.options.count {
+            item.select(group.options[index], in: group)
+        }
+    }
+
+    private func selectOnlineAudio(_ idx: Int) {
+        if !launch.isOnlineGpu {
+            Task { await applyLocalHlsAudioOption(index: idx) }
+        }
+        vm.switchOnlineAudioTrack(for: launch, audioIdx: idx, curPosSec: globalPosSec)
     }
 
     private func switchAudioTrack(_ idx: Int) {
@@ -1115,6 +1299,15 @@ struct PlayerView: View {
             }
             return
         }
+        if let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }),
+           let extU = tr.url, !extU.isEmpty {
+            subPollTask = Task {
+                if let raw = try? await vm.api.fetchText(extU) {
+                    parsedCues = SubtitleParser.parseVtt(raw)
+                }
+            }
+            return
+        }
         guard current.mode == "torrent",
               let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }) else {
             return
@@ -1149,6 +1342,7 @@ struct PlayerView: View {
     // MARK: - Episodes Helpers
 
     private var hasEpisodes: Bool {
+        if launch.mode == "hls" || launch.mode == "embed" { return launch.embedEpisodes.count > 1 }
         if launch.mode == "aniliberty", let a = launch.aniliberty { return a.episodes.count > 1 }
         if launch.mode == "torrent" { return launch.torrentFiles.count > 1 }
         if launch.mode == "local" { return launch.localEpisodes.count > 1 }
@@ -1156,7 +1350,19 @@ struct PlayerView: View {
         return false
     }
 
+    private var hasPrevEpisode: Bool {
+        if launch.mode == "hls" || launch.mode == "embed" { return launch.embedIndex > 0 }
+        if launch.mode == "aniliberty" { return launch.aniIndex > 0 }
+        if launch.mode == "torrent", let fid = launch.torrentFileId,
+           let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }) { return curIdx > 0 }
+        if launch.mode == "local" { return launch.localEpIndex > 0 }
+        return false
+    }
+
     private var hasNextEpisode: Bool {
+        if launch.mode == "hls" || launch.mode == "embed" {
+            return (launch.embedIndex + 1) < launch.embedEpisodes.count
+        }
         if launch.mode == "aniliberty", let a = launch.aniliberty {
             return (launch.aniIndex + 1) < a.episodes.count
         }
@@ -1174,7 +1380,9 @@ struct PlayerView: View {
     }
 
     private func playNextEpisode() {
-        if launch.mode == "aniliberty", let a = launch.aniliberty, (launch.aniIndex + 1) < a.episodes.count {
+        if (launch.mode == "hls" || launch.mode == "embed"), (launch.embedIndex + 1) < launch.embedEpisodes.count {
+            vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex + 1, episodesOverride: launch.embedEpisodes)
+        } else if launch.mode == "aniliberty", let a = launch.aniliberty, (launch.aniIndex + 1) < a.episodes.count {
             vm.playAniLiberty(launch.item, src: a, index: launch.aniIndex + 1, quality: launch.aniQuality)
         } else if launch.mode == "torrent", let fid = launch.torrentFileId,
                   let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }),
@@ -1272,7 +1480,9 @@ struct PlayerView: View {
     }
 
     private func playPrevEpisode() {
-        if launch.mode == "aniliberty", let a = launch.aniliberty, launch.aniIndex > 0 {
+        if (launch.mode == "hls" || launch.mode == "embed"), launch.embedIndex > 0 {
+            vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex - 1, episodesOverride: launch.embedEpisodes)
+        } else if launch.mode == "aniliberty", let a = launch.aniliberty, launch.aniIndex > 0 {
             vm.playAniLiberty(launch.item, src: a, index: launch.aniIndex - 1, quality: launch.aniQuality)
         } else if launch.mode == "torrent", let fid = launch.torrentFileId,
                   let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }), curIdx > 0 {
@@ -1531,6 +1741,7 @@ private struct EpisodeSwitcherSheet: View {
     let onSelectTorrentFile: (TorrentFileEntry) -> Void
     let onSelectOffline: (Int) -> Void
     let onSelectLocalEp: (Int) -> Void
+    let onSelectEmbedEp: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1538,7 +1749,26 @@ private struct EpisodeSwitcherSheet: View {
         LiquidGlassBackdrop {
             NavigationStack {
                 List {
-                    if launch.mode == "aniliberty", let ani = launch.aniliberty {
+                    if launch.mode == "hls" || launch.mode == "embed" {
+                        ForEach(Array(launch.embedEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                            let ord = ep.ordinal ?? (idx + 1)
+                            let lbl = ((ep.name?.isEmpty == false) && !(ep.name ?? "").lowercased().contains("серия"))
+                                ? "\(ord). \(ep.name!)"
+                                : "Серия \(ord)"
+                            Button {
+                                onSelectEmbedEp(idx)
+                            } label: {
+                                HStack {
+                                    Text(lbl).foregroundStyle(.white)
+                                    Spacer()
+                                    if idx == launch.embedIndex {
+                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
+                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
                         ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
                             Button {
                                 onSelectAni(idx)

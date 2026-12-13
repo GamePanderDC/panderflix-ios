@@ -104,4 +104,32 @@ final class SessionStore {
     func setTitleSubPref(_ uid: String, _ idx: Int) {
         d.set(idx, forKey: "pf_sub_\(uid)")
     }
+
+    var rx9070AutoEnabled: Bool {
+        get {
+            if d.object(forKey: "pf_online_rx9070_auto") == nil { return true }
+            return d.bool(forKey: "pf_online_rx9070_auto")
+        }
+        set { d.set(newValue, forKey: "pf_online_rx9070_auto") }
+    }
+
+    var aiUpscaleMode: String {
+        get {
+            let v = d.string(forKey: "pf_ai_mode") ?? "auto"
+            return v.isEmpty ? "auto" : v
+        }
+        set { d.set(newValue.isEmpty ? "auto" : newValue, forKey: "pf_ai_mode") }
+    }
+
+    func onlineGpuQuality(isAnime: Bool) -> String {
+        let key = isAnime ? "pf_gpu_q_anime" : "pf_gpu_q_film"
+        let def = isAnime ? "anime4k_4k" : "fsrcnnx_4k"
+        let v = d.string(forKey: key) ?? def
+        return v.isEmpty ? def : v
+    }
+
+    func setOnlineGpuQuality(isAnime: Bool, _ quality: String) {
+        let key = isAnime ? "pf_gpu_q_anime" : "pf_gpu_q_film"
+        d.set(quality, forKey: key)
+    }
 }

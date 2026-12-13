@@ -511,6 +511,53 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/embed/episode?ep_id=\(epId)&team=\(enc(team))")
     }
 
+    func resolveEmbedStream(embedUrl: String = "", epId: Int = 0, team: String = "") async throws -> EmbedStreamResolveResponse {
+        var body: [String: Any] = [:]
+        if !embedUrl.isEmpty { body["embed_url"] = embedUrl }
+        if epId > 0 { body["ep_id"] = epId }
+        if !team.isEmpty { body["team"] = team }
+        return try await request("/pf-cinema/api/embed/resolve-stream", method: "POST", jsonBody: body)
+    }
+
+    func fetchGpuStatus() async -> GpuStatusResponse {
+        (try? await request("/pf-cinema/api/gpu/status")) ?? GpuStatusResponse(ok: true, online: false)
+    }
+
+    func startOnlineGpuStream(
+        streamUrl: String,
+        transcodeQuality: String,
+        isAnime: Bool,
+        audioIndex: Int = 0,
+        seekSec: Double = 0.0,
+        duration: Double = 0.0,
+        nightMode: Bool = false
+    ) async throws -> StreamStartResponse {
+        let body: [String: Any] = [
+            "stream_url": streamUrl,
+            "transcode_quality": transcodeQuality,
+            "is_anime": isAnime,
+            "audio_index": audioIndex,
+            "seek_sec": seekSec,
+            "duration": duration,
+            "night_mode": nightMode,
+        ]
+        return try await request("/pf-cinema/api/embed/gpu-start", method: "POST", jsonBody: body)
+    }
+
+    func quickPlay(_ item: CatalogItem) async throws -> QuickPlayResponse {
+        struct Req: Encodable {
+            let item: CatalogItem
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable("/pf-cinema/api/quick-play", body: Req(item: copy))
+    }
+
+    func resolveTrailerSources(_ item: CatalogItem, ytId: String = "") async throws -> TrailerResolveResponse {
+        let q = "/pf-cinema/api/trailer/resolve?yt_id=\(enc(ytId))&title=\(enc(item.displayTitle))&orig=\(enc(item.original_title ?? ""))&year=\(enc(item.yearText))&type=\(enc(item.type ?? ""))"
+        return try await request(q)
+    }
+
     func fetchShikiRate(shikiId: String) async throws -> ShikiRateResponse {
         try await request("/pf-cinema/api/shikimori-rate?shiki_id=\(enc(shikiId))")
     }

@@ -1503,10 +1503,15 @@ private struct ProfilePrefsSheet: View {
                         }
                         Picker("Стриминг по умолчанию (LTE / Wi-Fi)", selection: $transcodeProfile) {
                             Text("Авто (без потерь)").tag("auto")
+                            Text("RX 9070 4K").tag("4k")
                             Text("1080p").tag("1080p")
                             Text("720p (LTE эконом.)").tag("720p")
                             Text("480p (слабая сеть)").tag("480p")
                         }
+                        Toggle("Авто RX 9070 4K для онлайн-плееров", isOn: Binding(
+                            get: { vm.rx9070AutoEnabled },
+                            set: { vm.setRx9070Auto($0) }
+                        ))
                         Toggle("Предпочитать оригинал + русские субтитры", isOn: $origSub)
                     }
                 }
@@ -1809,8 +1814,16 @@ struct DetailView: View {
                                         GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
                                             vm.quickPlaySmart(item)
                                         }
+                                        GlassPillButton(title: "Трейлер", icon: "film.fill") {
+                                            vm.playTrailer(item)
+                                        }
                                         GlassPillButton(title: "На ТВ", icon: "tv") {
                                             vm.sendToTv(item)
+                                        }
+                                        if vm.gpuOnline {
+                                            FilterChip(title: vm.rx9070AutoEnabled ? "⚡ RX 9070 4K: Вкл" : "RX 9070: Выкл", active: vm.rx9070AutoEnabled) {
+                                                vm.setRx9070Auto(!vm.rx9070AutoEnabled)
+                                            }
                                         }
                                     }
 
@@ -2612,6 +2625,22 @@ struct EmbedPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    Button {
+                        switch aiMode {
+                        case "off": aiMode = launch.isAnimeContent ? "anime4k" : "kino"
+                        case "anime4k": aiMode = "kino"
+                        case "kino": aiMode = "off"
+                        default: aiMode = "off"
+                        }
+                    } label: {
+                        Text(aiLabel)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(aiMode == "off" ? Color.white.opacity(0.14) : PfColors.accent.opacity(0.8)))
+                    }
+                    .buttonStyle(.plain)
                     if launch.embedIndex > 0 {
                         IconCircleButton(icon: "chevron.left") {
                             vm.playEmbedEpisode(launch.item, studio: launch.embedStudio, index: launch.embedIndex - 1, episodesOverride: launch.embedEpisodes)

@@ -137,6 +137,15 @@ final class MainViewModel: ObservableObject {
     @Published var socialLoading: Bool = false
     @Published var viewedPublicProfile: ProfileResponse? = nil
     @Published var playerSkipSegments: [SkipSegment] = []
+    @Published var gpuOnline: Bool = false
+    @Published var gpuName: String = ""
+    @Published var rx9070AutoEnabled: Bool = true
+    @Published var aiUpscaleMode: String = "auto"
+    @Published var onlineGpuUpgrading: Bool = false
+    var activePlaybackPosSec: Double = 0.0
+    private var onlineGpuTask: Task<Void, Never>? = nil
+    private var lastGpuCheckAt: Date = .distantPast
+    private var prewarmedEmbeds: [String: EmbedStreamResolveResponse] = [:]
     var seenReactionIds = Set<String>()
 
     private var toastTask: Task<Void, Never>? = nil
@@ -157,6 +166,8 @@ final class MainViewModel: ObservableObject {
         self.defaultQuality = store.defaultQuality
         self.preferOrigSub = store.preferOrigSub
         self.defaultTranscodeProfile = store.defaultTranscodeProfile
+        self.rx9070AutoEnabled = store.rx9070AutoEnabled
+        self.aiUpscaleMode = store.aiUpscaleMode
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
 
@@ -611,6 +622,7 @@ final class MainViewModel: ObservableObject {
         detailLoadingTorrents = (item.local_id ?? "").isEmpty || item.type != "anime"
 
         Task {
+            Task { _ = await refreshGpuStatus(force: true) }
             // 1. Local series episodes if local item
             if let lid = item.local_id, !lid.isEmpty, item.type != "movie" {
                 Task {
@@ -683,6 +695,17 @@ final class MainViewModel: ObservableObject {
                                 if firstQuals.contains("1080p") { aniQuality = "1080p" }
                                 else if firstQuals.contains("720p") { aniQuality = "720p" }
                                 else if let fq = firstQuals.first { aniQuality = fq }
+                            }
+                        }
+                        if let pack = fast.embed_players {
+                            let prefSt = !detailSelectedEmbedStudio.isEmpty ? detailSelectedEmbedStudio :
+                                (pack.studios?.first(where: { ($0.team ?? $0.player ?? "").lowercased().contains("collaps") })?.team
+                                 ?? pack.studios?.first?.team
+                                 ?? pack.studios?.first?.player ?? "")
+                            if let ep0 = (pack.studio_episodes?[prefSt]?.first ?? pack.episodes?.first) {
+                                Task {
+                                    _ = try? await resolveEmbedCached(embedUrl: ep0.embed_url ?? "", epId: ep0.id, team: prefSt)
+                                }
                             }
                         }
                     } catch {
@@ -844,7 +867,74 @@ final class MainViewModel: ObservableObject {
         Task { await api.saveTitleSourcePref(uid: u, mode: mode, voice: voice, studio: studio) }
     }
 
+    func setRx9070Auto(_ enabled: Bool) {
+        rx9070AutoEnabled = enabled
+        store.rx9070AutoEnabled = enabled
+        showToast(enabled ? "RX 9070 4K автогенерация включена" : "RX 9070 4K отключён по умолчанию")
+    }
+
+    func resolvedAiMode(for launch: PlayerLaunch) -> String {
+        if aiUpscaleMode == "off" || aiUpscaleMode == "anime4k" || aiUpscaleMode == "kino" {
+            return aiUpscaleMode
+        }
+        return launch.isAnimeContent ? "anime4k" : "kino"
+    }
+
+    func cycleAiMode(for launch: PlayerLaunch) {
+        let cur = resolvedAiMode(for: launch)
+        let next: String
+        switch cur {
+        case "anime4k": next = "kino"
+        case "kino": next = "off"
+        default: next = "anime4k"
+        }
+        aiUpscaleMode = next
+        store.aiUpscaleMode = next
+        switch next {
+        case "anime4k": showToast("✨ 4K AI: Anime4K (линии и чёткость)")
+        case "kino": showToast("✨ 4K AI: Кино+ (CAS детализация)")
+        default: showToast("4K AI: Выкл")
+        }
+    }
+
+    func detectIsAnime(_ item: CatalogItem, studio: String = "", provider: String = "") -> Bool {
+        if item.type == "anime" || !item.shikiIdText.isEmpty { return true }
+        if (item.genres ?? []).contains(where: { let l = $0.lowercased(); return l.contains("аниме") || l.contains("anime") }) {
+            return true
+        }
+        let sp = "\(studio) \(provider)".lowercased()
+        let keys = ["kodik", "anilib", "anidub", "animevost", "aniqit", "dreamcast", "studio band", "дубляжная", "shiza", "anistar", "aniplague", "sovetromantica", "animelib"]
+        return keys.contains(where: { sp.contains($0) })
+    }
+
+    @discardableResult
+    func refreshGpuStatus(force: Bool = false) async -> Bool {
+        if !force && Date().timeIntervalSince(lastGpuCheckAt) < 10.0 {
+            return gpuOnline
+        }
+        let st = await api.fetchGpuStatus()
+        lastGpuCheckAt = Date()
+        gpuOnline = st.online ?? false
+        let g = (st.gpu ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        gpuName = g.isEmpty ? "RX 9070" : g
+        return gpuOnline
+    }
+
+    private func resolveEmbedCached(embedUrl: String, epId: Int, team: String) async throws -> EmbedStreamResolveResponse {
+        let key = "\(epId)|\(team)|\(embedUrl)"
+        if let hit = prewarmedEmbeds[key] { return hit }
+        let res = try await api.resolveEmbedStream(embedUrl: embedUrl, epId: epId, team: team)
+        if res.ok == true && (res.stream_type == "hls" || res.stream_type == "raw") && !(res.url ?? "").isEmpty {
+            if prewarmedEmbeds.count > 18, let fk = prewarmedEmbeds.keys.first {
+                prewarmedEmbeds.removeValue(forKey: fk)
+            }
+            prewarmedEmbeds[key] = res
+        }
+        return res
+    }
+
     func quickPlaySmart(_ item: CatalogItem) {
+        if startingPlay { return }
         let savedSrc = titleSources[item.stableUid]
         if let lid = item.local_id, !lid.isEmpty, savedSrc?.mode == "local" {
             if let first = detailLocalEpisodes.first {
@@ -854,32 +944,174 @@ final class MainViewModel: ObservableObject {
             }
             return
         }
-        if savedSrc?.mode == "embed", let pack = detailEmbedPack, let studios = pack.studios, !studios.isEmpty {
-            let stName = (savedSrc?.studio?.isEmpty == false ? savedSrc!.studio! : nil) ?? studios.first?.team ?? "Kodik"
-            let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
-            if !eps.isEmpty {
-                playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+        startingPlay = true
+        Task {
+            if let qp = try? await api.quickPlay(item), qp.ok == true {
+                startingPlay = false
+                switch qp.action {
+                case "resume":
+                    if let cw = qp.cw {
+                        resumeContinue(cw)
+                        return
+                    }
+                case "local":
+                    if let lid = item.local_id, !lid.isEmpty {
+                        playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
+                        return
+                    }
+                case "embed":
+                    let pack = qp.embed_players ?? detailEmbedPack
+                    if let p = pack { detailEmbedPack = p }
+                    let stName = (qp.studio?.isEmpty == false ? qp.studio! : nil) ?? pack?.studios?.first?.team ?? pack?.studios?.first?.player ?? "Kodik"
+                    let eps = pack?.studio_episodes?[stName] ?? pack?.episodes ?? []
+                    if let resolved = qp.resolved_stream, !eps.isEmpty {
+                        let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
+                        launchResolvedEmbedStream(item: item, studio: stName, epIndex: idx, episodes: eps, resolved: resolved, pack: pack, resumeSec: 0.0)
+                        return
+                    } else if !eps.isEmpty {
+                        let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
+                        playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps)
+                        return
+                    }
+                case "aniliberty":
+                    if let ani = qp.aniliberty, !ani.episodes.isEmpty {
+                        detailAni = ani
+                        let idx = min(max(0, qp.ep_index ?? 0), ani.episodes.count - 1)
+                        playAniLiberty(item, src: ani, index: idx)
+                        return
+                    }
+                case "torrent":
+                    if let h = qp.hash, !h.isEmpty, let f = qp.file {
+                        await startTorrentPlayback(item: item, hash: h, files: qp.files ?? [f], file: f, quality: defaultTranscodeProfile, torrentMeta: qp.release)
+                        return
+                    }
+                default:
+                    break
+                }
+            }
+            startingPlay = false
+            if savedSrc?.mode == "embed", let pack = detailEmbedPack, let studios = pack.studios, !studios.isEmpty {
+                let stName = (savedSrc?.studio?.isEmpty == false ? savedSrc!.studio! : nil) ?? studios.first?.team ?? "Kodik"
+                let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                if !eps.isEmpty {
+                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                    return
+                }
+            }
+            if let ani = detailAni, !ani.episodes.isEmpty {
+                let idx = ani.episodes.firstIndex(where: { !isEpisodeWatched(item, epNum: $0.ordinal) }) ?? 0
+                playAniLiberty(item, src: ani, index: idx)
                 return
             }
-        }
-        if let ani = detailAni, !ani.episodes.isEmpty {
-            let idx = ani.episodes.firstIndex(where: { !isEpisodeWatched(item, epNum: $0.ordinal) }) ?? 0
-            playAniLiberty(item, src: ani, index: idx)
-            return
-        }
-        if !detailTorrents.isEmpty {
-            quickPlayBestTorrent(item, torrents: detailTorrents)
-            return
-        }
-        if let pack = detailEmbedPack, let st0 = pack.studios?.first {
-            let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
-            let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
-            if !eps.isEmpty {
-                playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+            if !detailTorrents.isEmpty {
+                quickPlayBestTorrent(item, torrents: detailTorrents)
                 return
             }
+            if let pack = detailEmbedPack, let st0 = pack.studios?.first {
+                let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
+                let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                if !eps.isEmpty {
+                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                    return
+                }
+            }
+            showToast("Источники ещё загружаются…")
         }
-        showToast("Источники ещё загружаются…")
+    }
+
+    func playTrailer(_ item: CatalogItem) {
+        startingPlay = true
+        Task {
+            let ytId = detailExtras?.trailer_url ?? ""
+            let res = try? await api.resolveTrailerSources(item, ytId: ytId)
+            startingPlay = false
+            let direct = ((res?.direct_hls?.isEmpty == false) ? res?.direct_hls : nil) ?? res?.direct_url ?? ""
+            if !direct.isEmpty {
+                let abs = api.resolveUrl(direct)
+                let isAni = detectIsAnime(item)
+                playerLaunch = PlayerLaunch(
+                    item: item,
+                    mode: "trailer",
+                    streamUrl: abs,
+                    title: "\(item.displayTitle) — Трейлер",
+                    subtitle: "Трейлер",
+                    episodeNum: nil,
+                    durationSec: 0.0,
+                    resumePosSec: 0.0,
+                    seekOffsetSec: 0.0,
+                    sessionId: "",
+                    audioIndex: 0,
+                    subIndex: -1,
+                    audioTracks: [],
+                    subtitleTracks: [],
+                    aniliberty: nil,
+                    aniIndex: 0,
+                    aniQuality: "1080p",
+                    torrentHash: "",
+                    torrentFiles: [],
+                    torrentFileId: nil,
+                    torrentFileName: "",
+                    torrentMeta: nil,
+                    transcodeQuality: "auto",
+                    localPlayId: "",
+                    localMediaSourceId: "",
+                    localAudioStreamIndex: nil,
+                    localAudioStreams: [],
+                    localEpisodes: [],
+                    localEpIndex: 0,
+                    offlineId: "",
+                    offlineSubPath: "",
+                    offlineGroup: [],
+                    offlineIndex: 0,
+                    isAnimeContent: isAni
+                )
+                return
+            }
+            let emb = (res?.rutube_embed?.isEmpty == false ? res?.rutube_embed : nil)
+                ?? (res?.embed_url?.isEmpty == false ? res?.embed_url : nil)
+                ?? detailExtras?.trailer_embed
+                ?? ""
+            if !emb.isEmpty {
+                playerLaunch = PlayerLaunch(
+                    item: item,
+                    mode: "embed",
+                    streamUrl: emb,
+                    title: "\(item.displayTitle) — Трейлер",
+                    subtitle: "Трейлер",
+                    episodeNum: nil,
+                    durationSec: 0.0,
+                    resumePosSec: 0.0,
+                    seekOffsetSec: 0.0,
+                    sessionId: "",
+                    audioIndex: 0,
+                    subIndex: -1,
+                    audioTracks: [],
+                    subtitleTracks: [],
+                    aniliberty: nil,
+                    aniIndex: 0,
+                    aniQuality: "1080p",
+                    torrentHash: "",
+                    torrentFiles: [],
+                    torrentFileId: nil,
+                    torrentFileName: "",
+                    torrentMeta: nil,
+                    transcodeQuality: "auto",
+                    localPlayId: "",
+                    localMediaSourceId: "",
+                    localAudioStreamIndex: nil,
+                    localAudioStreams: [],
+                    localEpisodes: [],
+                    localEpIndex: 0,
+                    offlineId: "",
+                    offlineSubPath: "",
+                    offlineGroup: [],
+                    offlineIndex: 0,
+                    embedStudio: "Трейлер"
+                )
+            } else {
+                showToast("Трейлер не найден")
+            }
+        }
     }
 
     func openPersonCredits(_ name: String, role: String = "cast") {
@@ -1387,67 +1619,84 @@ final class MainViewModel: ObservableObject {
         episodesOverride: [EmbedEpisodeInfo]? = nil,
         resumeSec: Double = 0.0
     ) {
+        let pack = detailEmbedPack ?? playerLaunch?.embedPackSnapshot
         let eps = episodesOverride
-            ?? detailEmbedPack?.studio_episodes?[studio]
-            ?? detailEmbedPack?.episodes
+            ?? pack?.studio_episodes?[studio]
+            ?? pack?.episodes
             ?? []
         guard index >= 0 && index < eps.count else { return }
         let ep = eps[index]
         let epNum = ep.ordinal ?? (index + 1)
-        if let directUrl = ep.embed_url, !directUrl.isEmpty {
-            let launch = PlayerLaunch(
-                item: item,
-                mode: "embed",
-                streamUrl: directUrl,
-                title: item.displayTitle,
-                subtitle: (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)",
-                episodeNum: epNum,
-                durationSec: 0.0,
-                resumePosSec: resumeSec,
-                seekOffsetSec: 0.0,
-                sessionId: "",
-                audioIndex: 0,
-                subIndex: -1,
-                audioTracks: [],
-                subtitleTracks: [],
-                aniliberty: nil,
-                aniIndex: 0,
-                aniQuality: "1080p",
-                torrentHash: "",
-                torrentFiles: [],
-                torrentFileId: nil,
-                torrentFileName: "",
-                torrentMeta: nil,
-                transcodeQuality: "auto",
-                localPlayId: "",
-                localMediaSourceId: "",
-                localAudioStreamIndex: nil,
-                localAudioStreams: [],
-                localEpisodes: [],
-                localEpIndex: 0,
-                offlineId: "",
-                offlineSubPath: "",
-                offlineGroup: [],
-                offlineIndex: 0,
-                embedStudio: studio,
-                embedEpisodes: eps,
-                embedIndex: index
-            )
-            saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
-            playerLaunch = launch
-            return
-        }
         startingPlay = true
         Task {
             do {
+                let resolved = try await resolveEmbedCached(embedUrl: ep.embed_url ?? "", epId: ep.id, team: studio)
+                if resolved.ok == true && (resolved.stream_type == "hls" || resolved.stream_type == "raw") &&
+                    (!(resolved.url ?? "").isEmpty || !(resolved.streams ?? [:]).isEmpty) {
+                    startingPlay = false
+                    launchResolvedEmbedStream(item: item, studio: studio, epIndex: index, episodes: eps, resolved: resolved, pack: pack, resumeSec: resumeSec)
+                    return
+                }
+                if let directUrl = ep.embed_url, !directUrl.isEmpty {
+                    startingPlay = false
+                    let launch = PlayerLaunch(
+                        item: item,
+                        mode: "embed",
+                        streamUrl: directUrl,
+                        title: item.displayTitle,
+                        subtitle: (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)",
+                        episodeNum: epNum,
+                        durationSec: resolved.duration ?? 0.0,
+                        resumePosSec: resumeSec,
+                        seekOffsetSec: 0.0,
+                        sessionId: "",
+                        audioIndex: 0,
+                        subIndex: -1,
+                        audioTracks: [],
+                        subtitleTracks: [],
+                        aniliberty: nil,
+                        aniIndex: 0,
+                        aniQuality: "1080p",
+                        torrentHash: "",
+                        torrentFiles: [],
+                        torrentFileId: nil,
+                        torrentFileName: "",
+                        torrentMeta: nil,
+                        transcodeQuality: "auto",
+                        localPlayId: "",
+                        localMediaSourceId: "",
+                        localAudioStreamIndex: nil,
+                        localAudioStreams: [],
+                        localEpisodes: [],
+                        localEpIndex: 0,
+                        offlineId: "",
+                        offlineSubPath: "",
+                        offlineGroup: [],
+                        offlineIndex: 0,
+                        embedStudio: studio,
+                        embedEpisodes: eps,
+                        embedIndex: index,
+                        embedPackSnapshot: pack,
+                        isAnimeContent: detectIsAnime(item, studio: studio, provider: resolved.provider ?? "")
+                    )
+                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: resolved.duration ?? 0.0)
+                    activePlaybackPosSec = resumeSec
+                    playerLaunch = launch
+                    return
+                }
                 let res = try await api.fetchEmbedEpisode(epId: ep.id, team: studio)
                 startingPlay = false
                 let best = res.best ?? res.players?.first
                 let eUrl = best?.embed_url ?? ""
                 let direct = best?.direct_streams?.values.first ?? ""
-                let epNum = ep.ordinal ?? (index + 1)
                 let stLabel = (best?.team?.isEmpty == false) ? (best?.team ?? studio) : studio
                 if !eUrl.isEmpty {
+                    if let res2 = try? await resolveEmbedCached(embedUrl: eUrl, epId: ep.id, team: stLabel),
+                       res2.ok == true && (res2.stream_type == "hls" || res2.stream_type == "raw") &&
+                       (!(res2.url ?? "").isEmpty || !(res2.streams ?? [:]).isEmpty) {
+                        launchResolvedEmbedStream(item: item, studio: stLabel, epIndex: index, episodes: eps, resolved: res2, pack: pack, resumeSec: resumeSec)
+                        return
+                    }
                     let launch = PlayerLaunch(
                         item: item,
                         mode: "embed",
@@ -1484,15 +1733,20 @@ final class MainViewModel: ObservableObject {
                         offlineIndex: 0,
                         embedStudio: stLabel,
                         embedEpisodes: eps,
-                        embedIndex: index
+                        embedIndex: index,
+                        embedPackSnapshot: pack,
+                        isAnimeContent: detectIsAnime(item, studio: stLabel)
                     )
                     saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
+                    activePlaybackPosSec = resumeSec
                     playerLaunch = launch
                 } else if !direct.isEmpty {
-                    playerLaunch = PlayerLaunch(
+                    let abs = api.resolveUrl(direct)
+                    let isAni = detectIsAnime(item, studio: stLabel)
+                    let launch = PlayerLaunch(
                         item: item,
-                        mode: "aniliberty",
-                        streamUrl: direct,
+                        mode: "hls",
+                        streamUrl: abs,
                         title: item.displayTitle,
                         subtitle: "Серия \(epNum) · \(stLabel)",
                         episodeNum: epNum,
@@ -1522,8 +1776,18 @@ final class MainViewModel: ObservableObject {
                         offlineId: "",
                         offlineSubPath: "",
                         offlineGroup: [],
-                        offlineIndex: 0
+                        offlineIndex: 0,
+                        embedStudio: stLabel,
+                        embedEpisodes: eps,
+                        embedIndex: index,
+                        embedDirectUrl: direct,
+                        embedPackSnapshot: pack,
+                        gpuQuality: store.onlineGpuQuality(isAnime: isAni),
+                        isAnimeContent: isAni
                     )
+                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
+                    activePlaybackPosSec = resumeSec
+                    playerLaunch = launch
                 } else {
                     showToast(res.error ?? "Сторонний плеер для серии не найден")
                 }
@@ -1534,8 +1798,184 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    private func launchResolvedEmbedStream(
+        item: CatalogItem,
+        studio: String,
+        epIndex: Int,
+        episodes: [EmbedEpisodeInfo],
+        resolved: EmbedStreamResolveResponse,
+        pack: EmbedPlayerPack?,
+        resumeSec: Double
+    ) {
+        let ep = (epIndex >= 0 && epIndex < episodes.count) ? episodes[epIndex] : nil
+        let epNum = ep?.ordinal ?? (epIndex + 1)
+        let rawUrl = (resolved.url?.isEmpty == false ? resolved.url! : nil)
+            ?? resolved.streams?["1080p"]
+            ?? resolved.streams?["720p"]
+            ?? resolved.streams?.values.first
+            ?? ""
+        let absUrl = api.resolveUrl(rawUrl)
+        let isAni = detectIsAnime(item, studio: studio, provider: resolved.provider ?? "")
+        let audioNames = resolved.audio_names ?? []
+        let audTracks = audioNames.enumerated().map { idx, nm in
+            AudioTrackInfo(index: idx, audio_index: idx, codec: nil, language: nil, lang: nil, title: nm, label: nm, channels: 2)
+        }
+        let gpuQ = store.onlineGpuQuality(isAnime: isAni)
+        let subText = (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)"
+        let launch = PlayerLaunch(
+            item: item,
+            mode: "hls",
+            streamUrl: absUrl,
+            title: item.displayTitle,
+            subtitle: subText,
+            episodeNum: epNum,
+            durationSec: resolved.duration ?? 0.0,
+            resumePosSec: resumeSec,
+            seekOffsetSec: 0.0,
+            sessionId: "",
+            audioIndex: 0,
+            subIndex: -1,
+            audioTracks: audTracks,
+            subtitleTracks: resolved.subtitles ?? [],
+            aniliberty: nil,
+            aniIndex: 0,
+            aniQuality: "1080p",
+            torrentHash: "",
+            torrentFiles: [],
+            torrentFileId: nil,
+            torrentFileName: "",
+            torrentMeta: nil,
+            transcodeQuality: "auto",
+            localPlayId: "",
+            localMediaSourceId: "",
+            localAudioStreamIndex: nil,
+            localAudioStreams: [],
+            localEpisodes: [],
+            localEpIndex: 0,
+            offlineId: "",
+            offlineSubPath: "",
+            offlineGroup: [],
+            offlineIndex: 0,
+            embedStudio: studio,
+            embedEpisodes: episodes,
+            embedIndex: epIndex,
+            embedDirectUrl: rawUrl,
+            embedAudioNames: audioNames,
+            embedExtSubtitles: resolved.subtitles ?? [],
+            embedPackSnapshot: pack,
+            isOnlineGpu: false,
+            gpuQuality: gpuQ,
+            isAnimeContent: isAni
+        )
+        saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: resolved.duration ?? 0.0)
+        activePlaybackPosSec = resumeSec
+        playerLaunch = launch
+        if (epIndex + 1) < episodes.count {
+            let nxt = episodes[epIndex + 1]
+            Task { _ = try? await resolveEmbedCached(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: studio) }
+        }
+        if rx9070AutoEnabled && !rawUrl.isEmpty {
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, silentIfOffline: true)
+        }
+    }
+
+    func triggerOnlineGpuUpgrade(
+        for baseLaunch: PlayerLaunch,
+        targetQuality: String? = nil,
+        resumeOverride: Double? = nil,
+        audioOverride: Int? = nil,
+        silentIfOffline: Bool = false
+    ) {
+        let rawDirect = baseLaunch.embedDirectUrl.isEmpty ? baseLaunch.streamUrl : baseLaunch.embedDirectUrl
+        guard !rawDirect.isEmpty else { return }
+        let qual = (targetQuality?.isEmpty == false ? targetQuality! : baseLaunch.gpuQuality)
+        let audIdx = audioOverride ?? baseLaunch.audioIndex
+        let startSeek = resumeOverride ?? (activePlaybackPosSec > 2.0 ? activePlaybackPosSec : baseLaunch.resumePosSec)
+        onlineGpuTask?.cancel()
+        onlineGpuTask = Task {
+            let online = await refreshGpuStatus(force: !silentIfOffline)
+            if !online {
+                onlineGpuUpgrading = false
+                if !silentIfOffline { showToast("Домашний ПК с RX 9070 сейчас не в сети") }
+                return
+            }
+            onlineGpuUpgrading = true
+            do {
+                let st = try await api.startOnlineGpuStream(
+                    streamUrl: rawDirect,
+                    transcodeQuality: qual,
+                    isAnime: baseLaunch.isAnimeContent,
+                    audioIndex: audIdx,
+                    seekSec: startSeek,
+                    duration: baseLaunch.durationSec,
+                    nightMode: baseLaunch.nightMode
+                )
+                onlineGpuUpgrading = false
+                guard !Task.isCancelled,
+                      var cur = playerLaunch,
+                      cur.item.stableUid == baseLaunch.item.stableUid,
+                      cur.embedIndex == baseLaunch.embedIndex,
+                      cur.aniIndex == baseLaunch.aniIndex else { return }
+                let livePos = activePlaybackPosSec > 2.0 ? activePlaybackPosSec : startSeek
+                let sOff = st.seek_offset ?? startSeek
+                cur.streamUrl = api.resolveUrl(st.url)
+                cur.sessionId = st.session_id ?? ""
+                cur.seekOffsetSec = sOff
+                cur.resumePosSec = max(sOff, livePos)
+                cur.durationSec = max(cur.durationSec, st.duration ?? 0.0)
+                cur.audioIndex = audIdx
+                cur.isOnlineGpu = true
+                cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
+                store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
+                playerLaunch = cur
+                showToast("RX 9070 4K активен (\(cur.gpuQuality))")
+            } catch {
+                onlineGpuUpgrading = false
+                if !silentIfOffline {
+                    showToast(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func toggleOnlineGpu(for launch: PlayerLaunch, curPosSec: Double, targetQuality: String? = nil) {
+        if launch.isOnlineGpu && targetQuality == nil {
+            onlineGpuTask?.cancel()
+            onlineGpuUpgrading = false
+            rx9070AutoEnabled = false
+            store.rx9070AutoEnabled = false
+            var reverted = launch
+            reverted.streamUrl = api.resolveUrl(launch.embedDirectUrl.isEmpty ? launch.streamUrl : launch.embedDirectUrl)
+            reverted.sessionId = ""
+            reverted.seekOffsetSec = 0.0
+            reverted.resumePosSec = curPosSec
+            reverted.isOnlineGpu = false
+            playerLaunch = reverted
+            Task { await api.stopStreams() }
+            showToast("Переключено на прямой поток + Metal AI")
+            return
+        }
+        rx9070AutoEnabled = true
+        store.rx9070AutoEnabled = true
+        triggerOnlineGpuUpgrade(for: launch, targetQuality: targetQuality, resumeOverride: curPosSec, silentIfOffline: false)
+    }
+
+    func switchOnlineAudioTrack(for launch: PlayerLaunch, audioIdx: Int, curPosSec: Double) {
+        let trackName = launch.audioTracks.first(where: { $0.resolvedIndex == audioIdx })?.title
+            ?? (audioIdx < launch.embedAudioNames.count ? launch.embedAudioNames[audioIdx] : "")
+        if launch.isOnlineGpu {
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: curPosSec, audioOverride: audioIdx, silentIfOffline: false)
+        } else {
+            var updated = launch
+            updated.audioIndex = audioIdx
+            updated.resumePosSec = curPosSec
+            playerLaunch = updated
+        }
+        if !trackName.isEmpty { showToast("Озвучка: \(trackName)") }
+    }
+
     func saveEmbedContinueProgress(launch: PlayerLaunch, posSec: Double, durSec: Double) {
-        guard launch.mode == "embed" else { return }
+        guard launch.mode == "embed" || (launch.mode == "hls" && !launch.embedStudio.isEmpty) else { return }
         let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
         Task {
             await api.saveContinueWatching(
@@ -1548,7 +1988,7 @@ final class MainViewModel: ObservableObject {
                 embedEpId: epId,
                 embedStudio: launch.embedStudio,
                 embedIndex: launch.embedIndex,
-                embedUrl: launch.streamUrl
+                embedUrl: launch.embedDirectUrl.isEmpty ? launch.streamUrl : launch.embedDirectUrl
             )
             if let cw = try? await api.fetchContinueWatching() {
                 continueItems = cw
@@ -1568,7 +2008,8 @@ final class MainViewModel: ObservableObject {
         let activeQ = ep.streams.first(where: { $0.value == url })?.key ?? q
         let epTitle = (ep.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let subText = "Серия \(ep.ordinal)" + (epTitle.isEmpty || epTitle.lowercased().contains("серия") ? "" : " · \(epTitle)")
-        playerLaunch = PlayerLaunch(
+        let gpuQ = store.onlineGpuQuality(isAnime: true)
+        let launch = PlayerLaunch(
             item: item,
             mode: "aniliberty",
             streamUrl: url,
@@ -1601,8 +2042,17 @@ final class MainViewModel: ObservableObject {
             offlineId: "",
             offlineSubPath: "",
             offlineGroup: [],
-            offlineIndex: 0
+            offlineIndex: 0,
+            embedDirectUrl: url,
+            embedPackSnapshot: detailEmbedPack ?? playerLaunch?.embedPackSnapshot,
+            gpuQuality: gpuQ,
+            isAnimeContent: true
         )
+        activePlaybackPosSec = resumeSec
+        playerLaunch = launch
+        if rx9070AutoEnabled && gpuOnline {
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, silentIfOffline: true)
+        }
     }
 
     func startTorrentPlayback(
@@ -1750,25 +2200,42 @@ final class MainViewModel: ObservableObject {
         let posSec = max(0.0, cw.resolvedPos)
         let pb = cw.playback
 
-        if cw.mode == "embed" {
+        if cw.mode == "embed" || (cw.mode == "hls" && cw.resolvedTorrentHash.isEmpty) {
             startingPlay = true
             Task {
-                if let src = try? await api.fetchSources(it, mode: "fast"), let pack = src.embed_players {
-                    let studio = (pb?.embed_studio?.isEmpty == false ? pb?.embed_studio : nil) ?? pack.studios?.first?.team ?? "Kodik"
-                    let eps = pack.studio_episodes?[studio] ?? pack.episodes ?? []
-                    if !eps.isEmpty {
+                if let src = try? await api.fetchSources(it, mode: "fast") {
+                    let isAni = (pb?.ani_quality?.isEmpty == false) && (pb?.embed_studio ?? "").isEmpty && (pb?.embed_url ?? "").isEmpty && (pb?.embed_ep_id ?? 0) <= 0
+                    if isAni, let ani = src.aniliberty, !ani.episodes.isEmpty {
                         startingPlay = false
-                        let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
-                        let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
-                        let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
-                        playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
+                        let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
+                        let idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                        playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                         return
+                    }
+                    if let pack = src.embed_players {
+                        detailEmbedPack = pack
+                        let studio = (pb?.embed_studio?.isEmpty == false ? pb?.embed_studio : nil) ?? pack.studios?.first?.team ?? "Kodik"
+                        let eps = pack.studio_episodes?[studio] ?? pack.episodes ?? []
+                        if !eps.isEmpty {
+                            startingPlay = false
+                            let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
+                            let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
+                            let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
+                            playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
+                            return
+                        }
                     }
                 }
                 if let eUrl = pb?.embed_url, !eUrl.isEmpty {
-                    startingPlay = false
                     let studio = pb?.embed_studio ?? "Kodik"
-                    let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: cw.episode_num ?? 1, name: nil, season: nil)]
+                    let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: cw.episode_num ?? 1, name: nil, season: nil, embed_url: eUrl)]
+                    if let resolved = try? await api.resolveEmbedStream(embedUrl: eUrl, epId: pb?.embed_ep_id ?? 0, team: studio),
+                       resolved.ok == true && (resolved.stream_type == "hls" || resolved.stream_type == "raw") {
+                        startingPlay = false
+                        launchResolvedEmbedStream(item: it, studio: studio, epIndex: 0, episodes: fallbackEps, resolved: resolved, pack: detailEmbedPack, resumeSec: posSec)
+                        return
+                    }
+                    startingPlay = false
                     playerLaunch = PlayerLaunch(
                         item: it,
                         mode: "embed",
@@ -1939,13 +2406,15 @@ final class MainViewModel: ObservableObject {
             offline.updateResumePos(launch.offlineId, pos: pos, dur: dur)
             return
         }
-        if launch.mode == "local" {
+        if launch.mode == "local" || launch.mode == "trailer" {
             return
         }
+        let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
+        let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
         Task {
             await api.saveContinueWatching(
                 item: launch.item,
-                mode: launch.mode,
+                mode: saveMode,
                 subtitle: launch.subtitle,
                 episodeNum: launch.episodeNum,
                 position: pos,
@@ -1956,7 +2425,11 @@ final class MainViewModel: ObservableObject {
                 audioIndex: launch.audioIndex,
                 torrentMeta: launch.torrentMeta,
                 aniIndex: launch.aniIndex,
-                aniQuality: launch.aniQuality
+                aniQuality: launch.aniQuality,
+                embedEpId: epId,
+                embedStudio: launch.embedStudio,
+                embedIndex: launch.embedIndex,
+                embedUrl: launch.embedDirectUrl.isEmpty ? launch.streamUrl : launch.embedDirectUrl
             )
             let shikiId = launch.item.shikiIdText.isEmpty ? detailResolvedShikiId : launch.item.shikiIdText
             if launch.item.type == "anime", !shikiId.isEmpty, dur > 30, (pos / dur) >= 0.78 {
@@ -2028,10 +2501,12 @@ final class MainViewModel: ObservableObject {
     }
 
     func closePlayer() {
-        let wasTorrent = playerLaunch?.mode == "torrent"
+        let shouldStop = playerLaunch?.mode == "torrent" || playerLaunch?.isOnlineGpu == true
+        onlineGpuTask?.cancel()
+        onlineGpuUpgrading = false
         playerLaunch = nil
         activeParty = nil
-        if wasTorrent {
+        if shouldStop {
             Task { await api.stopStreams() }
         }
         Task {
