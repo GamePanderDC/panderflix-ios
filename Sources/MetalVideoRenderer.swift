@@ -28,12 +28,15 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         var pad2: Float = 0
     }
 
-    init?(frame: CGRect) {
-        guard let dev = MTLCreateSystemDefaultDevice(),
-              let q = dev.makeCommandQueue() else {
-            return nil
-        }
-        self.commandQueue = q
+    static func create(frame: CGRect) -> MetalEnhancerView? {
+        guard let dev = MTLCreateSystemDefaultDevice() else { return nil }
+        let v = MetalEnhancerView(frame: frame, device: dev)
+        return (v.commandQueue != nil && v.pipelineState != nil) ? v : nil
+    }
+
+    override init(frame frameRect: CGRect, device: MTLDevice?) {
+        let dev = device ?? MTLCreateSystemDefaultDevice()
+        self.commandQueue = dev?.makeCommandQueue()
 
         let libSource = """
         #include <metal_stdlib>
@@ -132,22 +135,20 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         }
         """
 
-        guard let library = try? dev.makeLibrary(source: libSource, options: nil),
-              let vFunc = library.makeFunction(name: "pfVertexMain"),
-              let fFunc = library.makeFunction(name: "pfFragmentMain") else {
-            return nil
+        if let dev,
+           let library = try? dev.makeLibrary(source: libSource, options: nil),
+           let vFunc = library.makeFunction(name: "pfVertexMain"),
+           let fFunc = library.makeFunction(name: "pfFragmentMain") {
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vFunc
+            desc.fragmentFunction = fFunc
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.pipelineState = try? dev.makeRenderPipelineState(descriptor: desc)
+        } else {
+            self.pipelineState = nil
         }
 
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = vFunc
-        desc.fragmentFunction = fFunc
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        guard let pso = try? dev.makeRenderPipelineState(descriptor: desc) else {
-            return nil
-        }
-        self.pipelineState = pso
-
-        super.init(frame: frame, device: dev)
+        super.init(frame: frameRect, device: dev)
         self.colorPixelFormat = .bgra8Unorm
         self.clearColor = MTLClearColorMake(0, 0, 0, 1)
         self.framebufferOnly = true
@@ -156,9 +157,11 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         self.backgroundColor = .black
         self.delegate = self
 
-        var cache: CVMetalTextureCache?
-        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
-        self.textureCache = cache
+        if let dev {
+            var cache: CVMetalTextureCache?
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
+            self.textureCache = cache
+        }
     }
 
     @available(*, unavailable)

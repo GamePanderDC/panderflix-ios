@@ -8,7 +8,7 @@ import UIKit
 final class PlayerHostUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    private lazy var metalView: MetalEnhancerView? = MetalEnhancerView(frame: bounds)
+    private lazy var metalView: MetalEnhancerView? = MetalEnhancerView.create(frame: bounds)
 
     override func layoutSubviews() {
         super.layoutSubviews()
