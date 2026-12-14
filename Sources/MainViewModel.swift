@@ -2723,6 +2723,29 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    private func embedContinueEntry(_ item: CatalogItem, episodeNum: Int?, posSec: Double?, playback pb: WatchPartyPlayback?) -> ContinueWatchingEntry {
+        ContinueWatchingEntry(
+            uid: item.stableUid,
+            item: item,
+            title: item.displayTitle,
+            subtitle: pb?.embed_studio,
+            mode: "embed",
+            episode_num: episodeNum,
+            position_sec: posSec,
+            position: posSec,
+            duration: nil,
+            playback: ContinuePlaybackData(
+                embed_ep_id: pb?.embed_ep_id,
+                embed_studio: pb?.embed_studio,
+                embed_index: pb?.embed_index,
+                embed_url: pb?.embed_url
+            ),
+            torrent_hash: nil,
+            torrent_file_id: nil,
+            updated_at: nil
+        )
+    }
+
     func acceptHandoff(_ h: HandoffEntry) {
         guard let it = h.item else { return }
         incomingHandoff = nil
@@ -2734,21 +2757,7 @@ final class MainViewModel: ObservableObject {
                 }
             }
         } else if h.mode == "embed" || h.mode == "hls" {
-            let cw = ContinueWatchingEntry(
-                uid: it.stableUid,
-                title: it.displayTitle,
-                mode: "embed",
-                subtitle: h.playback?.embed_studio,
-                episode_num: h.episode_num,
-                position_sec: h.position_sec,
-                position: h.position_sec,
-                duration_sec: nil,
-                duration: nil,
-                updated_at: nil,
-                playback: h.playback,
-                item: it
-            )
-            resumeContinue(cw)
+            resumeContinue(embedContinueEntry(it, episodeNum: h.episode_num, posSec: h.position_sec, playback: h.playback))
         } else if h.mode == "torrent", let hash = h.playback?.hash, !hash.isEmpty {
             let f = TorrentFileEntry(id: h.playback?.file_id ?? 1, name: h.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: h.episode_num)
             Task {
@@ -2794,21 +2803,7 @@ final class MainViewModel: ObservableObject {
                         playAniLiberty(it, src: ani, index: st.playback?.ani_index ?? 0, quality: st.playback?.ani_quality, resumeSec: st.position_sec ?? 0.0)
                     }
                 } else if st.mode == "embed" || st.mode == "hls" {
-                    let cw = ContinueWatchingEntry(
-                        uid: it.stableUid,
-                        title: it.displayTitle,
-                        mode: "embed",
-                        subtitle: st.playback?.embed_studio,
-                        episode_num: st.episode_num,
-                        position_sec: st.position_sec,
-                        position: st.position_sec,
-                        duration_sec: nil,
-                        duration: nil,
-                        updated_at: nil,
-                        playback: st.playback,
-                        item: it
-                    )
-                    resumeContinue(cw)
+                    resumeContinue(embedContinueEntry(it, episodeNum: st.episode_num, posSec: st.position_sec, playback: st.playback))
                 } else if st.mode == "torrent", let h = st.playback?.hash, !h.isEmpty {
                     let f = TorrentFileEntry(id: st.playback?.file_id ?? 1, name: st.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: st.episode_num)
                     await startTorrentPlayback(item: it, hash: h, files: [f], file: f, seekSec: st.position_sec ?? 0.0)
