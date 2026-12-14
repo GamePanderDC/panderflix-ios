@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import MediaPlayer
 import UIKit
 
 // MARK: - PiP & Player Surface
@@ -68,6 +69,103 @@ final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureC
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async { self.isActive = false }
+    }
+}
+
+@MainActor
+final class NowPlayingController: ObservableObject {
+    private var playTarget: Any?
+    private var pauseTarget: Any?
+    private var toggleTarget: Any?
+    private var seekTarget: Any?
+    private var fwdTarget: Any?
+    private var bwdTarget: Any?
+    private var nextTarget: Any?
+    private var prevTarget: Any?
+    private var cachedArtUrl: String = ""
+    private var cachedArtwork: MPMediaItemArtwork?
+
+    func attach(
+        onPlay: @escaping @MainActor () -> Void,
+        onPause: @escaping @MainActor () -> Void,
+        onToggle: @escaping @MainActor () -> Void,
+        onSeek: @escaping @MainActor (Double) -> Void,
+        onSkip: @escaping @MainActor (Double) -> Void,
+        onNext: @escaping @MainActor () -> Void,
+        onPrev: @escaping @MainActor () -> Void
+    ) {
+        teardownCommandsOnly()
+        let rc = MPRemoteCommandCenter.shared()
+        rc.playCommand.isEnabled = true
+        playTarget = rc.playCommand.addTarget { _ in Task { @MainActor in onPlay() }; return .success }
+        rc.pauseCommand.isEnabled = true
+        pauseTarget = rc.pauseCommand.addTarget { _ in Task { @MainActor in onPause() }; return .success }
+        rc.togglePlayPauseCommand.isEnabled = true
+        toggleTarget = rc.togglePlayPauseCommand.addTarget { _ in Task { @MainActor in onToggle() }; return .success }
+        rc.changePlaybackPositionCommand.isEnabled = true
+        seekTarget = rc.changePlaybackPositionCommand.addTarget { ev in
+            if let pev = ev as? MPChangePlaybackPositionCommandEvent {
+                Task { @MainActor in onSeek(pev.positionTime) }
+                return .success
+            }
+            return .commandFailed
+        }
+        rc.skipForwardCommand.isEnabled = true
+        rc.skipForwardCommand.preferredIntervals = [15]
+        fwdTarget = rc.skipForwardCommand.addTarget { _ in Task { @MainActor in onSkip(15.0) }; return .success }
+        rc.skipBackwardCommand.isEnabled = true
+        rc.skipBackwardCommand.preferredIntervals = [15]
+        bwdTarget = rc.skipBackwardCommand.addTarget { _ in Task { @MainActor in onSkip(-15.0) }; return .success }
+        rc.nextTrackCommand.isEnabled = true
+        nextTarget = rc.nextTrackCommand.addTarget { _ in Task { @MainActor in onNext() }; return .success }
+        rc.previousTrackCommand.isEnabled = true
+        prevTarget = rc.previousTrackCommand.addTarget { _ in Task { @MainActor in onPrev() }; return .success }
+    }
+
+    func update(title: String, subtitle: String, duration: Double, elapsed: Double, rate: Float, posterUrl: URL?, headers: [String: String]) {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: subtitle.isEmpty ? "PanderFlix" : subtitle,
+            MPMediaItemPropertyPlaybackDuration: max(1.0, duration),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0.0, elapsed),
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+        ]
+        if let art = cachedArtwork {
+            info[MPMediaItemPropertyArtwork] = art
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if let pu = posterUrl, pu.absoluteString != cachedArtUrl {
+            cachedArtUrl = pu.absoluteString
+            Task {
+                var req = URLRequest(url: pu)
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                if let (data, _) = try? await URLSession.shared.data(for: req),
+                   let img = UIImage(data: data) {
+                    let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                    self.cachedArtwork = art
+                    var cur = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                    cur[MPMediaItemPropertyArtwork] = art
+                    MPNowPlayingInfoCenter.default().nowPlayingInfo = cur
+                }
+            }
+        }
+    }
+
+    private func teardownCommandsOnly() {
+        let rc = MPRemoteCommandCenter.shared()
+        if let t = playTarget { rc.playCommand.removeTarget(t); playTarget = nil }
+        if let t = pauseTarget { rc.pauseCommand.removeTarget(t); pauseTarget = nil }
+        if let t = toggleTarget { rc.togglePlayPauseCommand.removeTarget(t); toggleTarget = nil }
+        if let t = seekTarget { rc.changePlaybackPositionCommand.removeTarget(t); seekTarget = nil }
+        if let t = fwdTarget { rc.skipForwardCommand.removeTarget(t); fwdTarget = nil }
+        if let t = bwdTarget { rc.skipBackwardCommand.removeTarget(t); bwdTarget = nil }
+        if let t = nextTarget { rc.nextTrackCommand.removeTarget(t); nextTarget = nil }
+        if let t = prevTarget { rc.previousTrackCommand.removeTarget(t); prevTarget = nil }
+    }
+
+    func teardown() {
+        teardownCommandsOnly()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }
 
@@ -158,6 +256,8 @@ struct PlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PipControllerHolder()
+    @StateObject private var nowPlaying = NowPlayingController()
+    @State private var nextEpPrewarmed: Bool = false
     @State private var timeObserverToken: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
 
@@ -268,8 +368,39 @@ struct PlayerView: View {
 
                 // Subtitles Layer
                 if !currentCueList.isEmpty {
-                    SubtitleOverlayView(cues: currentCueList, size: geo.size)
+                    SubtitleOverlayView(
+                        cues: currentCueList,
+                        size: geo.size,
+                        fontSize: vm.subFontSize,
+                        bgAlpha: vm.subBgAlpha,
+                        defaultColorHex: vm.subColorHex
+                    )
                         .allowsHitTesting(false)
+                }
+
+                // Watch Party Floating Mini-Chat Overlay
+                if !showPartyChatSheet && !vm.partyMiniChatMessages.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(vm.partyMiniChatMessages) { m in
+                            Text("\(m.is_host == true ? "👑 " : "")\(m.name ?? "Чат"): \(m.text ?? "")")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.82), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.cyan.opacity(0.32), lineWidth: 1))
+                                .task(id: m.id) {
+                                    try? await Task.sleep(nanoseconds: 5_500_000_000)
+                                    vm.dismissMiniChatMessage(m.id)
+                                }
+                        }
+                    }
+                    .frame(maxWidth: 320, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 18)
+                    .padding(.bottom, showHud ? 108 : 26)
+                    .allowsHitTesting(false)
                 }
 
                 // Touch Gesture Surface (Single tap HUD toggle, Double-tap -/+15s, Long press 2x, Vertical brightness/volume drag)
@@ -434,13 +565,24 @@ struct PlayerView: View {
             configureAudioSession()
             setupPlayer(for: launch)
             startBackgroundTasks()
+            nowPlaying.attach(
+                onPlay: { player.play(); isPlaying = true },
+                onPause: { player.pause(); isPlaying = false },
+                onToggle: { togglePlayPause() },
+                onSeek: { sec in performSeek(to: sec) },
+                onSkip: { delta in seekRelative(by: delta) },
+                onNext: { if hasNextEpisode { playNextEpisode() } },
+                onPrev: { if hasPrevEpisode { playPrevEpisode() } }
+            )
         }
         .onChange(of: launch.id) { _ in
             cancelUpNextCountdown(dismissed: false)
+            nextEpPrewarmed = false
             setupPlayer(for: launch)
         }
         .onDisappear {
             saveCurrentProgress()
+            nowPlaying.teardown()
             cleanupPlayer()
         }
         .sheet(isPresented: $showEpisodesSheet) {
@@ -495,6 +637,19 @@ struct PlayerView: View {
                 onSend: { txt in
                     vm.sendPartyChat(txt)
                     partyChatDraft = ""
+                },
+                onTransferHost: { uid in
+                    vm.transferPartyHost(uid)
+                },
+                onAddCurrentQueue: {
+                    vm.addCurrentToPartyQueue(launch)
+                },
+                onRemoveQueue: { qid in
+                    vm.removeFromPartyQueue(qid)
+                },
+                onPlayNextQueue: {
+                    showPartyChatSheet = false
+                    vm.playNextFromPartyQueue()
                 }
             )
             .preferredColorScheme(.dark)
@@ -669,6 +824,20 @@ struct PlayerView: View {
                             subDelaySec += 0.5
                         }
                         Divider()
+                        Menu("Вид субтитров (\(Int(vm.subFontSize))pt)") {
+                            Button("Мелкий (14pt)") { vm.updateSubStyle(fontSize: 14.0) }
+                            Button("Обычный (17pt)") { vm.updateSubStyle(fontSize: 17.0) }
+                            Button("Крупный (22pt)") { vm.updateSubStyle(fontSize: 22.0) }
+                            Divider()
+                            Button("Без фона") { vm.updateSubStyle(bgAlpha: 0.0) }
+                            Button("Полупрозрачный фон") { vm.updateSubStyle(bgAlpha: 0.55) }
+                            Button("Плотный фон") { vm.updateSubStyle(bgAlpha: 0.85) }
+                            Divider()
+                            Button("Белый текст") { vm.updateSubStyle(colorHex: "#FFFFFF") }
+                            Button("Жёлтый текст") { vm.updateSubStyle(colorHex: "#FDE047") }
+                            Button("Голубой текст") { vm.updateSubStyle(colorHex: "#7DD3FC") }
+                        }
+                        Divider()
                         Button("Найти в OpenSubtitles…") {
                             showExtSubSheet = true
                             if extSubResults.isEmpty {
@@ -755,6 +924,22 @@ struct PlayerView: View {
                                     } else {
                                         Text(lbl)
                                     }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                let nextF = !vm.rx9070Fps60
+                                vm.setRx9070Fps60(nextF)
+                                if launch.isOnlineGpu {
+                                    vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: globalPosSec, silentIfOffline: false)
+                                } else {
+                                    vm.showToast("RX 9070 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                }
+                            } label: {
+                                if vm.rx9070Fps60 {
+                                    Label("60 FPS интерполяция (RX 9070)", systemImage: "checkmark")
+                                } else {
+                                    Text("60 FPS интерполяция (RX 9070)")
                                 }
                             }
                             if launch.isOnlineGpu {
@@ -1132,15 +1317,29 @@ struct PlayerView: View {
                     }
                 }
 
-                // Throttled Continue Watching save every 10s
+                // Throttled Continue Watching & Now Playing save every 10s
                 if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
                     lastSavedAt = Date()
                     vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                    let pUrl = current.item.nonEmptyPoster.flatMap { URL(string: vm.api.resolveImageUrl($0, item: current.item)) }
+                    nowPlaying.update(
+                        title: current.title,
+                        subtitle: current.subtitle,
+                        duration: max(current.durationSec, current.seekOffsetSec + itemDurationSec),
+                        elapsed: current.seekOffsetSec + sec,
+                        rate: player.rate,
+                        posterUrl: pUrl,
+                        headers: vm.api.authHeaders()
+                    )
                 }
 
-                // Apple TV+ Up Next countdown during final 16s credits
+                // Zero-Wait Next Episode prewarm + Apple TV+ Up Next countdown
                 let effDur = max(current.durationSec, current.seekOffsetSec + itemDurationSec)
                 let rem = effDur - (current.seekOffsetSec + sec)
+                if effDur > 90.0 && rem >= 5.0 && rem <= 85.0 && hasNextEpisode && !nextEpPrewarmed {
+                    nextEpPrewarmed = true
+                    vm.prewarmNextEpisode(for: current)
+                }
                 if effDur >= 300.0 && rem >= 2.0 && rem <= 16.0 && hasNextEpisode && !sleepEndOfEpisode && !upNextDismissed && upNextSeconds == nil {
                     startUpNextCountdown(seconds: 15)
                 }
@@ -1179,6 +1378,8 @@ struct PlayerView: View {
                 }
                 if hasNextEpisode && !upNextDismissed && upNextSeconds == nil {
                     startUpNextCountdown(seconds: 5)
+                } else if !hasNextEpisode && vm.activeParty?.is_host == true && !(vm.activeParty?.queue ?? []).isEmpty {
+                    vm.playNextFromPartyQueue()
                 }
             }
         }
@@ -1717,19 +1918,23 @@ private struct GlassStatusPill: View {
 private struct SubtitleOverlayView: View {
     let cues: [SubCue]
     let size: CGSize
+    let fontSize: Double
+    let bgAlpha: Double
+    let defaultColorHex: String
 
     var body: some View {
         ZStack {
             ForEach(cues) { cue in
+                let col = cue.colorHex.isEmpty ? Color(hexString: defaultColorHex) : Color(hexString: cue.colorHex)
                 let txt = Text(cue.text)
-                    .font(.system(size: max(15, size.height * 0.038), weight: cue.bold ? .bold : .semibold))
+                    .font(.system(size: max(12, fontSize), weight: cue.bold ? .bold : .semibold))
                     .italic(cue.italic)
-                    .foregroundColor(cue.colorHex.isEmpty ? .white : Color(hexString: cue.colorHex))
+                    .foregroundColor(col)
                     .multilineTextAlignment(.center)
                     .shadow(color: .black, radius: 3, x: 0, y: 1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Color.black.opacity(bgAlpha), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 if let px = cue.posX, let py = cue.posY {
                     txt.position(x: size.width * px, y: size.height * py)
@@ -1986,11 +2191,65 @@ private struct PartyChatSheet: View {
     let party: WatchPartyState?
     @Binding var draft: String
     let onSend: (String) -> Void
+    let onTransferHost: (String) -> Void
+    let onAddCurrentQueue: () -> Void
+    let onRemoveQueue: (String) -> Void
+    let onPlayNextQueue: () -> Void
 
     var body: some View {
         LiquidGlassBackdrop {
             NavigationStack {
                 VStack(spacing: 12) {
+                    if let parts = party?.participants, !parts.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(parts) { pUser in
+                                    if party?.is_host == true && pUser.is_host != true {
+                                        FilterChip(title: "👑 \(pUser.name) → Хост", active: false) {
+                                            onTransferHost(pUser.id)
+                                        }
+                                    } else {
+                                        FilterChip(title: "\(pUser.is_host == true ? "👑 " : "")\(pUser.name)", active: pUser.is_host == true) {}
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                        }
+                    }
+
+                    if let qList = party?.queue {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Очередь комнаты (\(qList.count))")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(PfColors.textSecondary)
+                                Spacer()
+                                Button("+ Текущее") { onAddCurrentQueue() }
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(PfColors.accent)
+                            }
+                            if !qList.isEmpty {
+                                ForEach(qList.prefix(4)) { qe in
+                                    HStack {
+                                        Text("\(qe.item?.title ?? "Видео")\(qe.episode_num.map { " · С\($0)" } ?? "")")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Button("✕") { onRemoveQueue(qe.id) }
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                }
+                                if party?.is_host == true || party?.can_control == true {
+                                    GlassPillButton(title: "Включить следующее", icon: "forward.end.fill", primary: true) {
+                                        onPlayNextQueue()
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+
                     let msgs = party?.chat ?? []
                     if msgs.isEmpty {
                         Spacer()

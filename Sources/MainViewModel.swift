@@ -134,16 +134,23 @@ final class MainViewModel: ObservableObject {
     @Published var personCreditsDialog: PersonCreditsResponse? = nil
     @Published var personCreditsLoading: Bool = false
     @Published var socialUsers: [SocialUserCard] = []
+    @Published var socialActivity: [SocialActivityItem] = []
     @Published var socialLoading: Bool = false
     @Published var viewedPublicProfile: ProfileResponse? = nil
     @Published var playerSkipSegments: [SkipSegment] = []
     @Published var gpuOnline: Bool = false
     @Published var gpuName: String = ""
+    @Published var gpuWolAvailable: Bool = false
     @Published var rx9070AutoEnabled: Bool = true
+    @Published var rx9070Fps60: Bool = false
     @Published var aiUpscaleMode: String = "auto"
+    @Published var subFontSize: Double = 17.0
+    @Published var subBgAlpha: Double = 0.55
+    @Published var subColorHex: String = "#FFFFFF"
     @Published var onlineGpuUpgrading: Bool = false
     @Published var availableIosUpdate: AppIosUpdateInfo? = nil
     @Published var partyChatUnreadCount: Int = 0
+    @Published var partyMiniChatMessages: [WatchPartyChatMessage] = []
     var activePlaybackPosSec: Double = 0.0
     private var onlineGpuTask: Task<Void, Never>? = nil
     private var lastGpuCheckAt: Date = .distantPast
@@ -171,7 +178,11 @@ final class MainViewModel: ObservableObject {
         self.preferOrigSub = store.preferOrigSub
         self.defaultTranscodeProfile = store.defaultTranscodeProfile
         self.rx9070AutoEnabled = store.rx9070AutoEnabled
+        self.rx9070Fps60 = store.rx9070Fps60
         self.aiUpscaleMode = store.aiUpscaleMode
+        self.subFontSize = store.subFontSize
+        self.subBgAlpha = store.subBgAlpha
+        self.subColorHex = store.subColorHex
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
 
@@ -932,7 +943,43 @@ final class MainViewModel: ObservableObject {
         gpuOnline = st.online ?? false
         let g = (st.gpu ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         gpuName = g.isEmpty ? "RX 9070" : g
+        gpuWolAvailable = st.wol_available ?? false
         return gpuOnline
+    }
+
+    func wakeGpuPc() {
+        Task {
+            do {
+                _ = try await api.wakeGpuWorker()
+                showToast("Отправлен Wake-on-LAN на домашний ПК")
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if await refreshGpuStatus(force: true) {
+                    showToast("RX 9070 в сети!")
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func setRx9070Fps60(_ enabled: Bool) {
+        rx9070Fps60 = enabled
+        store.rx9070Fps60 = enabled
+    }
+
+    func updateSubStyle(fontSize: Double? = nil, bgAlpha: Double? = nil, colorHex: String? = nil) {
+        if let fs = fontSize {
+            subFontSize = min(32, max(12, fs))
+            store.subFontSize = subFontSize
+        }
+        if let ba = bgAlpha {
+            subBgAlpha = min(0.95, max(0.0, ba))
+            store.subBgAlpha = subBgAlpha
+        }
+        if let ch = colorHex {
+            subColorHex = ch
+            store.subColorHex = ch
+        }
     }
 
     private func resolveEmbedCached(embedUrl: String, epId: Int, team: String) async throws -> EmbedStreamResolveResponse {
@@ -1148,7 +1195,9 @@ final class MainViewModel: ObservableObject {
     func loadSocialProfiles() {
         socialLoading = true
         Task {
-            if let list = try? await api.fetchSocialProfiles() {
+            async let profilesReq = try? api.fetchSocialProfiles()
+            async let actReq = api.fetchSocialActivity()
+            if let list = await profilesReq {
                 socialUsers = list
                 if socialMatchPartners.isEmpty {
                     let firstFriend = list.first { $0.is_self != true }
@@ -1157,6 +1206,7 @@ final class MainViewModel: ObservableObject {
                     }
                 }
             }
+            socialActivity = await actReq
             socialLoading = false
         }
     }
@@ -1360,7 +1410,70 @@ final class MainViewModel: ObservableObject {
             let isSelf = !username.isEmpty ? (senderName.caseInsensitiveCompare(username) == .orderedSame) : (isHostSelf && m.is_host == true)
             if !isSelf, let txt = m.text, !txt.isEmpty {
                 partyChatUnreadCount += 1
+                partyMiniChatMessages = Array((partyMiniChatMessages + [m]).suffix(3))
                 showToast("💬 \(senderName): \(txt)")
+            }
+        }
+    }
+
+    func dismissMiniChatMessage(_ id: String) {
+        partyMiniChatMessages.removeAll { $0.id == id }
+    }
+
+    func transferPartyHost(_ targetUserId: String) {
+        guard let code = activeParty?.code, !code.isEmpty, !targetUserId.isEmpty else { return }
+        Task {
+            do {
+                activeParty = try await api.transferPartyHost(code: code, targetUserId: targetUserId)
+                showToast("Права хоста переданы")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func addCurrentToPartyQueue(_ launch: PlayerLaunch) {
+        guard let code = activeParty?.code, !code.isEmpty else { return }
+        let pb = buildPartyPlayback(launch)
+        let effMode = launch.mode == "hls" ? "embed" : launch.mode
+        Task {
+            do {
+                activeParty = try await api.updatePartyQueue(code: code, action: "add", item: launch.item, mode: effMode, episodeNum: launch.episodeNum, playback: pb)
+                showToast("Добавлено в очередь комнаты")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func removeFromPartyQueue(_ qid: String) {
+        guard let code = activeParty?.code, !code.isEmpty else { return }
+        Task {
+            if let st = try? await api.updatePartyQueue(code: code, action: "remove", qid: qid) {
+                activeParty = st
+            }
+        }
+    }
+
+    func playNextFromPartyQueue() {
+        guard let code = activeParty?.code, !code.isEmpty else { return }
+        Task {
+            do {
+                let st = try await api.updatePartyQueue(code: code, action: "next")
+                activeParty = st
+                guard let it = st.item else { return }
+                if st.mode == "aniliberty" {
+                    if let src = try? await api.fetchSources(it, mode: "fast"), let ani = src.aniliberty {
+                        playAniLiberty(it, src: ani, index: st.playback?.ani_index ?? 0, quality: st.playback?.ani_quality, resumeSec: st.position_sec ?? 0.0)
+                    }
+                } else if st.mode == "embed" || st.mode == "hls" {
+                    resumeContinue(embedContinueEntry(it, episodeNum: st.episode_num, posSec: st.position_sec, playback: st.playback))
+                } else if st.mode == "torrent", let h = st.playback?.hash, !h.isEmpty {
+                    let f = TorrentFileEntry(id: st.playback?.file_id ?? 1, name: st.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: st.episode_num)
+                    await startTorrentPlayback(item: it, hash: h, files: [f], file: f, seekSec: st.position_sec ?? 0.0)
+                }
+            } catch {
+                showToast(error.localizedDescription)
             }
         }
     }
@@ -1624,6 +1737,53 @@ final class MainViewModel: ObservableObject {
                 showToast(added ? (rx9070_4k ? "RX 9070 4K скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
             } catch {
                 showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func downloadEmbedBatch(_ item: CatalogItem, studio: String, episodes: [EmbedEpisodeInfo], maxCount: Int = 0, rx9070_4k: Bool = false) {
+        guard !episodes.isEmpty else { return }
+        let unwatched = episodes.filter { !isEpisodeWatched(item, epNum: $0.ordinal ?? 0) }
+        let chosen = maxCount > 0 ? Array((unwatched.isEmpty ? episodes : unwatched).prefix(maxCount)) : episodes
+        let isAni = detectIsAnime(item, studio: studio)
+        let q = rx9070_4k ? store.onlineGpuQuality(isAnime: isAni) : ""
+        showToast("Очередь загрузки: \(chosen.count) сер.")
+        Task {
+            var count = 0
+            for (i, ep) in chosen.enumerated() {
+                if let resolved = try? await resolveEmbedCached(embedUrl: ep.embed_url ?? "", epId: ep.id, team: studio) {
+                    let direct = (resolved.url?.isEmpty == false ? resolved.url! : nil)
+                        ?? resolved.streams?["1080p"]
+                        ?? resolved.streams?["720p"]
+                        ?? resolved.streams?.values.first
+                        ?? ""
+                    if resolved.ok == true, (resolved.stream_type == "hls" || resolved.stream_type == "raw"), !direct.isEmpty {
+                        let ord = ep.ordinal ?? (i + 1)
+                        let dlId = "emb:\(item.stableUid):\(ep.id):\(studio):\(rx9070_4k ? "gpu4k" : "raw")"
+                        let subLbl = (item.type == "movie" ? studio : "Серия \(ord) · \(studio)") + (rx9070_4k ? " · 4K" : "")
+                        if offline.enqueue(
+                            id: dlId, groupKey: item.stableUid, uid: item.stableUid,
+                            title: item.displayTitle, subtitle: subLbl, type: item.type ?? "movie",
+                            episodeNum: ord, mode: "hls", url: direct, posterUrl: item.nonEmptyPoster ?? "",
+                            quality: q, rx9070_4k: rx9070_4k, isAnime: isAni
+                        ) { count += 1 }
+                    }
+                }
+            }
+            if count > 0 { showToast("Поставлено в загрузку: \(count) сер.") }
+        }
+    }
+
+    func prewarmNextEpisode(for launch: PlayerLaunch) {
+        Task {
+            if (launch.mode == "hls" || launch.mode == "embed"), launch.embedIndex + 1 < launch.embedEpisodes.count {
+                let nxt = launch.embedEpisodes[launch.embedIndex + 1]
+                await api.prewarmEmbed(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: launch.embedStudio)
+                _ = try? await resolveEmbedCached(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: launch.embedStudio)
+            } else if launch.mode == "torrent", let fid = launch.torrentFileId,
+                      let idx = launch.torrentFiles.firstIndex(where: { $0.id == fid }),
+                      idx + 1 < launch.torrentFiles.count {
+                await api.prewarmTorrent(hash: launch.torrentHash, fileId: launch.torrentFiles[idx + 1].id)
             }
         }
     }
@@ -2025,7 +2185,9 @@ final class MainViewModel: ObservableObject {
                     audioIndex: audIdx,
                     seekSec: startSeek,
                     duration: baseLaunch.durationSec,
-                    nightMode: baseLaunch.nightMode
+                    nightMode: baseLaunch.nightMode,
+                    fps60: rx9070Fps60,
+                    subtitleTracks: baseLaunch.subtitleTracks
                 )
                 onlineGpuUpgrading = false
                 guard !Task.isCancelled,
@@ -2041,6 +2203,9 @@ final class MainViewModel: ObservableObject {
                 cur.resumePosSec = max(sOff, livePos)
                 cur.durationSec = max(cur.durationSec, st.duration ?? 0.0)
                 cur.audioIndex = audIdx
+                if let retSubs = st.subtitle_tracks, !retSubs.isEmpty {
+                    cur.subtitleTracks = retSubs
+                }
                 cur.isOnlineGpu = true
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)

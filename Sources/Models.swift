@@ -284,6 +284,10 @@ struct GpuStatusResponse: Codable, Sendable {
     var name: String?
     var active_jobs: Int?
     var jobs_done: Int?
+    var wol_available: Bool? = nil
+    var mac: String? = nil
+    var wol_host: String? = nil
+    var wol_port: Int? = nil
 }
 
 struct EmbedStreamResolveResponse: Codable, Hashable, Sendable {
@@ -975,6 +979,32 @@ struct ListItemEntryResponse: Codable, Sendable {
 struct WatchPartyParticipant: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
+    var is_host: Bool? = nil
+}
+
+struct WatchPartyQueueItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var item: CatalogItem?
+    var mode: String?
+    var episode_num: Int?
+    var playback: WatchPartyPlayback?
+    var added_by: String?
+}
+
+struct SocialActivityItem: Codable, Identifiable, Sendable {
+    var id: String { "\(user_id ?? "")|\(title ?? "")|\(ts ?? 0)" }
+    var user_id: String?
+    var username: String?
+    var title: String?
+    var status: String?
+    var score: Int?
+    var note: String?
+    var ts: Double?
+}
+
+struct SocialActivityResponse: Codable, Sendable {
+    var ok: Bool?
+    var items: [SocialActivityItem]?
 }
 
 struct WatchPartyChatMessage: Codable, Identifiable, Hashable, Sendable {
@@ -1002,7 +1032,10 @@ struct WatchPartyPlayback: Codable, Hashable, Sendable {
 struct WatchPartyState: Codable, Sendable {
     var ok: Bool?
     var code: String?
+    var host_id: String? = nil
+    var host_name: String? = nil
     var is_host: Bool?
+    var can_control: Bool? = nil
     var mode: String?
     var episode_num: Int?
     var position_sec: Double?
@@ -1013,6 +1046,7 @@ struct WatchPartyState: Codable, Sendable {
     var participants: [WatchPartyParticipant]?
     var reactions: [PartyReaction]?
     var chat: [WatchPartyChatMessage]? = nil
+    var queue: [WatchPartyQueueItem]? = nil
 }
 
 struct AppIosUpdateInfo: Codable, Sendable {

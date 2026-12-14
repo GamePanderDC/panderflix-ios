@@ -437,6 +437,7 @@ struct HomeView: View {
                     ("anime", "Аниме"),
                     ("anime_top", "Топ Аниме"),
                     ("movies", "Фильмы"),
+                    ("quick_evening", "На вечер <2ч"),
                     ("series", "Сериалы"),
                     ("calendar", "Календарь"),
                     ("shiki_watching", "Смотрю"),
@@ -447,6 +448,11 @@ struct HomeView: View {
                         ForEach(catTabs, id: \.0) { tabKey, title in
                             FilterChip(title: title, active: vm.homeCategoryTab == tabKey) {
                                 vm.switchHomeCategory(tab: tabKey)
+                            }
+                        }
+                        if !vm.gpuOnline && vm.gpuWolAvailable {
+                            FilterChip(title: "⚡ Разбудить ПК (RX 9070)", active: false) {
+                                vm.wakeGpuPc()
                             }
                         }
                     }
@@ -2153,7 +2159,23 @@ struct DetailView: View {
                                             }
                                         }
                                     }
-                                    if let firstEp = activeEmbedEps.first, activeEmbedEps.count == 1 || item.type == "movie" {
+                                    if activeEmbedEps.count > 1 {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                GlassPillButton(title: "След. 5", icon: "arrow.down.circle") {
+                                                    vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 5, rx9070_4k: false)
+                                                }
+                                                GlassPillButton(title: "Скачать все (\(activeEmbedEps.count))", icon: "arrow.down.circle") {
+                                                    vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: false)
+                                                }
+                                                if vm.gpuOnline {
+                                                    GlassPillButton(title: "Все в 4K", icon: "sparkles.tv", primary: true) {
+                                                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: true)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if let firstEp = activeEmbedEps.first, item.type == "movie" {
                                         HStack(spacing: 8) {
                                             GlassPillButton(title: "Скачать", icon: "arrow.down.circle") {
                                                 vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: false)

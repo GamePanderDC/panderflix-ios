@@ -1,15 +1,73 @@
 import Foundation
 import Network
+import UserNotifications
+
+private struct BgDownloadMeta {
+    let dlId: String
+    let dst: URL
+    let subUrl: String?
+    let fileName: String
+    let title: String
+    let subtitle: String
+}
+
+private final class BgTransferRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var metaByTaskId: [Int: BgDownloadMeta] = [:]
+    private var lastProgTsById: [String: TimeInterval] = [:]
+
+    func set(_ taskId: Int, meta: BgDownloadMeta) {
+        lock.lock()
+        metaByTaskId[taskId] = meta
+        lock.unlock()
+    }
+
+    func get(_ taskId: Int) -> BgDownloadMeta? {
+        lock.lock()
+        let v = metaByTaskId[taskId]
+        lock.unlock()
+        return v
+    }
+
+    func remove(_ taskId: Int) -> BgDownloadMeta? {
+        lock.lock()
+        let v = metaByTaskId.removeValue(forKey: taskId)
+        lock.unlock()
+        return v
+    }
+
+    func shouldPublishProgress(taskId: Int, minInterval: TimeInterval = 1.2) -> BgDownloadMeta? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let m = metaByTaskId[taskId] else { return nil }
+        let nowTs = Date().timeIntervalSince1970
+        let prev = lastProgTsById[m.dlId] ?? 0.0
+        guard (nowTs - prev) >= minInterval else { return nil }
+        lastProgTsById[m.dlId] = nowTs
+        return m
+    }
+}
 
 @MainActor
-final class OfflineManager: ObservableObject {
+final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published private(set) var entries: [OfflineDownloadItem] = []
     @Published private(set) var isUnmetered: Bool = true
 
     private let api: PanderFlixAPI
     private var tasks: [String: Task<Void, Never>] = [:]
+    private var bgDownloadTasks: [String: URLSessionDownloadTask] = [:]
+    private let bgRegistry = BgTransferRegistry()
     private let monitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "pf.net.monitor")
+    private var notifAsked = false
+
+    private lazy var bgSession: URLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: "com.panderflix.app.offline.bg")
+        cfg.isDiscretionary = false
+        cfg.sessionSendsLaunchEvents = true
+        cfg.allowsExpensiveNetworkAccess = true
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
 
     private var rootDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -22,6 +80,8 @@ final class OfflineManager: ObservableObject {
 
     init(api: PanderFlixAPI) {
         self.api = api
+        super.init()
+        _ = self.bgSession
         loadIndex()
         monitor.pathUpdateHandler = { [weak self] path in
             let unmetered = !path.isExpensive && path.status == .satisfied
@@ -74,6 +134,10 @@ final class OfflineManager: ObservableObject {
 
     func enqueue(id: String, groupKey: String, uid: String, title: String, subtitle: String, type: String, episodeNum: Int, mode: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", posterUrl: String = "", quality: String = "", rx9070_4k: Bool = false, isAnime: Bool = false) -> Bool {
         if findCompleted(id) != nil || isBusy(id) { return false }
+        if !notifAsked {
+            notifAsked = true
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         let safeName = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".mp4"
         let waitWifi = api.store.wifiOnlyDownloads && !isUnmetered
         let item = OfflineDownloadItem(
@@ -115,6 +179,8 @@ final class OfflineManager: ObservableObject {
     func pause(_ id: String) {
         tasks[id]?.cancel()
         tasks[id] = nil
+        bgDownloadTasks[id]?.cancel()
+        bgDownloadTasks[id] = nil
         update(id) {
             $0.status = "PAUSED"
             $0.stage = "Пауза"
@@ -140,6 +206,8 @@ final class OfflineManager: ObservableObject {
     func delete(_ id: String) {
         tasks[id]?.cancel()
         tasks[id] = nil
+        bgDownloadTasks[id]?.cancel()
+        bgDownloadTasks[id] = nil
         if let cur = entries.first(where: { $0.id == id }) {
             try? FileManager.default.removeItem(at: fileUrl(cur.localFileName))
             if !cur.subFileName.isEmpty {
@@ -153,6 +221,8 @@ final class OfflineManager: ObservableObject {
     func clearAll() {
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
+        bgDownloadTasks.values.forEach { $0.cancel() }
+        bgDownloadTasks.removeAll()
         entries.forEach {
             try? FileManager.default.removeItem(at: fileUrl($0.localFileName))
         }
@@ -198,7 +268,8 @@ final class OfflineManager: ObservableObject {
                     itemId: spec.itemId,
                     rx9070_4k: spec.rx9070_4k ?? false,
                     transcodeQuality: spec.quality,
-                    isAnime: spec.isAnime ?? false
+                    isAnime: spec.isAnime ?? false,
+                    fps60: api.store.rx9070Fps60
                 )
                 while prep.status != "ready" {
                     try Task.checkCancellation()
@@ -218,31 +289,23 @@ final class OfflineManager: ObservableObject {
                 guard let dlPath = prep.download_url, let dlUrl = URL(string: api.resolveUrl(dlPath)) else {
                     throw PanderFlixError(message: "Нет ссылки для скачивания")
                 }
-                update(id) { $0.status = "DOWNLOADING"; $0.stage = "Скачивание файла…"; $0.progress = 0.45 }
+                try Task.checkCancellation()
+                update(id) { $0.status = "DOWNLOADING"; $0.stage = "Скачивание в фоне…"; $0.progress = 0.45 }
                 var req = URLRequest(url: dlUrl)
                 for (k, v) in api.authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
-                let (tmpUrl, resp) = try await URLSession.shared.download(for: req)
-                try Task.checkCancellation()
-                if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-                    throw PanderFlixError(message: "HTTP \(http.statusCode)")
-                }
                 let dst = fileUrl(spec.localFileName)
-                try? FileManager.default.removeItem(at: dst)
-                try FileManager.default.moveItem(at: tmpUrl, to: dst)
-
-                var subName = ""
-                if let subPath = prep.subtitle_url, !subPath.isEmpty, let vtt = try? await api.fetchText(subPath), !vtt.isEmpty {
-                    subName = spec.localFileName + ".vtt"
-                    try? vtt.write(to: fileUrl(subName), atomically: true, encoding: .utf8)
-                }
-
-                update(id) {
-                    $0.status = "COMPLETED"
-                    $0.stage = "Готово"
-                    $0.progress = 1.0
-                    $0.subFileName = subName
-                    $0.error = ""
-                }
+                let meta = BgDownloadMeta(
+                    dlId: id,
+                    dst: dst,
+                    subUrl: prep.subtitle_url,
+                    fileName: spec.localFileName,
+                    title: spec.title,
+                    subtitle: spec.subtitle
+                )
+                let dlTask = bgSession.downloadTask(with: req)
+                bgRegistry.set(dlTask.taskIdentifier, meta: meta)
+                bgDownloadTasks[id] = dlTask
+                dlTask.resume()
             } catch is CancellationError {
                 // Keep PAUSED/deleted state intact
             } catch {
@@ -253,6 +316,84 @@ final class OfflineManager: ObservableObject {
                 }
             }
             tasks[id] = nil
+        }
+    }
+
+    private func completeBackgroundDownload(meta: BgDownloadMeta) {
+        bgDownloadTasks[meta.dlId] = nil
+        Task { [weak self] in
+            guard let self else { return }
+            var subName = ""
+            if let subPath = meta.subUrl, !subPath.isEmpty, let vtt = try? await api.fetchText(subPath), !vtt.isEmpty {
+                subName = meta.fileName + ".vtt"
+                try? vtt.write(to: fileUrl(subName), atomically: true, encoding: .utf8)
+            }
+            update(meta.dlId) {
+                $0.status = "COMPLETED"
+                $0.stage = "Готово"
+                $0.progress = 1.0
+                $0.subFileName = subName
+                $0.error = ""
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Загрузка завершена"
+            content.body = meta.subtitle.isEmpty ? meta.title : "\(meta.title) — \(meta.subtitle)"
+            content.sound = .default
+            let nReq = UNNotificationRequest(identifier: "pf_dl_\(meta.dlId)", content: content, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(nReq)
+        }
+    }
+
+    nonisolated func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard let meta = bgRegistry.shouldPublishProgress(taskId: downloadTask.taskIdentifier) else { return }
+        let frac = totalBytesExpectedToWrite > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))) : 0.25
+        let pct = Int(frac * 100)
+        Task { @MainActor [weak self] in
+            self?.update(meta.dlId) {
+                $0.status = "DOWNLOADING"
+                $0.stage = "Скачивание в фоне (\(pct)%)"
+                $0.progress = 0.45 + 0.55 * frac
+            }
+        }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let meta = bgRegistry.get(downloadTask.taskIdentifier) else { return }
+        do {
+            try? FileManager.default.removeItem(at: meta.dst)
+            try FileManager.default.moveItem(at: location, to: meta.dst)
+            Task { @MainActor [weak self] in
+                self?.completeBackgroundDownload(meta: meta)
+            }
+        } catch {
+            Task { @MainActor [weak self] in
+                self?.bgDownloadTasks[meta.dlId] = nil
+                self?.update(meta.dlId) {
+                    $0.status = "FAILED"
+                    $0.stage = "Ошибка сохранения"
+                    $0.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let meta = bgRegistry.remove(task.taskIdentifier), let error else { return }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        Task { @MainActor [weak self] in
+            self?.bgDownloadTasks[meta.dlId] = nil
+            self?.update(meta.dlId) {
+                $0.status = "FAILED"
+                $0.stage = "Ошибка сети"
+                $0.error = error.localizedDescription
+            }
         }
     }
 }

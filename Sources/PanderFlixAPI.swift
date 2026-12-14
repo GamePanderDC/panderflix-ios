@@ -530,9 +530,11 @@ final class PanderFlixAPI {
         audioIndex: Int = 0,
         seekSec: Double = 0.0,
         duration: Double = 0.0,
-        nightMode: Bool = false
+        nightMode: Bool = false,
+        fps60: Bool = false,
+        subtitleTracks: [SubtitleTrackInfo] = []
     ) async throws -> StreamStartResponse {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "stream_url": streamUrl,
             "transcode_quality": transcodeQuality,
             "is_anime": isAnime,
@@ -540,8 +542,32 @@ final class PanderFlixAPI {
             "seek_sec": seekSec,
             "duration": duration,
             "night_mode": nightMode,
+            "fps60": fps60,
         ]
+        if !subtitleTracks.isEmpty, let sData = try? JSONEncoder().encode(subtitleTracks),
+           let sArr = try? JSONSerialization.jsonObject(with: sData) {
+            body["subtitle_tracks"] = sArr
+        }
         return try await request("/pf-cinema/api/embed/gpu-start", method: "POST", jsonBody: body)
+    }
+
+    func wakeGpuWorker() async throws -> GenericOkResponse {
+        try await request("/pf-cinema/api/gpu/wake", method: "POST", jsonBody: [:])
+    }
+
+    func prewarmEmbed(embedUrl: String = "", epId: Int = 0, team: String = "") async {
+        var body: [String: Any] = [:]
+        if !embedUrl.isEmpty { body["embed_url"] = embedUrl }
+        if epId > 0 { body["ep_id"] = epId }
+        if !team.isEmpty { body["team"] = team }
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/embed/prewarm", method: "POST", jsonBody: body)
+    }
+
+    func prewarmTorrent(hash: String, fileId: Int) async {
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/prewarm", method: "POST", jsonBody: [
+            "hash": hash,
+            "file_id": fileId,
+        ])
     }
 
     func quickPlay(_ item: CatalogItem) async throws -> QuickPlayResponse {
@@ -896,11 +922,48 @@ final class PanderFlixAPI {
         ])
     }
 
+    func transferPartyHost(code: String, targetUserId: String) async throws -> WatchPartyState {
+        try await request("/pf-cinema/api/party/transfer", method: "POST", jsonBody: [
+            "code": code.uppercased(),
+            "target_user_id": targetUserId,
+        ])
+    }
+
+    func updatePartyQueue(code: String, action: String, item: CatalogItem? = nil, mode: String? = nil, episodeNum: Int? = nil, playback: WatchPartyPlayback? = nil, qid: String? = nil) async throws -> WatchPartyState {
+        struct Req: Encodable {
+            let code: String
+            let action: String
+            let item: CatalogItem?
+            let mode: String?
+            let episode_num: Int?
+            let playback: WatchPartyPlayback?
+            let qid: String?
+        }
+        var copy = item
+        if var c = copy {
+            c.uid = c.stableUid
+            copy = c
+        }
+        return try await requestEncodable("/pf-cinema/api/party/queue", body: Req(
+            code: code.uppercased(),
+            action: action,
+            item: copy,
+            mode: mode,
+            episode_num: episodeNum,
+            playback: playback,
+            qid: qid
+        ))
+    }
+
+    func fetchSocialActivity() async -> [SocialActivityItem] {
+        ((try? await request("/pf-cinema/api/social/activity")) as SocialActivityResponse?)?.items ?? []
+    }
+
     func checkIosUpdate() async -> AppIosUpdateInfo? {
         try? await request("/pf-cinema/app/version_ios.json")
     }
 
-    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false) async throws -> OfflinePrepareResponse {
+    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false, fps60: Bool = false) async throws -> OfflinePrepareResponse {
         var body: [String: Any] = [
             "mode": mode,
             "format": "raw",
@@ -911,6 +974,7 @@ final class PanderFlixAPI {
             "file_id": fileId,
             "rx9070_4k": rx9070_4k,
             "is_anime": isAnime,
+            "fps60": fps60,
         ]
         if !transcodeQuality.isEmpty { body["transcode_quality"] = transcodeQuality }
         if !itemId.isEmpty { body["item_id"] = itemId }

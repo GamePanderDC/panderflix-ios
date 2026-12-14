@@ -132,4 +132,33 @@ final class SessionStore {
         let key = isAnime ? "pf_gpu_q_anime" : "pf_gpu_q_film"
         d.set(quality, forKey: key)
     }
+
+    var rx9070Fps60: Bool {
+        get { d.bool(forKey: "pf_gpu_fps60") }
+        set { d.set(newValue, forKey: "pf_gpu_fps60") }
+    }
+
+    var subFontSize: Double {
+        get {
+            let v = d.double(forKey: "pf_sub_size")
+            return v >= 12 ? min(32, v) : 17.0
+        }
+        set { d.set(min(32, max(12, newValue)), forKey: "pf_sub_size") }
+    }
+
+    var subBgAlpha: Double {
+        get {
+            if d.object(forKey: "pf_sub_bg_alpha") == nil { return 0.55 }
+            return min(0.95, max(0.0, d.double(forKey: "pf_sub_bg_alpha")))
+        }
+        set { d.set(min(0.95, max(0.0, newValue)), forKey: "pf_sub_bg_alpha") }
+    }
+
+    var subColorHex: String {
+        get {
+            let v = d.string(forKey: "pf_sub_color") ?? "#FFFFFF"
+            return v.isEmpty ? "#FFFFFF" : v
+        }
+        set { d.set(newValue.isEmpty ? "#FFFFFF" : newValue, forKey: "pf_sub_color") }
+    }
 }

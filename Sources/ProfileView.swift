@@ -424,6 +424,32 @@ struct ProfileView: View {
                     .padding(.horizontal, 16)
                 }
 
+                if !vm.socialActivity.isEmpty {
+                    LiquidGlassCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Лента активности друзей")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.white)
+                            let verbs = [
+                                "watching": "Смотрит",
+                                "planned": "В планах",
+                                "completed": "Посмотрел(а)",
+                                "rewatching": "Пересматривает",
+                                "on_hold": "Отложил(а)",
+                                "dropped": "Бросил(а)",
+                            ]
+                            ForEach(vm.socialActivity.prefix(8)) { ev in
+                                Text("\(ev.username ?? "Друг"): \(verbs[ev.status ?? ""] ?? "Обновил(а)") «\(ev.title ?? "")»" + ((ev.score ?? 0) > 0 ? " · ★ \(ev.score ?? 0)" : ""))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(PfColors.textSecondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
                 ForEach(vm.socialUsers) { su in
                     Button { vm.openPublicProfile(su.id) } label: {
                         LiquidGlassCard(cornerRadius: 18) {
