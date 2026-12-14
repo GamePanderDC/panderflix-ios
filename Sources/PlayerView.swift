@@ -1321,7 +1321,7 @@ struct PlayerView: View {
                 if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
                     lastSavedAt = Date()
                     vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
-                    let pUrl = current.item.nonEmptyPoster.flatMap { URL(string: vm.api.resolveImageUrl($0, item: current.item)) }
+                    let pUrl = current.item.nonEmptyPoster.flatMap { vm.api.resolveImageUrl($0, item: current.item) }
                     nowPlaying.update(
                         title: current.title,
                         subtitle: current.subtitle,
