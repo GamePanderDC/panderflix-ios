@@ -86,17 +86,23 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
                                        constant Uniforms &u [[buffer(0)]]) {
             constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
             float4 center = tex.sample(s, in.uv);
-            float3 c = center.rgb;
             if (u.mode == 0) {
                 return center;
             }
 
+            // Subpixel Catmull-style soft reconstruction for crisp Retina drawable super-sampling
+            float2 texSize = float2(1.0 / max(u.texelX, 1e-5), 1.0 / max(u.texelY, 1e-5));
+            float2 p = in.uv * texSize;
+            float2 f = fract(p);
             float2 dx = float2(u.texelX, 0.0);
             float2 dy = float2(0.0, u.texelY);
             float3 n = tex.sample(s, in.uv - dy).rgb;
             float3 s1 = tex.sample(s, in.uv + dy).rgb;
             float3 w = tex.sample(s, in.uv - dx).rgb;
             float3 e = tex.sample(s, in.uv + dx).rgb;
+            float3 ringAvg = (n + s1 + w + e) * 0.25;
+            float3 c = mix(center.rgb, ringAvg, -0.18 * (0.25 + length(f - 0.5) * 0.5));
+            c = clamp(c, 0.0, 1.0);
 
             if (u.mode == 1) {
                 // Anime4K: dark-line thinning + directional edge restoration + clean saturation
@@ -111,9 +117,9 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
                 float lmax = max(lc, max(max(ln, ls), max(lw, le)));
                 float avg = (ln + ls + lw + le) * 0.175 + (pfLuma(nw) + pfLuma(ne) + pfLuma(sw) + pfLuma(se)) * 0.075;
 
-                float sharp = clamp((lc - avg) * 1.45, -0.22, 0.22);
+                float sharp = clamp((lc - avg) * 1.55, -0.24, 0.24);
                 float edge = lmax - lmin;
-                float linePull = -smoothstep(0.08, 0.45, edge) * 0.055 * (lc - lmin);
+                float linePull = -smoothstep(0.08, 0.45, edge) * 0.06 * (lc - lmin);
 
                 float3 rgb = c + float3(sharp + linePull);
                 float y = pfLuma(rgb);
@@ -121,13 +127,13 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
                 return float4(clamp(rgb, 0.0, 1.0), center.a);
             }
 
-            // Kino+: Contrast-Adaptive Sharpening + film micro-contrast
+            // Kino+: Subpixel Contrast-Adaptive Sharpening + film micro-contrast
             float3 mn = min(c, min(min(n, s1), min(w, e)));
             float3 mx = max(c, max(max(n, s1), max(w, e)));
             float3 amp = clamp(min(mn, 1.0 - mx) / max(mx, float3(0.001)), 0.0, 1.0);
-            float weight = -0.15 * sqrt(pfLuma(amp));
+            float weight = -0.17 * sqrt(pfLuma(amp));
             float3 sharpened = (c + (n + s1 + w + e) * weight) / max(1.0 + 4.0 * weight, 0.001);
-            float3 delta = clamp(sharpened - c, -0.16, 0.16);
+            float3 delta = clamp(sharpened - c, -0.18, 0.18);
             float3 outRgb = c + delta;
             float outY = pfLuma(outRgb);
             outRgb = mix(float3(outY), outRgb, 1.07);

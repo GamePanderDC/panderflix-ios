@@ -889,7 +889,18 @@ final class PanderFlixAPI {
         ))
     }
 
-    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "") async throws -> OfflinePrepareResponse {
+    func sendPartyChat(code: String, text: String) async throws -> WatchPartyState {
+        try await request("/pf-cinema/api/party/chat", method: "POST", jsonBody: [
+            "code": code.uppercased(),
+            "text": text,
+        ])
+    }
+
+    func checkIosUpdate() async -> AppIosUpdateInfo? {
+        try? await request("/pf-cinema/app/version_ios.json")
+    }
+
+    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false) async throws -> OfflinePrepareResponse {
         var body: [String: Any] = [
             "mode": mode,
             "format": "raw",
@@ -898,7 +909,10 @@ final class PanderFlixAPI {
             "url": url,
             "hash": hash,
             "file_id": fileId,
+            "rx9070_4k": rx9070_4k,
+            "is_anime": isAnime,
         ]
+        if !transcodeQuality.isEmpty { body["transcode_quality"] = transcodeQuality }
         if !itemId.isEmpty { body["item_id"] = itemId }
         return try await request("/pf-cinema/api/offline/prepare", method: "POST", jsonBody: body)
     }

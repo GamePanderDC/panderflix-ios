@@ -142,11 +142,15 @@ final class MainViewModel: ObservableObject {
     @Published var rx9070AutoEnabled: Bool = true
     @Published var aiUpscaleMode: String = "auto"
     @Published var onlineGpuUpgrading: Bool = false
+    @Published var availableIosUpdate: AppIosUpdateInfo? = nil
+    @Published var partyChatUnreadCount: Int = 0
     var activePlaybackPosSec: Double = 0.0
     private var onlineGpuTask: Task<Void, Never>? = nil
     private var lastGpuCheckAt: Date = .distantPast
     private var prewarmedEmbeds: [String: EmbedStreamResolveResponse] = [:]
     var seenReactionIds = Set<String>()
+    var seenPartyChatIds = Set<String>()
+    var partyChatInitialized: Bool = false
 
     private var toastTask: Task<Void, Never>? = nil
     private var homeCatalogTask: Task<Void, Never>? = nil
@@ -456,6 +460,17 @@ final class MainViewModel: ObservableObject {
         }
         await syncPendingOfflineProgress()
         offline.resumeAllWifiWaiting()
+        if availableIosUpdate == nil {
+            Task { await checkIosUpdate() }
+        }
+    }
+
+    func checkIosUpdate() async {
+        guard let info = await api.checkIosUpdate() else { return }
+        let curBuild = Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0") ?? 0
+        if let remoteBuild = info.build, remoteBuild > curBuild {
+            availableIosUpdate = info
+        }
     }
 
     private func buildBalancedHeroSlides(_ sections: [CatalogSection]) -> [CatalogItem] {
@@ -1306,6 +1321,10 @@ final class MainViewModel: ObservableObject {
     }
 
     func loadSkipSegments(for launch: PlayerLaunch) async {
+        if !launch.initialSkipSegments.isEmpty {
+            playerSkipSegments = launch.initialSkipSegments
+            return
+        }
         playerSkipSegments = []
         guard launch.mode != "offline", launch.mode != "embed" else { return }
         let segs = await api.fetchSkipSegments(
@@ -1325,6 +1344,40 @@ final class MainViewModel: ObservableObject {
     func sendPartyEmoji(_ emoji: String) {
         guard let code = activeParty?.code, !code.isEmpty else { return }
         Task { _ = try? await api.sendPartyReaction(code: code, emoji: emoji) }
+    }
+
+    func processIncomingPartyMessages(_ state: WatchPartyState) {
+        let msgs = state.chat ?? []
+        if !partyChatInitialized {
+            seenPartyChatIds = Set(msgs.map { $0.id })
+            partyChatInitialized = true
+            return
+        }
+        let isHostSelf = state.is_host == true
+        for m in msgs where !seenPartyChatIds.contains(m.id) {
+            seenPartyChatIds.insert(m.id)
+            let senderName = (m.name?.isEmpty == false) ? m.name! : "Участник"
+            let isSelf = !username.isEmpty ? (senderName.caseInsensitiveCompare(username) == .orderedSame) : (isHostSelf && m.is_host == true)
+            if !isSelf, let txt = m.text, !txt.isEmpty {
+                partyChatUnreadCount += 1
+                showToast("💬 \(senderName): \(txt)")
+            }
+        }
+    }
+
+    func sendPartyChat(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let code = activeParty?.code, !code.isEmpty else { return }
+        Task {
+            if let st = try? await api.sendPartyChat(code: code, text: clean) {
+                for m in st.chat ?? [] { seenPartyChatIds.insert(m.id) }
+                activeParty = st
+            }
+        }
+    }
+
+    func clearPartyChatUnread() {
+        partyChatUnreadCount = 0
     }
 
     func updateShikiRate(shikiId: String, status: String?, score: Int?) {
@@ -1532,6 +1585,47 @@ final class MainViewModel: ObservableObject {
             posterUrl: item.nonEmptyPoster ?? ""
         )
         showToast(added ? "Добавлено в Загрузки" : "Уже скачано или в очереди")
+    }
+
+    func downloadEmbedEpisode(_ item: CatalogItem, studio: String, ep: EmbedEpisodeInfo, index: Int, rx9070_4k: Bool = false) {
+        let ord = ep.ordinal ?? (index + 1)
+        let isAni = detectIsAnime(item, studio: studio)
+        let q = rx9070_4k ? store.onlineGpuQuality(isAnime: isAni) : ""
+        let dlId = "emb:\(item.stableUid):\(ep.id):\(studio):\(rx9070_4k ? "gpu4k" : "raw")"
+        let subLbl = (item.type == "movie" ? studio : "Серия \(ord) · \(studio)") + (rx9070_4k ? " · 4K" : "")
+        showToast("Поиск потока для загрузки…")
+        Task {
+            do {
+                let resolved = try await resolveEmbedCached(embedUrl: ep.embed_url ?? "", epId: ep.id, team: studio)
+                let direct = (resolved.url?.isEmpty == false ? resolved.url! : nil)
+                    ?? resolved.streams?["1080p"]
+                    ?? resolved.streams?["720p"]
+                    ?? resolved.streams?.values.first
+                    ?? ""
+                guard resolved.ok == true, (resolved.stream_type == "hls" || resolved.stream_type == "raw"), !direct.isEmpty else {
+                    showToast("Поток \(studio) не поддерживается для офлайн-скачивания")
+                    return
+                }
+                let added = offline.enqueue(
+                    id: dlId,
+                    groupKey: item.stableUid,
+                    uid: item.stableUid,
+                    title: item.displayTitle,
+                    subtitle: subLbl,
+                    type: item.type ?? "movie",
+                    episodeNum: ord,
+                    mode: "hls",
+                    url: direct,
+                    posterUrl: item.nonEmptyPoster ?? "",
+                    quality: q,
+                    rx9070_4k: rx9070_4k,
+                    isAnime: isAni
+                )
+                showToast(added ? (rx9070_4k ? "RX 9070 4K скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
     }
 
     func playLocalItem(
@@ -1798,6 +1892,25 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    private func resolvePreferredOnlineAudioIndex(item: CatalogItem, audioNames: [String]) -> Int {
+        guard !audioNames.isEmpty else { return 0 }
+        if let savedIdx = store.titleAudioPref(item.stableUid), savedIdx >= 0, savedIdx < audioNames.count {
+            return savedIdx
+        }
+        let pref = defaultVoice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !pref.isEmpty else { return 0 }
+        if let exact = audioNames.firstIndex(where: { $0.lowercased().contains(pref) }) {
+            return exact
+        }
+        let words = pref.split(whereSeparator: { $0 == " " || $0 == "," || $0 == ";" }).map(String.init).filter { $0.count >= 3 }
+        for w in words {
+            if let hit = audioNames.firstIndex(where: { $0.lowercased().contains(w) }) {
+                return hit
+            }
+        }
+        return 0
+    }
+
     private func launchResolvedEmbedStream(
         item: CatalogItem,
         studio: String,
@@ -1817,6 +1930,8 @@ final class MainViewModel: ObservableObject {
         let absUrl = api.resolveUrl(rawUrl)
         let isAni = detectIsAnime(item, studio: studio, provider: resolved.provider ?? "")
         let audioNames = resolved.audio_names ?? []
+        let initAudIdx = resolvePreferredOnlineAudioIndex(item: item, audioNames: audioNames)
+        let initSkips = resolved.skip_segments ?? []
         let audTracks = audioNames.enumerated().map { idx, nm in
             AudioTrackInfo(index: idx, audio_index: idx, codec: nil, language: nil, lang: nil, title: nm, label: nm, channels: 2)
         }
@@ -1833,7 +1948,7 @@ final class MainViewModel: ObservableObject {
             resumePosSec: resumeSec,
             seekOffsetSec: 0.0,
             sessionId: "",
-            audioIndex: 0,
+            audioIndex: initAudIdx,
             subIndex: -1,
             audioTracks: audTracks,
             subtitleTracks: resolved.subtitles ?? [],
@@ -1865,8 +1980,10 @@ final class MainViewModel: ObservableObject {
             embedPackSnapshot: pack,
             isOnlineGpu: false,
             gpuQuality: gpuQ,
-            isAnimeContent: isAni
+            isAnimeContent: isAni,
+            initialSkipSegments: initSkips
         )
+        playerSkipSegments = initSkips
         saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: resolved.duration ?? 0.0)
         activePlaybackPosSec = resumeSec
         playerLaunch = launch
@@ -1875,7 +1992,7 @@ final class MainViewModel: ObservableObject {
             Task { _ = try? await resolveEmbedCached(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: studio) }
         }
         if rx9070AutoEnabled && !rawUrl.isEmpty {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, silentIfOffline: true)
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, audioOverride: initAudIdx, silentIfOffline: true)
         }
     }
 
@@ -1958,6 +2075,24 @@ final class MainViewModel: ObservableObject {
         rx9070AutoEnabled = true
         store.rx9070AutoEnabled = true
         triggerOnlineGpuUpgrade(for: launch, targetQuality: targetQuality, resumeOverride: curPosSec, silentIfOffline: false)
+    }
+
+    func fallbackFromOnlineGpu(for launch: PlayerLaunch, curPosSec: Double) {
+        guard launch.isOnlineGpu, playerLaunch?.id == launch.id else { return }
+        onlineGpuTask?.cancel()
+        onlineGpuUpgrading = false
+        let rawFallback = !launch.embedDirectUrl.isEmpty ? launch.embedDirectUrl : launch.streamUrl
+        let resolvedFallback = api.resolveUrl(rawFallback)
+        guard !resolvedFallback.isEmpty, resolvedFallback != launch.streamUrl else { return }
+        var reverted = launch
+        reverted.streamUrl = resolvedFallback
+        reverted.sessionId = ""
+        reverted.seekOffsetSec = 0.0
+        reverted.resumePosSec = max(launch.resumePosSec, curPosSec)
+        reverted.isOnlineGpu = false
+        playerLaunch = reverted
+        Task { await api.stopStreams() }
+        showToast("Домашний ПК недоступен — переключено на прямой поток")
     }
 
     func switchOnlineAudioTrack(for launch: PlayerLaunch, audioIdx: Int, curPosSec: Double) {
@@ -2506,6 +2641,10 @@ final class MainViewModel: ObservableObject {
         onlineGpuUpgrading = false
         playerLaunch = nil
         activeParty = nil
+        partyChatUnreadCount = 0
+        seenPartyChatIds.removeAll()
+        partyChatInitialized = false
+        seenReactionIds.removeAll()
         if shouldStop {
             Task { await api.stopStreams() }
         }
@@ -2553,11 +2692,30 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func buildPartyPlayback(_ launch: PlayerLaunch) -> WatchPartyPlayback {
+        let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
+        let eUrl = !launch.embedDirectUrl.isEmpty
+            ? launch.embedDirectUrl
+            : ((launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].embed_url : nil)
+        return WatchPartyPlayback(
+            ani_index: launch.aniIndex,
+            ani_quality: launch.aniQuality,
+            hash: launch.torrentHash,
+            file_id: launch.torrentFileId ?? 1,
+            title: launch.title,
+            embed_studio: launch.embedStudio.isEmpty ? nil : launch.embedStudio,
+            embed_ep_id: epId,
+            embed_index: launch.embedIndex,
+            embed_url: eUrl
+        )
+    }
+
     func sendHandoff(_ launch: PlayerLaunch, posSec: Double) {
         Task {
-            let pb = WatchPartyPlayback(ani_index: launch.aniIndex, ani_quality: launch.aniQuality, hash: launch.torrentHash, file_id: launch.torrentFileId ?? 1, title: launch.title)
+            let pb = buildPartyPlayback(launch)
+            let effMode = launch.mode == "hls" ? "embed" : launch.mode
             do {
-                try await api.sendHandoff(item: launch.item, mode: launch.mode, episodeNum: launch.episodeNum, posSec: posSec, playback: pb)
+                try await api.sendHandoff(item: launch.item, mode: effMode, episodeNum: launch.episodeNum, posSec: posSec, playback: pb)
                 showToast("Передано на ТВ / браузер")
             } catch {
                 showToast(error.localizedDescription)
@@ -2575,6 +2733,22 @@ final class MainViewModel: ObservableObject {
                     playAniLiberty(it, src: ani, index: h.playback?.ani_index ?? 0, quality: h.playback?.ani_quality, resumeSec: h.position_sec ?? 0.0)
                 }
             }
+        } else if h.mode == "embed" || h.mode == "hls" {
+            let cw = ContinueWatchingEntry(
+                uid: it.stableUid,
+                title: it.displayTitle,
+                mode: "embed",
+                subtitle: h.playback?.embed_studio,
+                episode_num: h.episode_num,
+                position_sec: h.position_sec,
+                position: h.position_sec,
+                duration_sec: nil,
+                duration: nil,
+                updated_at: nil,
+                playback: h.playback,
+                item: it
+            )
+            resumeContinue(cw)
         } else if h.mode == "torrent", let hash = h.playback?.hash, !hash.isEmpty {
             let f = TorrentFileEntry(id: h.playback?.file_id ?? 1, name: h.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: h.episode_num)
             Task {
@@ -2591,8 +2765,12 @@ final class MainViewModel: ObservableObject {
             return
         }
         Task {
-            let pb = WatchPartyPlayback(ani_index: launch.aniIndex, ani_quality: launch.aniQuality, hash: launch.torrentHash, file_id: launch.torrentFileId ?? 1, title: launch.title)
-            if let st = try? await api.createParty(item: launch.item, mode: launch.mode, episodeNum: launch.episodeNum, posSec: posSec, paused: paused, playback: pb) {
+            let pb = buildPartyPlayback(launch)
+            let effMode = launch.mode == "hls" ? "embed" : launch.mode
+            if let st = try? await api.createParty(item: launch.item, mode: effMode, episodeNum: launch.episodeNum, posSec: posSec, paused: paused, playback: pb) {
+                seenPartyChatIds = Set((st.chat ?? []).map { $0.id })
+                partyChatInitialized = true
+                partyChatUnreadCount = 0
                 activeParty = st
                 showToast("Комната \(st.code ?? "") создана!")
             }
@@ -2605,12 +2783,32 @@ final class MainViewModel: ObservableObject {
         Task {
             do {
                 let st = try await api.joinParty(code: clean)
+                seenReactionIds = Set((st.reactions ?? []).map { $0.id })
+                seenPartyChatIds = Set((st.chat ?? []).map { $0.id })
+                partyChatInitialized = true
+                partyChatUnreadCount = 0
                 activeParty = st
                 guard let it = st.item else { showToast("Подключено к \(clean)"); return }
                 if st.mode == "aniliberty" {
                     if let src = try? await api.fetchSources(it, mode: "fast"), let ani = src.aniliberty {
                         playAniLiberty(it, src: ani, index: st.playback?.ani_index ?? 0, quality: st.playback?.ani_quality, resumeSec: st.position_sec ?? 0.0)
                     }
+                } else if st.mode == "embed" || st.mode == "hls" {
+                    let cw = ContinueWatchingEntry(
+                        uid: it.stableUid,
+                        title: it.displayTitle,
+                        mode: "embed",
+                        subtitle: st.playback?.embed_studio,
+                        episode_num: st.episode_num,
+                        position_sec: st.position_sec,
+                        position: st.position_sec,
+                        duration_sec: nil,
+                        duration: nil,
+                        updated_at: nil,
+                        playback: st.playback,
+                        item: it
+                    )
+                    resumeContinue(cw)
                 } else if st.mode == "torrent", let h = st.playback?.hash, !h.isEmpty {
                     let f = TorrentFileEntry(id: st.playback?.file_id ?? 1, name: st.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: st.episode_num)
                     await startTorrentPlayback(item: it, hash: h, files: [f], file: f, seekSec: st.position_sec ?? 0.0)

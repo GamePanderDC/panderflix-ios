@@ -373,6 +373,37 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
 
+                // App Update Banner
+                if let upd = vm.availableIosUpdate {
+                    LiquidGlassCard(cornerRadius: 18) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.app.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(PfColors.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Доступно обновление v\(upd.versionName ?? "")")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                if let ch = upd.changelog, !ch.isEmpty {
+                                    Text(ch)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            GlassPillButton(title: "AltStore", icon: "arrow.down.circle.fill", primary: true) {
+                                let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                                let u = "\(base)\(vm.altstoreUrl)"
+                                UIPasteboard.general.string = u
+                                vm.showToast("Ссылка AltStore скопирована")
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
                 // Incoming Handoff Banner
                 if let h = vm.incomingHandoff, let item = h.item {
                     LiquidGlassCard(cornerRadius: 18) {
@@ -2101,6 +2132,37 @@ struct DetailView: View {
                                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.6) : Color.white.opacity(0.14)), lineWidth: 1))
                                             }
                                             .buttonStyle(.plain)
+                                            .contextMenu {
+                                                Button {
+                                                    vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
+                                                } label: {
+                                                    Label("Смотреть", systemImage: "play.fill")
+                                                }
+                                                Button {
+                                                    vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: false)
+                                                } label: {
+                                                    Label("Скачать офлайн", systemImage: "arrow.down.circle")
+                                                }
+                                                if vm.gpuOnline {
+                                                    Button {
+                                                        vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: true)
+                                                    } label: {
+                                                        Label("Скачать RX 9070 4K", systemImage: "sparkles.tv")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let firstEp = activeEmbedEps.first, activeEmbedEps.count == 1 || item.type == "movie" {
+                                        HStack(spacing: 8) {
+                                            GlassPillButton(title: "Скачать", icon: "arrow.down.circle") {
+                                                vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: false)
+                                            }
+                                            if vm.gpuOnline {
+                                                GlassPillButton(title: "Скачать 4K", icon: "sparkles.tv", primary: true) {
+                                                    vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: true)
+                                                }
+                                            }
                                         }
                                     }
                                 } else if !vm.detailSelectedStudioVoice.isEmpty {

@@ -72,7 +72,7 @@ final class OfflineManager: ObservableObject {
         entries.contains { $0.id == id && ($0.status == "QUEUED" || $0.status == "PREPARING" || $0.status == "DOWNLOADING") }
     }
 
-    func enqueue(id: String, groupKey: String, uid: String, title: String, subtitle: String, type: String, episodeNum: Int, mode: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", posterUrl: String = "", quality: String = "") -> Bool {
+    func enqueue(id: String, groupKey: String, uid: String, title: String, subtitle: String, type: String, episodeNum: Int, mode: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", posterUrl: String = "", quality: String = "", rx9070_4k: Bool = false, isAnime: Bool = false) -> Bool {
         if findCompleted(id) != nil || isBusy(id) { return false }
         let safeName = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".mp4"
         let waitWifi = api.store.wifiOnlyDownloads && !isUnmetered
@@ -100,7 +100,9 @@ final class OfflineManager: ObservableObject {
             torrentHash: hash,
             torrentFileId: fileId,
             itemId: itemId,
-            quality: quality
+            quality: quality,
+            rx9070_4k: rx9070_4k,
+            isAnime: isAnime
         )
         entries = [item] + entries.filter { $0.id != id }
         saveIndex()
@@ -185,7 +187,7 @@ final class OfflineManager: ObservableObject {
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             do {
-                update(id) { $0.status = "PREPARING"; $0.stage = "Подготовка потока…" }
+                update(id) { $0.status = "PREPARING"; $0.stage = (spec.rx9070_4k == true) ? "RX 9070 AI…" : "Подготовка потока…" }
                 var prep = try await api.prepareOffline(
                     mode: spec.mode,
                     title: spec.title,
@@ -193,7 +195,10 @@ final class OfflineManager: ObservableObject {
                     url: spec.sourceUrl,
                     hash: spec.torrentHash,
                     fileId: spec.torrentFileId,
-                    itemId: spec.itemId
+                    itemId: spec.itemId,
+                    rx9070_4k: spec.rx9070_4k ?? false,
+                    transcodeQuality: spec.quality,
+                    isAnime: spec.isAnime ?? false
                 )
                 while prep.status != "ready" {
                     try Task.checkCancellation()
@@ -201,7 +206,8 @@ final class OfflineManager: ObservableObject {
                         throw PanderFlixError(message: prep.error ?? "Ошибка подготовки")
                     }
                     let pct = prep.progress ?? 0.0
-                    update(id) { $0.progress = pct * 0.4; $0.stage = "Конвертация на сервере (\(Int(pct * 100))%)" }
+                    let verb = (spec.rx9070_4k == true) ? "RX 9070 AI апскейл" : "Конвертация на сервере"
+                    update(id) { $0.progress = pct * 0.4; $0.stage = "\(verb) (\(Int(pct * 100))%)" }
                     try await Task.sleep(nanoseconds: 1_200_000_000)
                     if let jid = prep.job_id {
                         prep = try await api.offlineJobStatus(jobId: jid)

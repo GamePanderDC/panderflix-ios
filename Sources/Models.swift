@@ -297,6 +297,7 @@ struct EmbedStreamResolveResponse: Codable, Hashable, Sendable {
     var subtitles: [SubtitleTrackInfo]?
     var duration: Double?
     var embed_url: String?
+    var skip_segments: [SkipSegment]? = nil
 }
 
 struct TrailerResolveResponse: Codable, Sendable {
@@ -976,6 +977,15 @@ struct WatchPartyParticipant: Codable, Identifiable, Hashable, Sendable {
     var name: String
 }
 
+struct WatchPartyChatMessage: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var user_id: String?
+    var name: String?
+    var is_host: Bool?
+    var text: String?
+    var ts: Double?
+}
+
 struct WatchPartyPlayback: Codable, Hashable, Sendable {
     var ani_index: Int?
     var ani_quality: String?
@@ -983,6 +993,10 @@ struct WatchPartyPlayback: Codable, Hashable, Sendable {
     var file_id: Int?
     var title: String?
     var item_id: String?
+    var embed_studio: String? = nil
+    var embed_ep_id: Int? = nil
+    var embed_index: Int? = nil
+    var embed_url: String? = nil
 }
 
 struct WatchPartyState: Codable, Sendable {
@@ -998,6 +1012,15 @@ struct WatchPartyState: Codable, Sendable {
     var playback: WatchPartyPlayback?
     var participants: [WatchPartyParticipant]?
     var reactions: [PartyReaction]?
+    var chat: [WatchPartyChatMessage]? = nil
+}
+
+struct AppIosUpdateInfo: Codable, Sendable {
+    var versionName: String?
+    var build: Int?
+    var size: Int?
+    var downloadUrl: String?
+    var changelog: String?
 }
 
 struct HandoffEntry: Codable, Sendable {
@@ -1050,6 +1073,8 @@ struct OfflineDownloadItem: Codable, Identifiable, Hashable, Sendable {
     var torrentFileId: Int
     var itemId: String
     var quality: String
+    var rx9070_4k: Bool? = nil
+    var isAnime: Bool? = nil
 }
 
 struct PlayerLaunch: Identifiable, Hashable, Sendable {
@@ -1098,6 +1123,7 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var isOnlineGpu: Bool = false
     var gpuQuality: String = "fsrcnnx_4k"
     var isAnimeContent: Bool = false
+    var initialSkipSegments: [SkipSegment] = []
 }
 
 struct SubCue: Identifiable, Hashable, Sendable {

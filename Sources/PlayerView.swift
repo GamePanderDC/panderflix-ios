@@ -205,6 +205,10 @@ struct PlayerView: View {
 
     // Watch Party sync
     @State private var partyTask: Task<Void, Never>? = nil
+    @State private var showPartyChatSheet: Bool = false
+    @State private var partyChatDraft: String = ""
+    @State private var failObserver: NSObjectProtocol? = nil
+    @State private var itemStatusObs: NSKeyValueObservation? = nil
 
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
@@ -480,6 +484,17 @@ struct PlayerView: View {
                 onSelect: { ext in
                     showExtSubSheet = false
                     loadExternalSubtitle(ext)
+                }
+            )
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showPartyChatSheet) {
+            PartyChatSheet(
+                party: vm.activeParty,
+                draft: $partyChatDraft,
+                onSend: { txt in
+                    vm.sendPartyChat(txt)
+                    partyChatDraft = ""
                 }
             )
             .preferredColorScheme(.dark)
@@ -775,11 +790,15 @@ struct PlayerView: View {
                                 }
                             }
                             Divider()
-                            Button("⚡ RX 9070: Anime4K 4K") {
-                                vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: "anime4k_4k")
-                            }
-                            Button("⚡ RX 9070: FSRCNNX 4K") {
-                                vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: "fsrcnnx_4k")
+                            ForEach([
+                                ("anime4k_4k", "⚡ RX 9070: Anime4K 4K"),
+                                ("fsrcnnx_4k", "⚡ RX 9070: FSRCNNX 4K"),
+                                ("anime4k_1440p", "⚡ RX 9070: Anime4K 1440p"),
+                                ("fsrcnnx_1440p", "⚡ RX 9070: FSRCNNX 1440p"),
+                            ], id: \.0) { (gq, lbl) in
+                                Button(lbl) {
+                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
+                                }
                             }
                         } label: {
                             HudIconLabel(icon: "sparkles.tv", label: launch.aniQuality)
@@ -803,7 +822,7 @@ struct PlayerView: View {
                         vm.sendHandoff(launch, posSec: globalPosSec)
                     }
 
-                    // Watch Party + Emoji Reactions
+                    // Watch Party + Emoji Reactions + Chat
                     if vm.activeParty != nil {
                         ForEach(["❤️", "😂", "😮", "🔥"], id: \.self) { em in
                             Button {
@@ -815,6 +834,14 @@ struct PlayerView: View {
                                     .background(.ultraThinMaterial, in: Circle())
                             }
                             .buttonStyle(.plain)
+                        }
+                        HudIconPill(
+                            icon: "bubble.left.and.bubble.right.fill",
+                            label: vm.partyChatUnreadCount > 0 ? "\(vm.partyChatUnreadCount)" : "Чат",
+                            active: vm.partyChatUnreadCount > 0
+                        ) {
+                            showPartyChatSheet = true
+                            vm.clearPartyChatUnread()
                         }
                     }
                     HudIconPill(icon: "person.2.fill", active: vm.activeParty != nil) {
@@ -986,8 +1013,9 @@ struct PlayerView: View {
         Task { await vm.loadSkipSegments(for: current) }
         if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
             Task {
-                let pb = WatchPartyPlayback(ani_index: current.aniIndex, ani_quality: current.aniQuality, hash: current.torrentHash, file_id: current.torrentFileId ?? 1, title: current.title)
-                _ = try? await vm.api.syncParty(code: code, posSec: current.resumePosSec, paused: false, mode: current.mode, episodeNum: current.episodeNum, playback: pb)
+                let pb = vm.buildPartyPlayback(current)
+                let effMode = current.mode == "hls" ? "embed" : current.mode
+                _ = try? await vm.api.syncParty(code: code, posSec: current.resumePosSec, paused: false, mode: effMode, episodeNum: current.episodeNum, playback: pb)
             }
         }
 
@@ -1119,8 +1147,30 @@ struct PlayerView: View {
             }
         }
 
+        itemStatusObs = playerItem.observe(\.status, options: [.new]) { item, _ in
+            if item.status == .failed {
+                Task { @MainActor in
+                    if current.isOnlineGpu {
+                        vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+                    }
+                }
+            }
+        }
+
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem, queue: .main) { _ in
+            Task { @MainActor in
+                if current.isOnlineGpu {
+                    vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+                }
+            }
+        }
+
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { _ in
             Task { @MainActor in
+                if current.isOnlineGpu && totalDurationSec > 60.0 && globalPosSec < (totalDurationSec - 25.0) {
+                    vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+                    return
+                }
                 vm.onPlaybackEnded(current)
                 if sleepEndOfEpisode {
                     sleepEndOfEpisode = false
@@ -1148,6 +1198,12 @@ struct PlayerView: View {
             NotificationCenter.default.removeObserver(end)
             endObserver = nil
         }
+        if let failObs = failObserver {
+            NotificationCenter.default.removeObserver(failObs)
+            failObserver = nil
+        }
+        itemStatusObs?.invalidate()
+        itemStatusObs = nil
         subPollTask?.cancel()
         subPollTask = nil
     }
@@ -1413,6 +1469,14 @@ struct PlayerView: View {
                 guard let party = vm.activeParty, let code = party.code else { continue }
                 if party.is_host == true {
                     if let updated = try? await vm.api.syncParty(code: code, posSec: globalPosSec, paused: !isPlaying) {
+                        for rx in updated.reactions ?? [] {
+                            if !vm.seenReactionIds.contains(rx.id) {
+                                vm.seenReactionIds.insert(rx.id)
+                                vm.showToast("\(rx.emoji ?? "") \(rx.name ?? "")")
+                            }
+                        }
+                        vm.processIncomingPartyMessages(updated)
+                        if showPartyChatSheet { vm.clearPartyChatUnread() }
                         vm.activeParty = updated
                     }
                 } else {
@@ -1423,12 +1487,24 @@ struct PlayerView: View {
                                 vm.showToast("\(rx.emoji ?? "") \(rx.name ?? "")")
                             }
                         }
+                        vm.processIncomingPartyMessages(remote)
+                        if showPartyChatSheet { vm.clearPartyChatUnread() }
                         vm.activeParty = remote
-                        if let rEp = remote.episode_num, rEp != launch.episodeNum {
+                        let rStudio = remote.playback?.embed_studio ?? ""
+                        let rEp = remote.episode_num
+                        if (rEp != nil && rEp != launch.episodeNum) || (!rStudio.isEmpty && rStudio != launch.embedStudio) {
                             let it = remote.item ?? launch.item
                             if remote.mode == "aniliberty", let ani = launch.aniliberty {
                                 vm.playAniLiberty(it, src: ani, index: min(max(0, remote.playback?.ani_index ?? 0), ani.episodes.count - 1), quality: remote.playback?.ani_quality, resumeSec: remote.position_sec ?? 0.0)
                                 return
+                            } else if remote.mode == "embed" || remote.mode == "hls" {
+                                let studio = !rStudio.isEmpty ? rStudio : launch.embedStudio
+                                let eps = launch.embedPackSnapshot?.studio_episodes?[studio] ?? launch.embedEpisodes
+                                if !eps.isEmpty {
+                                    let idx = remote.playback?.embed_index ?? eps.firstIndex(where: { $0.ordinal == rEp }) ?? 0
+                                    vm.playEmbedEpisode(it, studio: studio, index: min(max(0, idx), eps.count - 1), episodesOverride: eps, resumeSec: remote.position_sec ?? 0.0)
+                                    return
+                                }
                             } else if remote.mode == "torrent", let h = remote.playback?.hash, !h.isEmpty {
                                 let fid = remote.playback?.file_id ?? 1
                                 let f = launch.torrentFiles.first(where: { $0.id == fid }) ?? TorrentFileEntry(id: fid, name: remote.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: rEp)
@@ -1898,6 +1974,72 @@ private struct ExternalSubtitlesSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Обновить") { onSearch() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PartyChatSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let party: WatchPartyState?
+    @Binding var draft: String
+    let onSend: (String) -> Void
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                VStack(spacing: 12) {
+                    let msgs = party?.chat ?? []
+                    if msgs.isEmpty {
+                        Spacer()
+                        Text("Сообщений пока нет — напишите первым!")
+                            .font(.system(size: 14))
+                            .foregroundStyle(PfColors.textSecondary)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(msgs) { msg in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("\(msg.name ?? "Участник")\(msg.is_host == true ? " (Хост)" : "")")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(PfColors.accent)
+                                        Text(msg.text ?? "")
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Сообщение в Watch Party…", text: $draft)
+                            .textFieldStyle(.plain)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        GlassPillButton(title: "Отправить", icon: "paperplane.fill", primary: true) {
+                            let txt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !txt.isEmpty { onSend(txt) }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+                .navigationTitle("Чат комнаты \(party?.code ?? "")")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
                     }
                 }
             }
