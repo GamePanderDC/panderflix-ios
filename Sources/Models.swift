@@ -89,6 +89,10 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var shiki_watched: Int?
     var in_my_list: Bool?
     var reason: String? = nil
+    var is_top10: Bool? = nil
+    var top10_rank: Int? = nil
+    var user_status: String? = nil
+    var user_score: Int? = nil
 
     var stableUid: String {
         if let u = uid, !u.isEmpty { return u }
@@ -176,8 +180,14 @@ struct ExtrasPayload: Codable, Sendable {
     var runtime: String?
     var director: String?
     var cast: [String]?
+    var characters: [CharacterRoleInfo]? = nil
+    var gallery: GalleryPayload? = nil
+    var facts: [String]? = nil
     var franchise: [CatalogItem]?
     var similar: [CatalogItem]?
+    var reviews_count: Int? = nil
+    var user_reaction: UserReactionInfo? = nil
+    var reactions_summary: [String: Int]? = nil
 }
 
 struct AniSegment: Codable, Hashable, Sendable {
@@ -723,6 +733,12 @@ struct UserPrefsPayload: Codable, Sendable {
     var balancer_priority: [String]? = nil
     var recent_searches: [String]? = nil
     var hd_alerts: [String]? = nil
+    var age_limit: Int? = nil
+    var kids_mode: Bool? = nil
+    var kids_tier: String? = nil
+    var kids_break_minutes: Int? = nil
+    var live_tv_m3u: String? = nil
+    var live_tv_epg: String? = nil
 }
 
 struct ListBadgeInfo: Codable, Hashable, Sendable {
@@ -953,6 +969,7 @@ struct ProfileResponse: Codable, Sendable {
     var stats: ProfileStats?
     var items: [ProfileListItem]?
     var collections: [UserCollection]?
+    var achievements: [ProfileAchievement]? = nil
     var match_pct: Int?
     var read_only: Bool?
 }
@@ -968,6 +985,9 @@ struct ListEntryState: Codable, Hashable, Sendable {
     var score: Int?
     var episodes: Int?
     var favorite: Bool?
+    var note: String? = nil
+    var reaction: String? = nil
+    var reaction_tags: [String]? = nil
 }
 
 struct ListItemEntryResponse: Codable, Sendable {
@@ -1401,6 +1421,118 @@ struct ImportListResponse: Codable, Sendable {
     var format: String?
     var imported: Int?
     var watched_marked: Int?
+}
+
+struct CharacterRoleInfo: Codable, Hashable, Sendable {
+    var character: String?
+    var actor: String?
+    var photo: String?
+    var actor_photo: String?
+    var role: String?
+}
+
+struct GalleryPayload: Codable, Sendable {
+    var stills: [String]?
+    var posters: [String]?
+}
+
+struct UserReactionInfo: Codable, Sendable {
+    var reaction: String?
+    var tags: [String]?
+}
+
+struct ReactResponse: Codable, Sendable {
+    var ok: Bool?
+    var reaction: String?
+    var tags: [String]?
+    var summary: [String: Int]?
+}
+
+struct TitleReviewItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var user_id: String?
+    var username: String?
+    var text: String?
+    var score: Int?
+    var spoiler: Bool?
+    var ts: Double?
+    var helpful_count: Int?
+    var helpful_by_me: Bool?
+    var is_mine: Bool?
+}
+
+struct TitleReviewsResponse: Codable, Sendable {
+    var ok: Bool?
+    var uid: String?
+    var items: [TitleReviewItem]?
+}
+
+struct SearchTrendingPerson: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String?
+    var role: String?
+    var photo: String?
+}
+
+struct SearchTrendingResponse: Codable, Sendable {
+    var ok: Bool?
+    var items: [CatalogItem]?
+    var people: [SearchTrendingPerson]?
+}
+
+struct ProfileAchievement: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String?
+    var desc: String?
+    var unlocked: Bool?
+    var progress: Int?
+    var target: Int?
+}
+
+struct SmartRouletteResponse: Codable, Sendable {
+    var ok: Bool?
+    var items: [CatalogItem]?
+    var total_pool: Int?
+}
+
+struct SwipeSessionResponse: Codable, Sendable {
+    var ok: Bool?
+    var code: String?
+    var pool: [CatalogItem]?
+    var matches: [CatalogItem]?
+    var participants: [String]?
+}
+
+struct LiveTvProgram: Codable, Hashable, Sendable {
+    var title: String?
+    var start: String?
+    var stop: String?
+    var progress: Double?
+}
+
+struct LiveTvNextProgram: Codable, Hashable, Sendable {
+    var title: String?
+    var start: String?
+}
+
+struct LiveTvChannel: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var logo: String?
+    var group: String?
+    var url: String?
+    var proxy_url: String?
+    var is_favorite: Bool?
+    var program_now: LiveTvProgram?
+    var program_next: LiveTvNextProgram?
+}
+
+struct LiveTvChannelsResponse: Codable, Sendable {
+    var ok: Bool?
+    var channels: [LiveTvChannel]?
+    var groups: [String]?
+    var custom_m3u: String?
+    var custom_epg: String?
 }
 
 extension Color {

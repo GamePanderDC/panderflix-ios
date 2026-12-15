@@ -256,3 +256,23 @@ struct PosterCardView: View {
         }
     }
 }
+
+struct Top10PosterCardView: View {
+    let rank: Int
+    let item: CatalogItem
+    let api: PanderFlixAPI
+    var width: CGFloat = 122
+    var listBadge: ListBadgeInfo? = nil
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: -14) {
+            Text("\(rank)")
+                .font(.system(size: 62, weight: .black))
+                .foregroundStyle(.white.opacity(0.82))
+                .padding(.bottom, 26)
+                .shadow(color: .black.opacity(0.7), radius: 6, x: 0, y: 2)
+            PosterCardView(item: item, api: api, width: width, listBadge: listBadge)
+        }
+        .padding(.leading, 2)
+    }
+}

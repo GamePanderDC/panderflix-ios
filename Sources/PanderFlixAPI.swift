@@ -284,8 +284,21 @@ final class PanderFlixAPI {
         store.clearSession()
     }
 
-    func fetchCatalog(tab: String = "all", page: Int = 1, genre: String = "", year: String = "", sort: String = "") async throws -> CatalogResponse {
-        try await request("/pf-cinema/api/catalog?tab=\(enc(tab))&page=\(page)&genre=\(enc(genre))&year=\(enc(year))&sort=\(enc(sort))")
+    func fetchCatalog(
+        tab: String = "all",
+        page: Int = 1,
+        genre: String = "",
+        year: String = "",
+        sort: String = "",
+        hideWatched: Bool = false,
+        mood: String = "",
+        country: String = ""
+    ) async throws -> CatalogResponse {
+        var q = "/pf-cinema/api/catalog?tab=\(enc(tab))&page=\(page)&genre=\(enc(genre))&year=\(enc(year))&sort=\(enc(sort))"
+        if hideWatched { q += "&hide_watched=1" }
+        if !mood.isEmpty { q += "&mood=\(enc(mood))" }
+        if !country.isEmpty { q += "&country=\(enc(country))" }
+        return try await request(q)
     }
 
     func searchOnline(query: String, mediaType: String = "all") async throws -> [CatalogItem] {
@@ -694,7 +707,11 @@ final class PanderFlixAPI {
         quality: String,
         origSub: Bool,
         transcodeProfile: String = "auto",
-        recentSearches: [String]? = nil
+        recentSearches: [String]? = nil,
+        ageLimit: Int? = nil,
+        kidsMode: Bool? = nil,
+        kidsTier: String? = nil,
+        kidsBreakMinutes: Int? = nil
     ) async throws -> UserPrefsPayload? {
         var body: [String: Any] = [
             "voice": voice,
@@ -703,6 +720,10 @@ final class PanderFlixAPI {
             "transcode_profile": transcodeProfile.isEmpty ? "auto" : transcodeProfile,
         ]
         if let rs = recentSearches { body["recent_searches"] = rs }
+        if let al = ageLimit { body["age_limit"] = al }
+        if let km = kidsMode { body["kids_mode"] = km }
+        if let kt = kidsTier, !kt.isEmpty { body["kids_tier"] = kt }
+        if let kb = kidsBreakMinutes { body["kids_break_minutes"] = kb }
         let res: UserPrefsResponse = try await request("/pf-cinema/api/prefs", method: "POST", jsonBody: body)
         return res.prefs
     }
@@ -762,6 +783,7 @@ final class PanderFlixAPI {
         status: String? = nil,
         score: Int? = nil,
         episodes: Int? = nil,
+        note: String? = nil,
         remove: Bool = false
     ) async throws -> ListItemEntryResponse {
         struct Req: Encodable {
@@ -771,6 +793,7 @@ final class PanderFlixAPI {
             let status: String?
             let score: Int?
             let episodes: Int?
+            let note: String?
             let remove: Bool?
         }
         var copy = item
@@ -784,6 +807,7 @@ final class PanderFlixAPI {
                 status: status,
                 score: score,
                 episodes: episodes,
+                note: note,
                 remove: remove ? true : nil
             )
         )
@@ -984,5 +1008,72 @@ final class PanderFlixAPI {
 
     func offlineJobStatus(jobId: String) async throws -> OfflinePrepareResponse {
         try await request("/pf-cinema/api/offline/status?job_id=\(enc(jobId))")
+    }
+
+    func fetchSearchTrending() async -> SearchTrendingResponse? {
+        try? await request("/pf-cinema/api/search/trending")
+    }
+
+    func reactToTitle(item: CatalogItem, reaction: String, tags: [String]) async throws -> ReactResponse {
+        struct Req: Encodable {
+            let uid: String
+            let item: CatalogItem
+            let reaction: String
+            let tags: [String]
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable("/pf-cinema/api/library/react", body: Req(uid: item.stableUid, item: copy, reaction: reaction, tags: tags))
+    }
+
+    func fetchTitleReviews(uid: String) async -> TitleReviewsResponse? {
+        try? await request("/pf-cinema/api/title/reviews?uid=\(enc(uid))")
+    }
+
+    func postTitleReview(uid: String, text: String = "", score: Int = 0, spoiler: Bool = false, action: String = "create", id: String = "") async throws -> TitleReviewsResponse {
+        var body: [String: Any] = ["uid": uid, "action": action, "score": score, "spoiler": spoiler]
+        if !id.isEmpty { body["id"] = id }
+        if !text.isEmpty { body["text"] = text }
+        return try await request("/pf-cinema/api/title/reviews", method: "POST", jsonBody: body)
+    }
+
+    func rollSmartRoulette(type: String = "all", genre: String = "", era: String = "all", minRating: Double = 0.0, unwatchedOnly: Bool = true) async throws -> SmartRouletteResponse {
+        try await request("/pf-cinema/api/roulette", method: "POST", jsonBody: [
+            "type": type, "genre": genre, "era": era, "min_rating": minRating, "unwatched_only": unwatchedOnly,
+        ])
+    }
+
+    func createOrJoinSwipe(code: String = "", type: String = "all") async throws -> SwipeSessionResponse {
+        var body: [String: Any] = ["type": type]
+        if !code.isEmpty { body["code"] = code.trimmingCharacters(in: .whitespaces).uppercased() }
+        return try await request("/pf-cinema/api/social/swipe/session", method: "POST", jsonBody: body)
+    }
+
+    func getSwipeState(code: String) async throws -> SwipeSessionResponse {
+        try await request("/pf-cinema/api/social/swipe/state?code=\(enc(code))")
+    }
+
+    func voteSwipe(code: String, item: CatalogItem, like: Bool) async throws -> SwipeSessionResponse {
+        struct Req: Encodable {
+            let code: String
+            let uid: String
+            let item: CatalogItem
+            let like: Bool
+        }
+        var copy = item
+        copy.uid = item.stableUid
+        return try await requestEncodable("/pf-cinema/api/social/swipe/vote", body: Req(code: code, uid: item.stableUid, item: copy, like: like))
+    }
+
+    func fetchLiveTvChannels(refresh: Bool = false) async throws -> LiveTvChannelsResponse {
+        try await request("/pf-cinema/api/tv/channels?refresh=\(refresh ? "1" : "0")")
+    }
+
+    func saveLiveTvSettings(m3u: String? = nil, epg: String? = nil, toggleFavId: String? = nil) async throws -> GenericOkResponse {
+        var body: [String: Any] = [:]
+        if let m = m3u { body["live_tv_m3u"] = m }
+        if let e = epg { body["live_tv_epg"] = e }
+        if let f = toggleFavId, !f.isEmpty { body["toggle_fav_id"] = f }
+        return try await request("/pf-cinema/api/tv/settings", method: "POST", jsonBody: body)
     }
 }

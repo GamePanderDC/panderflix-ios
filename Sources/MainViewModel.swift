@@ -149,6 +149,27 @@ final class MainViewModel: ObservableObject {
     @Published var subColorHex: String = "#FFFFFF"
     @Published var onlineGpuUpgrading: Bool = false
     @Published var availableIosUpdate: AppIosUpdateInfo? = nil
+    @Published var homeCategoryHideWatched: Bool = false
+    @Published var homeCategoryMood: String = ""
+    @Published var homeCategoryCountry: String = ""
+    @Published var searchTrendingItems: [CatalogItem] = []
+    @Published var searchTrendingPeople: [SearchTrendingPerson] = []
+    @Published var ageLimit: Int = 0
+    @Published var kidsMode: Bool = false
+    @Published var kidsTier: String = "5-8"
+    @Published var smartRouletteItems: [CatalogItem] = []
+    @Published var smartRouletteLoading: Bool = false
+    @Published var swipeSession: SwipeSessionResponse? = nil
+    @Published var swipeLoading: Bool = false
+    @Published var liveTvChannels: [LiveTvChannel] = []
+    @Published var liveTvGroups: [String] = []
+    @Published var liveTvGroup: String = "Все"
+    @Published var liveTvFavOnly: Bool = false
+    @Published var liveTvCustomM3u: String = ""
+    @Published var liveTvCustomEpg: String = ""
+    @Published var liveTvLoading: Bool = false
+    @Published var titleReviews: [TitleReviewItem] = []
+    @Published var titleReviewsLoading: Bool = false
     @Published var partyChatUnreadCount: Int = 0
     @Published var partyMiniChatMessages: [WatchPartyChatMessage] = []
     var activePlaybackPosSec: Double = 0.0
@@ -265,10 +286,10 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func updateItemListEntry(_ item: CatalogItem, status: String? = nil, score: Int? = nil, episodes: Int? = nil, remove: Bool = false) {
+    func updateItemListEntry(_ item: CatalogItem, status: String? = nil, score: Int? = nil, episodes: Int? = nil, note: String? = nil, remove: Bool = false) {
         Task {
             do {
-                let res = try await api.updateListEntry(item: item, status: status, score: score, episodes: episodes, remove: remove)
+                let res = try await api.updateListEntry(item: item, status: status, score: score, episodes: episodes, note: note, remove: remove)
                 if let entry = res.entry {
                     if activeDetailItem?.stableUid == item.stableUid {
                         detailListEntry = entry
@@ -282,7 +303,7 @@ final class MainViewModel: ObservableObject {
                     listBadges = nextMap
                 }
                 await refreshProfile()
-                showToast(remove ? "Удалено из списка" : "Список обновлён")
+                showToast(remove ? "Удалено из списка" : (note != nil ? "Заметка сохранена" : "Список обновлён"))
             } catch {
                 showToast("Не удалось обновить список")
             }
@@ -467,6 +488,9 @@ final class MainViewModel: ObservableObject {
                     hdAlerts = Set(ha)
                     store.hdAlerts = hdAlerts
                 }
+                ageLimit = up.age_limit ?? 0
+                kidsMode = up.kids_mode ?? false
+                kidsTier = (up.kids_tier ?? "").isEmpty ? "5-8" : (up.kids_tier ?? "5-8")
             }
         }
         await syncPendingOfflineProgress()
@@ -667,13 +691,14 @@ final class MainViewModel: ObservableObject {
                 }
             }
 
-            // 3. Universal library list + Shikimori rate
+            // 3. Universal library list + Shikimori rate + community reviews
             Task {
                 if let res = try? await api.fetchItemListEntry(uid: targetUid, shikiId: item.shikiIdText),
                    activeDetailItem?.stableUid == targetUid {
                     detailListEntry = res.entry
                 }
             }
+            Task { await loadTitleReviews(uid: targetUid) }
             if item.type == "anime" && !item.shikiIdText.isEmpty {
                 Task {
                     if let r = try? await api.fetchShikiRate(shikiId: item.shikiIdText),
@@ -792,10 +817,17 @@ final class MainViewModel: ObservableObject {
             }
             return
         }
+        if tab == "tv_live" {
+            Task { await loadLiveTv(force: liveTvChannels.isEmpty) }
+            return
+        }
         homeCategoryLoading = true
+        let hw = homeCategoryHideWatched
+        let md = homeCategoryMood
+        let ct = homeCategoryCountry
         homeCatalogTask = Task {
             do {
-                let res = try await api.fetchCatalog(tab: tab, page: 1, genre: genre)
+                let res = try await api.fetchCatalog(tab: tab, page: 1, genre: genre, hideWatched: hw, mood: md, country: ct)
                 if Task.isCancelled { return }
                 homeCategoryItems = res.items ?? []
                 if let gs = res.facets?.genres, !gs.isEmpty {
@@ -819,10 +851,13 @@ final class MainViewModel: ObservableObject {
         let nextPage = homeCategoryPage + 1
         let curTab = homeCategoryTab
         let curGenre = homeCategoryGenre
+        let hw = homeCategoryHideWatched
+        let md = homeCategoryMood
+        let ct = homeCategoryCountry
         homeCategoryLoading = true
         homeCatalogTask = Task {
             do {
-                let res = try await api.fetchCatalog(tab: curTab, page: nextPage, genre: curGenre)
+                let res = try await api.fetchCatalog(tab: curTab, page: nextPage, genre: curGenre, hideWatched: hw, mood: md, country: ct)
                 if Task.isCancelled { return }
                 var seen = Set(homeCategoryItems.map { $0.stableUid })
                 let extra = (res.items ?? []).filter { seen.insert($0.stableUid).inserted }
@@ -2979,5 +3014,211 @@ final class MainViewModel: ObservableObject {
                 showToast(error.localizedDescription)
             }
         }
+    }
+
+    func toggleHomeHideWatched() {
+        homeCategoryHideWatched.toggle()
+        switchHomeCategory(tab: homeCategoryTab, genre: homeCategoryGenre)
+    }
+
+    func updateHomeMood(_ mood: String) {
+        homeCategoryMood = (homeCategoryMood == mood) ? "" : mood
+        switchHomeCategory(tab: homeCategoryTab, genre: homeCategoryGenre)
+    }
+
+    func updateHomeCountry(_ country: String) {
+        homeCategoryCountry = (homeCategoryCountry == country) ? "" : country
+        switchHomeCategory(tab: homeCategoryTab, genre: homeCategoryGenre)
+    }
+
+    func loadSearchTrending() {
+        guard searchTrendingItems.isEmpty && searchTrendingPeople.isEmpty else { return }
+        Task {
+            if let res = await api.fetchSearchTrending() {
+                searchTrendingItems = res.items ?? []
+                searchTrendingPeople = res.people ?? []
+            }
+        }
+    }
+
+    func applyKidsSettings(mode: Bool, tier: String, newAge: Int) {
+        kidsMode = mode
+        kidsTier = tier
+        ageLimit = newAge
+        Task {
+            if let _ = try? await api.saveUserPrefs(voice: defaultVoice, quality: defaultQuality, origSub: preferOrigSub, transcodeProfile: defaultTranscodeProfile, ageLimit: newAge, kidsMode: mode, kidsTier: tier) {
+                await refreshHome()
+                showToast(mode ? "Детский режим (\(tier))" : (newAge > 0 ? "Ограничение до \(newAge)+" : "Режим 18+ без ограничений"))
+            }
+        }
+    }
+
+    func reactToTitle(_ item: CatalogItem, reaction: String, tags: [String]) {
+        Task {
+            if let res = try? await api.reactToTitle(item: item, reaction: reaction, tags: tags) {
+                if var ex = detailExtras {
+                    ex.user_reaction = UserReactionInfo(reaction: res.reaction, tags: res.tags)
+                    ex.reactions_summary = res.summary
+                    detailExtras = ex
+                }
+                showToast(reaction == "dislike" ? "Скрыто из личных рекомендаций" : "Реакция сохранена")
+            }
+        }
+    }
+
+    func loadTitleReviews(uid: String) async {
+        titleReviews = []
+        titleReviewsLoading = true
+        if let res = await api.fetchTitleReviews(uid: uid) {
+            titleReviews = res.items ?? []
+        }
+        titleReviewsLoading = false
+    }
+
+    func postTitleReview(uid: String, text: String, score: Int, spoiler: Bool) {
+        Task {
+            do {
+                let res = try await api.postTitleReview(uid: uid, text: text, score: score, spoiler: spoiler)
+                titleReviews = res.items ?? []
+                showToast("Отзыв опубликован")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func toggleReviewHelpful(uid: String, id: String) {
+        Task {
+            if let res = try? await api.postTitleReview(uid: uid, action: "helpful", id: id) {
+                titleReviews = res.items ?? []
+            }
+        }
+    }
+
+    func deleteTitleReview(uid: String, id: String) {
+        Task {
+            if let res = try? await api.postTitleReview(uid: uid, action: "delete", id: id) {
+                titleReviews = res.items ?? []
+            }
+        }
+    }
+
+    func rollSmartRoulette(type: String, genre: String, era: String, minRating: Double, unwatchedOnly: Bool) {
+        smartRouletteLoading = true
+        Task {
+            do {
+                let res = try await api.rollSmartRoulette(type: type, genre: genre, era: era, minRating: minRating, unwatchedOnly: unwatchedOnly)
+                smartRouletteItems = res.items ?? []
+                if smartRouletteItems.isEmpty { showToast("Под фильтры ничего не нашлось") }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+            smartRouletteLoading = false
+        }
+    }
+
+    func startSwipeSession(code: String = "", type: String = "all") {
+        swipeLoading = true
+        Task {
+            do {
+                swipeSession = try await api.createOrJoinSwipe(code: code, type: type)
+            } catch {
+                showToast(error.localizedDescription)
+            }
+            swipeLoading = false
+        }
+    }
+
+    func refreshSwipeSession(code: String) {
+        Task {
+            if let st = try? await api.getSwipeState(code: code) {
+                swipeSession = st
+            }
+        }
+    }
+
+    func voteSwipe(code: String, item: CatalogItem, like: Bool) {
+        Task {
+            if let res = try? await api.voteSwipe(code: code, item: item, like: like) {
+                swipeSession = res
+                if let m = res.matches?.last {
+                    showToast("Совпадение: \(m.displayTitle)!")
+                }
+            }
+        }
+    }
+
+    func loadLiveTv(force: Bool = false) async {
+        liveTvLoading = true
+        do {
+            let res = try await api.fetchLiveTvChannels(refresh: force)
+            liveTvChannels = res.channels ?? []
+            liveTvGroups = res.groups ?? []
+            liveTvCustomM3u = res.custom_m3u ?? ""
+            liveTvCustomEpg = res.custom_epg ?? ""
+        } catch {
+            showToast("Не удалось загрузить каналы")
+        }
+        liveTvLoading = false
+    }
+
+    func toggleLiveTvFav(chId: String) {
+        liveTvChannels = liveTvChannels.map { ch in
+            var copy = ch
+            if copy.id == chId { copy.is_favorite = !(copy.is_favorite ?? false) }
+            return copy
+        }
+        Task { _ = try? await api.saveLiveTvSettings(toggleFavId: chId) }
+    }
+
+    func saveLiveTvConfig(m3u: String, epg: String) {
+        liveTvCustomM3u = m3u
+        liveTvCustomEpg = epg
+        Task {
+            _ = try? await api.saveLiveTvSettings(m3u: m3u, epg: epg)
+            await loadLiveTv(force: true)
+        }
+    }
+
+    func playLiveTvChannel(_ ch: LiveTvChannel) {
+        let rawU = (ch.proxy_url ?? "").isEmpty ? (ch.url ?? "") : (ch.proxy_url ?? "")
+        let streamUrl = api.resolveUrl(rawU)
+        let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "series", title: ch.name, poster: ch.logo)
+        playerLaunch = PlayerLaunch(
+            item: tvItem,
+            mode: "hls",
+            streamUrl: streamUrl,
+            title: ch.name,
+            subtitle: ch.program_now?.title ?? "Прямой эфир",
+            episodeNum: nil,
+            durationSec: 0,
+            resumePosSec: 0,
+            seekOffsetSec: 0,
+            sessionId: "",
+            audioIndex: 0,
+            subIndex: -1,
+            audioTracks: [],
+            subtitleTracks: [],
+            aniliberty: nil,
+            aniIndex: 0,
+            aniQuality: "1080p",
+            torrentHash: "",
+            torrentFiles: [],
+            torrentFileId: nil,
+            torrentFileName: "",
+            torrentMeta: nil,
+            transcodeQuality: "auto",
+            localPlayId: "",
+            localMediaSourceId: "",
+            localAudioStreamIndex: nil,
+            localAudioStreams: [],
+            localEpisodes: [],
+            localEpIndex: 0,
+            offlineId: "",
+            offlineSubPath: "",
+            offlineGroup: [],
+            offlineIndex: 0,
+            isOnlineGpu: false
+        )
     }
 }

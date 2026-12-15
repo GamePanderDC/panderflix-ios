@@ -330,6 +330,10 @@ struct HomeView: View {
     @State private var showProfileSheet = false
     @State private var showPartySheet = false
     @State private var showRemoteSheet = false
+    @State private var showFunSheet = false
+    @State private var showTvCfgSheet = false
+    @State private var tvM3uDraft = ""
+    @State private var tvEpgDraft = ""
     @State private var partyCodeInput = ""
     @State private var heroIndex: Int = 0
 
@@ -360,7 +364,7 @@ struct HomeView: View {
                             .frame(width: 36, height: 36)
                             .background(.ultraThinMaterial, in: Circle())
                     } else {
-                        IconCircleButton(icon: "dice.fill") { vm.rollRandomTitle() }
+                        IconCircleButton(icon: "dice.fill") { showFunSheet = true }
                     }
                     IconCircleButton(icon: "dot.radiowaves.left.and.right") {
                         vm.refreshRemoteState()
@@ -438,8 +442,10 @@ struct HomeView: View {
                     ("anime_top", "Топ Аниме"),
                     ("movies", "Фильмы"),
                     ("quick_evening", "На вечер <2ч"),
+                    ("mood", "По настроению"),
                     ("series", "Сериалы"),
                     ("calendar", "Календарь"),
+                    ("tv_live", "📺 ТВ-каналы"),
                     ("shiki_watching", "Смотрю"),
                     ("shiki_planned", "В планах"),
                 ]
@@ -565,13 +571,24 @@ struct HomeView: View {
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(alignment: .top, spacing: 12) {
-                                    ForEach(section.items, id: \.stableUid) { item in
-                                        Button {
-                                            vm.openDetail(item)
-                                        } label: {
-                                            PosterCardView(item: item, api: vm.api, width: 122, listBadge: vm.badgeFor(item))
+                                    if section.id == "top_week" {
+                                        ForEach(Array(section.items.prefix(10).enumerated()), id: \.element.stableUid) { idx, item in
+                                            Button {
+                                                vm.openDetail(item)
+                                            } label: {
+                                                Top10PosterCardView(rank: idx + 1, item: item, api: vm.api, width: 120, listBadge: vm.badgeFor(item))
+                                            }
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
+                                    } else {
+                                        ForEach(section.items, id: \.stableUid) { item in
+                                            Button {
+                                                vm.openDetail(item)
+                                            } label: {
+                                                PosterCardView(item: item, api: vm.api, width: 122, listBadge: vm.badgeFor(item))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                     }
                                 }
                                 .padding(.horizontal, 16)
@@ -658,7 +675,137 @@ struct HomeView: View {
                             }
                         }
                     }
+                } else if vm.homeCategoryTab == "tv_live" {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("ТВ-каналы (IPTV) и EPG")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                            Spacer()
+                            FilterChip(title: "★ Избранные", active: vm.liveTvFavOnly) {
+                                vm.liveTvFavOnly.toggle()
+                            }
+                            Button {
+                                tvM3uDraft = vm.liveTvCustomM3u
+                                tvEpgDraft = vm.liveTvCustomEpg
+                                showTvCfgSheet = true
+                            } label: {
+                                Image(systemName: "gearshape.fill")
+                                    .foregroundStyle(.white)
+                                    .padding(8)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                Task { await vm.loadLiveTv(force: true) }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .foregroundStyle(PfColors.accent)
+                                    .padding(8)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+
+                        if !vm.liveTvGroups.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(["Все"] + vm.liveTvGroups, id: \.self) { g in
+                                        FilterChip(title: g, active: vm.liveTvGroup == g) { vm.liveTvGroup = g }
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                        }
+
+                        let tvList = vm.liveTvChannels.filter { ch in
+                            (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) && (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup)
+                        }
+                        if vm.liveTvLoading && vm.liveTvChannels.isEmpty {
+                            HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 180)
+                        } else if tvList.isEmpty {
+                            Text("Нет доступных каналов в этой категории")
+                                .font(.system(size: 14))
+                                .foregroundStyle(PfColors.textSecondary)
+                                .padding(20)
+                        } else {
+                            LazyVStack(spacing: 10) {
+                                ForEach(tvList) { ch in
+                                    Button {
+                                        vm.playLiveTvChannel(ch)
+                                    } label: {
+                                        LiquidGlassCard(cornerRadius: 16) {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                HStack(spacing: 10) {
+                                                    if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
+                                                        AsyncImage(url: lu) { img in
+                                                            img.resizable().scaledToFit()
+                                                        } placeholder: { Color.white.opacity(0.12) }
+                                                        .frame(width: 34, height: 34)
+                                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                                                    }
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(ch.name)
+                                                            .font(.system(size: 15, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        Text(ch.group ?? "Эфир")
+                                                            .font(.system(size: 11.5))
+                                                            .foregroundStyle(PfColors.textSecondary)
+                                                    }
+                                                    Spacer()
+                                                    Button {
+                                                        vm.toggleLiveTvFav(chId: ch.id)
+                                                    } label: {
+                                                        Image(systemName: (ch.is_favorite ?? false) ? "star.fill" : "star")
+                                                            .foregroundStyle((ch.is_favorite ?? false) ? .yellow : PfColors.textSecondary)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                                if let pNow = ch.program_now {
+                                                    Text("● \(pNow.title ?? "") (\(pNow.start ?? "")–\(pNow.stop ?? ""))")
+                                                        .font(.system(size: 12.5))
+                                                        .foregroundStyle(.white.opacity(0.88))
+                                                        .lineLimit(1)
+                                                    ProgressView(value: min(1.0, max(0.0, pNow.progress ?? 0.0)))
+                                                        .tint(PfColors.accent)
+                                                    if let pNxt = ch.program_next {
+                                                        Text("Далее \(pNxt.start ?? ""): \(pNxt.title ?? "")")
+                                                            .font(.system(size: 11))
+                                                            .foregroundStyle(PfColors.textSecondary)
+                                                            .lineLimit(1)
+                                                    }
+                                                } else {
+                                                    Text("Прямой эфир HLS")
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(PfColors.textSecondary)
+                                                }
+                                            }
+                                            .padding(12)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
                 } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            FilterChip(title: vm.homeCategoryHideWatched ? "✓ Просмотренные скрыты" : "Скрыть просмотренные", active: vm.homeCategoryHideWatched) {
+                                vm.toggleHomeHideWatched()
+                            }
+                            ForEach([("cozy", "Уютно"), ("mindbend", "Детектив/Тайна"), ("adrenaline", "Экшен"), ("scifi", "Sci-Fi"), ("family", "Семейное")], id: \.0) { mk, ml in
+                                FilterChip(title: ml, active: vm.homeCategoryMood == mk) { vm.updateHomeMood(mk) }
+                            }
+                            ForEach([("россия", "Россия"), ("япония", "Япония"), ("сша", "США"), ("корея", "Корея")], id: \.0) { ck, cl in
+                                FilterChip(title: cl, active: vm.homeCategoryCountry == ck) { vm.updateHomeCountry(ck) }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                     if !vm.homeCategoryGenres.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -744,6 +891,32 @@ struct HomeView: View {
             RemoteControlSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showFunSheet) {
+            RouletteAndSwipeSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showTvCfgSheet) {
+            NavigationStack {
+                Form {
+                    Section("Пользовательский IPTV / EPG") {
+                        TextField("URL плейлиста (.m3u / .m3u8)", text: $tvM3uDraft)
+                        TextField("URL XMLTV EPG (.xml.gz)", text: $tvEpgDraft)
+                    }
+                }
+                .navigationTitle("Настройка IPTV")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showTvCfgSheet = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") {
+                            vm.saveLiveTvConfig(m3u: tvM3uDraft.trimmingCharacters(in: .whitespaces), epg: tvEpgDraft.trimmingCharacters(in: .whitespaces))
+                            showTvCfgSheet = false
+                        }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
         }
     }
 }
@@ -1192,8 +1365,47 @@ struct SearchView: View {
                                 }
                             }
                         }
+                        if !vm.searchTrendingPeople.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Персоны в тренде")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(vm.searchTrendingPeople) { pr in
+                                            let pname = pr.name ?? ""
+                                            FilterChip(title: pname, active: false) {
+                                                if !pname.isEmpty { vm.openPersonCredits(name: pname, role: "cast") }
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+                        if !vm.searchTrendingItems.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Часто ищут сейчас")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        ForEach(vm.searchTrendingItems, id: \.stableUid) { item in
+                                            Button { vm.openDetail(item) } label: {
+                                                PosterCardView(item: item, api: vm.api, width: 112, listBadge: vm.badgeFor(item))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
                     }
                     .padding(.bottom, 98)
+                    .onAppear { vm.loadSearchTrending() }
                 }
             } else if vm.searchLoading {
                 Spacer()
@@ -1555,6 +1767,29 @@ private struct ProfilePrefsSheet: View {
                         ))
                         Toggle("Предпочитать оригинал + русские субтитры", isOn: $origSub)
                     }
+                    Section("Детский режим и возраст") {
+                        Picker("Ограничение", selection: Binding<String>(
+                            get: {
+                                if vm.kidsMode { return "kids:\(vm.kidsTier)" }
+                                return vm.ageLimit == 16 ? "16" : "off"
+                            },
+                            set: { v in
+                                if v == "off" { vm.applyKidsSettings(mode: false, tier: "5-8", newAge: 0) }
+                                else if v == "16" { vm.applyKidsSettings(mode: false, tier: "5-8", newAge: 16) }
+                                else if v.hasPrefix("kids:") {
+                                    let t = String(v.dropFirst(5))
+                                    let a = t == "0-4" ? 4 : (t == "5-8" ? 8 : 12)
+                                    vm.applyKidsSettings(mode: true, tier: t, newAge: a)
+                                }
+                            }
+                        )) {
+                            Text("Без ограничений (18+)").tag("off")
+                            Text("До 16+").tag("16")
+                            Text("Детям 9–13 лет").tag("kids:9-13")
+                            Text("Детям 5–8 лет").tag("kids:5-8")
+                            Text("Малыши 0–4 года").tag("kids:0-4")
+                        }
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .navigationTitle("Профиль")
@@ -1632,6 +1867,11 @@ struct DetailView: View {
     @State private var packSeasonFilter: String = "all"
     @State private var showMarkUpToAlert: Bool = false
     @State private var markUpToInput: String = ""
+    @State private var noteDraft: String = ""
+    @State private var revText: String = ""
+    @State private var revScore: Int = 0
+    @State private var revSpoiler: Bool = false
+    @State private var revealedSpoilerIds: Set<String> = []
     private let aniQualities = ["1080p", "720p", "480p"]
 
     private var topVoices: [String] {
@@ -1792,6 +2032,40 @@ struct DetailView: View {
                                             }
                                         }
                                     }
+                                }
+                                let curReact = vm.detailExtras?.user_reaction?.reaction ?? vm.detailListEntry?.reaction ?? ""
+                                let curTags = vm.detailExtras?.user_reaction?.tags ?? vm.detailListEntry?.reaction_tags ?? []
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach([("love", "🔥 Превосходно"), ("like", "👍 Нравится"), ("dislike", "👎 Не моё")], id: \.0) { rk, rl in
+                                            FilterChip(title: rl, active: curReact == rk) {
+                                                vm.reactToTitle(item, reaction: curReact == rk ? "" : rk, tags: curTags)
+                                            }
+                                        }
+                                        ForEach([("plot", "Сюжет"), ("visual", "Картинка"), ("sound", "Саундтрек")], id: \.0) { tk, tl in
+                                            let on = curTags.contains(tk)
+                                            FilterChip(title: "+ \(tl)", active: on) {
+                                                let nxt = on ? curTags.filter { $0 != tk } : (curTags + [tk])
+                                                vm.reactToTitle(item, reaction: curReact.isEmpty ? "like" : curReact, tags: nxt)
+                                            }
+                                        }
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    TextField("Личная заметка (сезон/мысль)…", text: $noteDraft)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                                    FilterChip(title: "Сохранить", active: !noteDraft.isEmpty) {
+                                        let st = curListSt.isEmpty && !noteDraft.isEmpty ? "planned" : (curListSt.isEmpty ? nil : curListSt)
+                                        vm.updateItemListEntry(item, status: st, note: noteDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    }
+                                }
+                                .onAppear { noteDraft = vm.detailListEntry?.note ?? "" }
+                                .onChange(of: vm.detailListEntry?.note ?? "") { val in
+                                    if noteDraft.isEmpty && !val.isEmpty { noteDraft = val }
                                 }
                             }
 
@@ -2553,13 +2827,170 @@ struct DetailView: View {
                     }
                     .padding(.horizontal, 16)
 
+                    // Characters & Cast
+                    if let chars = vm.detailExtras?.characters, !chars.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Герои и актёры")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(Array(chars.prefix(12).enumerated()), id: \.offset) { _, ch in
+                                        let person = (ch.actor ?? "").isEmpty ? (ch.character ?? "") : (ch.actor ?? "")
+                                        Button {
+                                            if !person.isEmpty { vm.openPersonCredits(name: person, role: "cast") }
+                                        } label: {
+                                            LiquidGlassCard(cornerRadius: 14) {
+                                                HStack(spacing: 9) {
+                                                    let img = (ch.photo ?? "").isEmpty ? (ch.actor_photo ?? "") : (ch.photo ?? "")
+                                                    if !img.isEmpty, let iu = URL(string: img) {
+                                                        AsyncImage(url: iu) { p in
+                                                            p.resizable().scaledToFill()
+                                                        } placeholder: { Color.white.opacity(0.12) }
+                                                        .frame(width: 44, height: 44)
+                                                        .clipShape(Circle())
+                                                    }
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(ch.character ?? ch.actor ?? "")
+                                                            .font(.system(size: 12.5, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        if let act = ch.actor, !act.isEmpty, act != ch.character {
+                                                            Text(act)
+                                                                .font(.system(size: 11))
+                                                                .foregroundStyle(PfColors.accent)
+                                                                .lineLimit(1)
+                                                        }
+                                                    }
+                                                }
+                                                .padding(9)
+                                                .frame(width: 175, alignment: .leading)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    // Facts & Stills Gallery
+                    let facts = vm.detailExtras?.facts ?? []
+                    let stills = vm.detailExtras?.gallery?.stills ?? []
+                    if !facts.isEmpty || !stills.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Кадры и интересные факты")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                            if !facts.isEmpty {
+                                LiquidGlassCard(cornerRadius: 16) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        ForEach(facts, id: \.self) { fc in
+                                            Text("• \(fc)")
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(.white.opacity(0.86))
+                                        }
+                                    }
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                            if !stills.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(stills, id: \.self) { su in
+                                            if let u = URL(string: su) {
+                                                AsyncImage(url: u) { img in
+                                                    img.resizable().scaledToFill()
+                                                } placeholder: { Color.white.opacity(0.08) }
+                                                .frame(width: 210, height: 118)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+                    }
+
                     // Franchise & Similar
                     if let fr = vm.detailExtras?.franchise, !fr.isEmpty {
-                        RelatedShelf(title: "Франшиза и связанные", items: fr, api: vm.api) { vm.openDetail($0) }
+                        RelatedShelf(title: "Франшиза и порядок просмотра", items: fr, api: vm.api) { vm.openDetail($0) }
                     }
                     if let sim = vm.detailExtras?.similar, !sim.isEmpty {
                         RelatedShelf(title: "Похожее", items: sim, api: vm.api) { vm.openDetail($0) }
                     }
+
+                    // Community Reviews
+                    LiquidGlassCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Отзывы сообщества (\(vm.titleReviews.count))")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                            TextField("Напишите мини-рецензию…", text: $revText, axis: .vertical)
+                                .lineLimit(2...4)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white)
+                                .padding(9)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            HStack(spacing: 8) {
+                                FilterChip(title: revSpoiler ? "✓ Спойлер" : "Спойлер", active: revSpoiler) { revSpoiler.toggle() }
+                                FilterChip(title: revScore > 0 ? "★ \(revScore)" : "Оценка: —", active: revScore > 0) {
+                                    revScore = revScore >= 10 ? 0 : (revScore + 1)
+                                }
+                                Spacer()
+                                GlassPillButton(title: "Отправить", icon: "paperplane.fill") {
+                                    let t = revText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if t.count >= 3 {
+                                        vm.postTitleReview(uid: item.stableUid, text: t, score: revScore, spoiler: revSpoiler)
+                                        revText = ""
+                                    } else {
+                                        vm.showToast("Напишите хотя бы пару слов")
+                                    }
+                                }
+                            }
+                            if vm.titleReviewsLoading {
+                                ProgressView().tint(PfColors.accent)
+                            } else if vm.titleReviews.isEmpty {
+                                Text("Пока нет отзывов — будьте первым!")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            } else {
+                                ForEach(vm.titleReviews) { rv in
+                                    let isSp = (rv.spoiler ?? false) && !revealedSpoilerIds.contains(rv.id)
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack {
+                                            Text("\(rv.username ?? "Зритель")\( (rv.score ?? 0) > 0 ? " · ★ \(rv.score ?? 0)" : "")")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(.white)
+                                            Spacer()
+                                            if rv.is_mine ?? false {
+                                                Button("Удалить") { vm.deleteTitleReview(uid: item.stableUid, id: rv.id) }
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.red)
+                                            }
+                                        }
+                                        Text(isSp ? "Спойлер — нажмите, чтобы открыть" : (rv.text ?? ""))
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(isSp ? .yellow : .white.opacity(0.88))
+                                            .onTapGesture { if isSp { revealedSpoilerIds.insert(rv.id) } }
+                                        FilterChip(title: "👍 Полезно (\(rv.helpful_count ?? 0))", active: rv.helpful_by_me ?? false) {
+                                            vm.toggleReviewHelpful(uid: item.stableUid, id: rv.id)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .padding(.horizontal, 16)
                 }
                 .frame(width: geo.size.width, alignment: .leading)
                 .padding(.bottom, 36)
@@ -2981,6 +3412,122 @@ private struct RemoteControlSheet: View {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct RouletteAndSwipeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var vm: MainViewModel
+    @State private var tab: String = "roulette"
+    @State private var rType: String = "all"
+    @State private var rGenre: String = ""
+    @State private var rEra: String = "all"
+    @State private var rMinRate: Double = 7.0
+    @State private var swipeCodeIn: String = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        FilterChip(title: "🎲 Умная рулетка", active: tab == "roulette") { tab = "roulette" }
+                        FilterChip(title: "🔥 Swipe Match", active: tab == "swipe") { tab = "swipe" }
+                    }
+                    if tab == "roulette" {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach([("all", "Всё"), ("movie", "Фильм"), ("series", "Сериал"), ("anime", "Аниме")], id: \.0) { k, l in
+                                    FilterChip(title: l, active: rType == k) { rType = k }
+                                }
+                                ForEach([("all", "Любой год"), ("recent", "2022+"), ("2010s", "2010-е"), ("classic", "Классика")], id: \.0) { k, l in
+                                    FilterChip(title: l, active: rEra == k) { rEra = k }
+                                }
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            ForEach([0.0, 7.0, 8.0], id: \.self) { mr in
+                                FilterChip(title: mr > 0 ? "★ \(Int(mr))+" : "Любой ★", active: rMinRate == mr) { rMinRate = mr }
+                            }
+                        }
+                        TextField("Жанр (необязательно)", text: $rGenre)
+                            .padding(10)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.white)
+                        HStack(spacing: 10) {
+                            GlassPillButton(title: "Подобрать", icon: "sparkles") {
+                                vm.rollSmartRoulette(type: rType, genre: rGenre.trimmingCharacters(in: .whitespaces), era: rEra, minRating: rMinRate, unwatchedOnly: true)
+                            }
+                            GlassPillButton(title: "Быстрый бросок", icon: "dice.fill") {
+                                dismiss()
+                                vm.rollRandomTitle()
+                            }
+                        }
+                        if vm.smartRouletteLoading {
+                            ProgressView().tint(PfColors.accent)
+                        } else if !vm.smartRouletteItems.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(vm.smartRouletteItems, id: \.stableUid) { it in
+                                        Button {
+                                            dismiss()
+                                            vm.openDetail(it)
+                                        } label: {
+                                            PosterCardView(item: it, api: vm.api, width: 112)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if let sw = vm.swipeSession {
+                            Text("Комната: \(sw.code ?? "") · Участников: \(sw.participants?.count ?? 1)")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            if let match = sw.matches?.last {
+                                GlassPillButton(title: "🎉 Матч: \(match.displayTitle) — Открыть", icon: "play.fill") {
+                                    dismiss()
+                                    vm.openDetail(match)
+                                }
+                            }
+                            if let cur = sw.pool?.first {
+                                Text("\(cur.displayTitle) (\(cur.yearText))")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                HStack(spacing: 12) {
+                                    GlassPillButton(title: "✕ Пропуск", icon: "xmark") {
+                                        vm.voteSwipe(code: sw.code ?? "", item: cur, like: false)
+                                    }
+                                    GlassPillButton(title: "♥ Хочу", icon: "heart.fill") {
+                                        vm.voteSwipe(code: sw.code ?? "", item: cur, like: true)
+                                    }
+                                    IconCircleButton(icon: "arrow.clockwise") {
+                                        vm.refreshSwipeSession(code: sw.code ?? "")
+                                    }
+                                }
+                            } else {
+                                Text("Карточки в сессии закончились.")
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                        } else {
+                            TextField("Код комнаты (пусто = создать новую)", text: $swipeCodeIn)
+                                .padding(10)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(.white)
+                            GlassPillButton(title: "Создать / Войти", icon: "heart.circle.fill") {
+                                vm.startSwipeSession(code: swipeCodeIn)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("Рулетка и Swipe Match")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
             }
         }
     }

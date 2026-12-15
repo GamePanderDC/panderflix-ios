@@ -517,6 +517,44 @@ struct ProfileView: View {
             ProfileInsightsCard(stats: s)
                 .padding(.horizontal, 16)
         }
+        if let achs = vm.profileData?.achievements, !achs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Достижения")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(achs) { a in
+                            LiquidGlassCard(cornerRadius: 16) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text(a.title ?? "")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle((a.unlocked ?? false) ? Color.yellow : Color.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text((a.unlocked ?? false) ? "✓" : "\(a.progress ?? 0)/\(a.target ?? 1)")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle((a.unlocked ?? false) ? Color.green : PfColors.textSecondary)
+                                    }
+                                    Text(a.desc ?? "")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                        .lineLimit(2)
+                                    let tgt = Double(max(1, a.target ?? 1))
+                                    ProgressView(value: min(1.0, Double(a.progress ?? 0) / tgt))
+                                        .tint((a.unlocked ?? false) ? Color.yellow : PfColors.accent)
+                                }
+                                .padding(11)
+                                .frame(width: 190, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
     }
 
     private var statusFilterStrip: some View {
