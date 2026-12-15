@@ -2632,7 +2632,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder
-    private func embedEpisodesSection(_ activeEmbedEps: [EmbedEpisode]) -> some View {
+    private func embedEpisodesSection(_ activeEmbedEps: [EmbedEpisodeInfo]) -> some View {
         let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
         LazyVGrid(columns: epCols, spacing: 8) {
             ForEach(Array(activeEmbedEps.enumerated()), id: \.element.id) { idx, ep in
@@ -2741,7 +2741,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder
-    private func aniEpTile(ani: AniLibertySource, idx: Int, ep: AniLibertyEpisode) -> some View {
+    private func aniEpTile(ani: AniLibertySource, idx: Int, ep: AniEpisode) -> some View {
         let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
         let saved = vm.offline.findCompleted(dlId) != nil
         let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
