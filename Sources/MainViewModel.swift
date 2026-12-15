@@ -142,7 +142,7 @@ final class MainViewModel: ObservableObject {
     @Published var gpuName: String = ""
     @Published var gpuWolAvailable: Bool = false
     @Published var rx9070AutoEnabled: Bool = true
-    @Published var rx9070Fps60: Bool = false
+    @Published var rx9070Fps60: Bool = true
     @Published var aiUpscaleMode: String = "auto"
     @Published var subFontSize: Double = 17.0
     @Published var subBgAlpha: Double = 0.55
@@ -2395,7 +2395,8 @@ final class MainViewModel: ObservableObject {
                 quality: quality,
                 preferVoice: effVoice,
                 preferOrigSub: effOrigSub,
-                nightMode: nightMode
+                nightMode: nightMode,
+                fps60: rx9070Fps60
             )
             startingPlay = false
             let savedSub = store.titleSubPref(item.stableUid)
@@ -2643,7 +2644,8 @@ final class MainViewModel: ObservableObject {
                     seekSec: posSec,
                     quality: "auto",
                     preferVoice: defaultVoice,
-                    preferOrigSub: preferOrigSub
+                    preferOrigSub: preferOrigSub,
+                    fps60: rx9070Fps60
                 ) {
                     startingPlay = false
                     playerLaunch = PlayerLaunch(

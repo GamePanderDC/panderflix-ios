@@ -531,7 +531,7 @@ final class PanderFlixAPI {
         seekSec: Double = 0.0,
         duration: Double = 0.0,
         nightMode: Bool = false,
-        fps60: Bool = false,
+        fps60: Bool = true,
         subtitleTracks: [SubtitleTrackInfo] = []
     ) async throws -> StreamStartResponse {
         var body: [String: Any] = [
@@ -651,7 +651,7 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/torrent/probe", method: "POST", jsonBody: body)
     }
 
-    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false) async throws -> StreamStartResponse {
+    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false, fps60: Bool = true) async throws -> StreamStartResponse {
         var body: [String: Any] = [
             "hash": hash,
             "file_id": fileId,
@@ -660,6 +660,7 @@ final class PanderFlixAPI {
             "transcode_quality": quality,
             "prefer_orig_sub": preferOrigSub,
             "night_mode": nightMode,
+            "fps60": fps60,
         ]
         if !preferVoice.isEmpty { body["prefer_voice"] = preferVoice }
         return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body)
@@ -963,7 +964,7 @@ final class PanderFlixAPI {
         try? await request("/pf-cinema/app/version_ios.json")
     }
 
-    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false, fps60: Bool = false) async throws -> OfflinePrepareResponse {
+    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false, fps60: Bool = true) async throws -> OfflinePrepareResponse {
         var body: [String: Any] = [
             "mode": mode,
             "format": "raw",

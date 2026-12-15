@@ -134,7 +134,10 @@ final class SessionStore {
     }
 
     var rx9070Fps60: Bool {
-        get { d.bool(forKey: "pf_gpu_fps60") }
+        get {
+            if d.object(forKey: "pf_gpu_fps60") == nil { return true }
+            return d.bool(forKey: "pf_gpu_fps60")
+        }
         set { d.set(newValue, forKey: "pf_gpu_fps60") }
     }
 

@@ -905,6 +905,22 @@ struct PlayerView: View {
                                     }
                                 }
                             }
+                            Divider()
+                            Button {
+                                let nextF = !vm.rx9070Fps60
+                                vm.setRx9070Fps60(nextF)
+                                if launch.transcodeQuality == "4k" || launch.transcodeQuality.contains("1440p") {
+                                    switchTorrentQuality(launch.transcodeQuality)
+                                } else {
+                                    vm.showToast("RX 9070 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                }
+                            } label: {
+                                if vm.rx9070Fps60 {
+                                    Label("60 FPS интерполяция (RX 9070)", systemImage: "checkmark")
+                                } else {
+                                    Text("60 FPS интерполяция (RX 9070)")
+                                }
+                            }
                         } label: {
                             HudIconLabel(icon: "sparkles.tv", label: launch.transcodeQuality.uppercased())
                         }

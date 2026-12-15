@@ -1549,6 +1549,10 @@ private struct ProfilePrefsSheet: View {
                             get: { vm.rx9070AutoEnabled },
                             set: { vm.setRx9070Auto($0) }
                         ))
+                        Toggle("60 FPS интерполяция (RX 9070)", isOn: Binding(
+                            get: { vm.rx9070Fps60 },
+                            set: { vm.setRx9070Fps60($0) }
+                        ))
                         Toggle("Предпочитать оригинал + русские субтитры", isOn: $origSub)
                     }
                 }
