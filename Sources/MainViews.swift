@@ -437,8 +437,8 @@ struct HomeView: View {
                 // Category Tabs (Всё | Свежие серии | Аниме | Топ Аниме | Фильмы | Сериалы | Смотрю | В планах)
                 let catTabs: [(String, String)] = [
                     ("all", "Всё"),
-                    ("anime_new", "Свежие серии"),
                     ("anime", "Аниме"),
+                    ("anime_new", "Свежие серии"),
                     ("anime_top", "Топ Аниме"),
                     ("movies", "Фильмы"),
                     ("quick_evening", "На вечер <2ч"),

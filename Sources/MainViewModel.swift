@@ -3182,7 +3182,12 @@ final class MainViewModel: ObservableObject {
 
     func playLiveTvChannel(_ ch: LiveTvChannel) {
         let rawU = (ch.proxy_url ?? "").isEmpty ? (ch.url ?? "") : (ch.proxy_url ?? "")
-        let streamUrl = api.resolveUrl(rawU)
+        var streamUrl = api.resolveUrl(rawU)
+        let tok = api.userSession.accessToken
+        if !tok.isEmpty && streamUrl.contains("/pf-cinema/") && !streamUrl.contains("token=") {
+            let encTok = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tok
+            streamUrl += (streamUrl.contains("?") ? "&" : "?") + "token=\(encTok)"
+        }
         let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "series", title: ch.name, poster: ch.logo)
         playerLaunch = PlayerLaunch(
             item: tvItem,

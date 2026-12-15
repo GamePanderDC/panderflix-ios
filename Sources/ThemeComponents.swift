@@ -265,13 +265,17 @@ struct Top10PosterCardView: View {
     var listBadge: ListBadgeInfo? = nil
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: -14) {
+        let isTwoDigit = rank >= 10
+        HStack(alignment: .bottom, spacing: isTwoDigit ? -10 : -12) {
             Text("\(rank)")
-                .font(.system(size: 62, weight: .black))
-                .foregroundStyle(.white.opacity(0.82))
-                .padding(.bottom, 26)
-                .shadow(color: .black.opacity(0.7), radius: 6, x: 0, y: 2)
+                .font(.system(size: isTwoDigit ? 48 : 58, weight: .black))
+                .kerning(isTwoDigit ? -2.5 : -1.0)
+                .foregroundStyle(.white.opacity(0.72))
+                .padding(.bottom, 36)
+                .shadow(color: .black.opacity(0.65), radius: 6, x: 0, y: 2)
+                .zIndex(0)
             PosterCardView(item: item, api: api, width: width, listBadge: listBadge)
+                .zIndex(1)
         }
         .padding(.leading, 2)
     }
