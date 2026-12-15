@@ -2284,306 +2284,7 @@ struct DetailView: View {
 
                     // Unified Studios & Episodes + Third-Party Players (Anime, Movies, Series)
                     if item.type == "anime" || !(vm.detailEmbedPack?.studios ?? []).isEmpty || (vm.detailLoadingFast && (item.local_id ?? "").isEmpty) {
-                        let ani = vm.detailAni
-                        let voicesPool: [AniLibertySource] = vm.detailAnimeVoices.isEmpty ? (ani.map { [$0] } ?? []) : vm.detailAnimeVoices
-                        let onlineKeys = voicesPool.map { ($0.name ?? "").lowercased() }
-                        let embedPack = vm.detailEmbedPack
-                        let embedStudios = embedPack?.studios ?? []
-                        let activeEmbedEps = embedPack?.studio_episodes?[vm.detailSelectedEmbedStudio] ?? embedPack?.episodes ?? []
-                        let studioCounts = vm.detailTorrents.reduce(into: [String: Int]()) { acc, rel in
-                            for v in (rel.voices ?? []) { acc[v, default: 0] += 1 }
-                        }
-                        let torrentStudios = studioCounts
-                            .sorted { $0.value > $1.value }
-                            .map { $0.key }
-                            .filter { st in
-                                let low = st.lowercased()
-                                return !onlineKeys.contains { ok in
-                                    (ok.contains("anilib") && low.contains("anilib")) || (ok.contains("animevost") && low.contains("animevost"))
-                                }
-                            }
-                            .prefix(14)
-
-                        LiquidGlassCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    if !vm.detailSelectedEmbedStudio.isEmpty {
-                                        Text("🌐 \(vm.detailSelectedEmbedStudio)")
-                                            .font(.system(size: 16, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    } else if !vm.detailSelectedStudioVoice.isEmpty {
-                                        Text("Озвучка: \(vm.detailSelectedStudioVoice)")
-                                            .font(.system(size: 16, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    } else if let a = ani {
-                                        Text("\((a.name ?? "").isEmpty ? "AniLiberty HLS" : a.name!) (\(a.episodes.count) сер.)")
-                                            .font(.system(size: 16, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    } else {
-                                        Text("Студии и озвучки")
-                                            .font(.system(size: 16, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    }
-                                    Spacer()
-                                    if let a = ani, !a.episodes.isEmpty {
-                                        Button("До серии…") {
-                                            markUpToInput = "\(a.episodes.count)"
-                                            showMarkUpToAlert = true
-                                        }
-                                        .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(Color.white.opacity(0.10), in: Capsule())
-                                    }
-                                    if vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
-                                        Button {
-                                            enqueueAllAni(a)
-                                        } label: {
-                                            Label("Скачать все", systemImage: "arrow.down.circle.fill")
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundStyle(PfColors.accent)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-
-                                if !voicesPool.isEmpty || !torrentStudios.isEmpty {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 6) {
-                                            ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
-                                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
-                                                FilterChip(title: "⚡ \((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
-                                                    vm.selectAnimeVoice(v)
-                                                }
-                                            }
-                                            ForEach(Array(torrentStudios), id: \.self) { st in
-                                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.caseInsensitiveCompare(st) == .orderedSame
-                                                FilterChip(title: st, active: isAct) {
-                                                    vm.detailSelectedEmbedStudio = ""
-                                                    torrentFilterVoice = isAct ? "all" : st
-                                                    vm.selectTorrentStudio(item, studio: st)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if !embedStudios.isEmpty {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("🌐 Сторонние плееры (Kodik · \(embedStudios.count) озвучек / субтитров):")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 6) {
-                                                ForEach(Array(embedStudios.enumerated()), id: \.offset) { _, st in
-                                                    let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
-                                                    let isAct = vm.detailSelectedEmbedStudio.caseInsensitiveCompare(stName) == .orderedSame
-                                                    FilterChip(title: "🎬 \(stName)", active: isAct) {
-                                                        vm.selectEmbedStudio(stName)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if !vm.detailSelectedEmbedStudio.isEmpty, !activeEmbedEps.isEmpty {
-                                    let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
-                                    LazyVGrid(columns: epCols, spacing: 8) {
-                                        ForEach(Array(activeEmbedEps.enumerated()), id: \.element.id) { idx, ep in
-                                            let ord = ep.ordinal ?? (idx + 1)
-                                            let watched = vm.isEpisodeWatched(item, epNum: ord)
-                                            let lbl = (item.type == "movie")
-                                                ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
-                                                : "\(ord)"
-                                            Button {
-                                                vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
-                                            } label: {
-                                                HStack(spacing: 4) {
-                                                    if watched {
-                                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(PfColors.accent)
-                                                    }
-                                                    Text(lbl)
-                                                        .font(.system(size: 13.5, weight: .bold))
-                                                        .foregroundStyle(.white)
-                                                        .lineLimit(1)
-                                                }
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 8)
-                                                .padding(.horizontal, 6)
-                                                .background((watched ? PfColors.accent.opacity(0.22) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.6) : Color.white.opacity(0.14)), lineWidth: 1))
-                                            }
-                                            .buttonStyle(.plain)
-                                            .contextMenu {
-                                                Button {
-                                                    vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
-                                                } label: {
-                                                    Label("Смотреть", systemImage: "play.fill")
-                                                }
-                                                Button {
-                                                    vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: false)
-                                                } label: {
-                                                    Label("Скачать офлайн", systemImage: "arrow.down.circle")
-                                                }
-                                                if vm.gpuOnline {
-                                                    Button {
-                                                        vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: true)
-                                                    } label: {
-                                                        Label("Скачать RX 9070 4K", systemImage: "sparkles.tv")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if activeEmbedEps.count > 1 {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 8) {
-                                                GlassPillButton(title: "След. 5", icon: "arrow.down.circle") {
-                                                    vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 5, rx9070_4k: false)
-                                                }
-                                                GlassPillButton(title: "Скачать все (\(activeEmbedEps.count))", icon: "arrow.down.circle") {
-                                                    vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: false)
-                                                }
-                                                if vm.gpuOnline {
-                                                    GlassPillButton(title: "Все в 4K", icon: "sparkles.tv", primary: true) {
-                                                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: true)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else if let firstEp = activeEmbedEps.first, item.type == "movie" {
-                                        HStack(spacing: 8) {
-                                            GlassPillButton(title: "Скачать", icon: "arrow.down.circle") {
-                                                vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: false)
-                                            }
-                                            if vm.gpuOnline {
-                                                GlassPillButton(title: "Скачать 4K", icon: "sparkles.tv", primary: true) {
-                                                    vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: true)
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else if !vm.detailSelectedStudioVoice.isEmpty {
-                                    if vm.openingTorrent {
-                                        HStack(spacing: 8) {
-                                            ProgressView().tint(PfColors.accent)
-                                            Text("Открываем релиз для «\(vm.detailSelectedStudioVoice)»…")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(PfColors.textSecondary)
-                                        }
-                                    } else if vm.detailPack != nil {
-                                        Text("Открыты серии с автовыбором дорожки «\(vm.detailSelectedStudioVoice)» ↓")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(PfColors.accent)
-                                    } else {
-                                        Text("Выберите нужную раздачу в списке ниже ↓")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                    }
-                                } else if vm.detailLoadingFast {
-                                    HStack(spacing: 10) {
-                                        ProgressView().tint(PfColors.accent)
-                                        Text("Загружаем доступные студии, сторонние плееры и серии…")
-                                            .font(.system(size: 13.5))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                    }
-                                } else if let ani = ani, !ani.episodes.isEmpty {
-                                    let quals = aniQualities.filter { q in ani.episodes.first?.streams[q] != nil }
-                                    if !quals.isEmpty {
-                                        HStack(spacing: 6) {
-                                            ForEach(quals, id: \.self) { q in
-                                                let active = vm.aniQuality == q
-                                                Button {
-                                                    vm.aniQuality = q
-                                                } label: {
-                                                    Text(q)
-                                                        .font(.system(size: 12.5, weight: .bold))
-                                                        .foregroundStyle(.white)
-                                                        .padding(.horizontal, 12)
-                                                        .padding(.vertical, 6)
-                                                        .background(
-                                                            Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08))
-                                                        )
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                        }
-                                    }
-
-                                    let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
-                                    LazyVGrid(columns: epCols, spacing: 8) {
-                                        ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
-                                            let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
-                                            let saved = vm.offline.findCompleted(dlId) != nil
-                                            let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
-                                            let prog = vm.episodeProgressRatio(item, epNum: ep.ordinal)
-                                            VStack(spacing: 0) {
-                                                HStack(spacing: 4) {
-                                                    Button {
-                                                        vm.playAniLiberty(item, src: ani, index: idx)
-                                                    } label: {
-                                                        HStack(spacing: 3) {
-                                                            if watched {
-                                                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
-                                                            }
-                                                            Text("\(ep.ordinal)")
-                                                                .font(.system(size: 13.5, weight: .bold))
-                                                                .foregroundStyle(.white)
-                                                        }
-                                                        .frame(maxWidth: .infinity)
-                                                        .padding(.vertical, 8)
-                                                    }
-                                                    .buttonStyle(.plain)
-
-                                                    Button {
-                                                        let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
-                                                        if !url.isEmpty {
-                                                            if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
-                                                                vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
-                                                            }
-                                                        }
-                                                    } label: {
-                                                        Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                                                            .font(.system(size: 13))
-                                                            .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                                                            .padding(.trailing, 6)
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                }
-                                                if !watched && prog > 0.02 {
-                                                    ZStack(alignment: .leading) {
-                                                        Rectangle().fill(Color.white.opacity(0.12)).frame(height: 3)
-                                                        Rectangle().fill(PfColors.accent).frame(width: 56 * CGFloat(prog), height: 3)
-                                                    }
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.bottom, 3)
-                                                }
-                                            }
-                                            .background((watched ? PfColors.accent.opacity(0.20) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.55) : Color.white.opacity(0.14)), lineWidth: 1))
-                                        }
-                                    }
-                                } else if torrentStudios.isEmpty && embedStudios.isEmpty && !vm.detailLoadingTorrents {
-                                    Text("Напрямую в AniLiberty / AnimeVost не найдено — выберите нужную студию в торрент-раздачах ниже (ТО Дубляжная, DreamCast, Studio Band и др.).")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(PfColors.textSecondary)
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .padding(.horizontal, 16)
-                        .alert("Отметить просмотренным до серии №", isPresented: $showMarkUpToAlert) {
-                            TextField("Номер серии (1–2000)", text: $markUpToInput)
-                                .keyboardType(.numberPad)
-                            Button("Отметить") {
-                                if let n = Int(markUpToInput.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 {
-                                    vm.markEpisodesUpTo(item, upTo: n)
-                                }
-                            }
-                            Button("Отмена", role: .cancel) {}
-                        }
+                        studiosAndEpisodesCardView
                     }
 
                     // Opened Torrent Pack Files
@@ -2776,7 +2477,323 @@ struct DetailView: View {
     }
 
     @ViewBuilder
-    private func packSectionView(_ pack: TorrentFilesResponse) -> some View {
+    private var studiosAndEpisodesCardView: some View {
+        let ani = vm.detailAni
+        let voicesPool: [AniLibertySource] = vm.detailAnimeVoices.isEmpty ? (ani.map { [$0] } ?? []) : vm.detailAnimeVoices
+        let onlineKeys = voicesPool.map { ($0.name ?? "").lowercased() }
+        let embedPack = vm.detailEmbedPack
+        let embedStudios = embedPack?.studios ?? []
+        let activeEmbedEps = embedPack?.studio_episodes?[vm.detailSelectedEmbedStudio] ?? embedPack?.episodes ?? []
+        let studioCounts = vm.detailTorrents.reduce(into: [String: Int]()) { acc, rel in
+            for v in (rel.voices ?? []) { acc[v, default: 0] += 1 }
+        }
+        let torrentStudios = Array(studioCounts
+            .sorted { $0.value > $1.value }
+            .map { $0.key }
+            .filter { st in
+                let low = st.lowercased()
+                return !onlineKeys.contains { ok in
+                    (ok.contains("anilib") && low.contains("anilib")) || (ok.contains("animevost") && low.contains("animevost"))
+                }
+            }
+            .prefix(14))
+
+        LiquidGlassCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    if !vm.detailSelectedEmbedStudio.isEmpty {
+                        Text("🌐 \(vm.detailSelectedEmbedStudio)")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if !vm.detailSelectedStudioVoice.isEmpty {
+                        Text("Озвучка: \(vm.detailSelectedStudioVoice)")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if let a = ani {
+                        Text("\((a.name ?? "").isEmpty ? "AniLiberty HLS" : a.name!) (\(a.episodes.count) сер.)")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Text("Студии и озвучки")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    if let a = ani, !a.episodes.isEmpty {
+                        Button("До серии…") {
+                            markUpToInput = "\(a.episodes.count)"
+                            showMarkUpToAlert = true
+                        }
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    if vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty, let a = ani, !a.episodes.isEmpty {
+                        Button {
+                            enqueueAllAni(a)
+                        } label: {
+                            Label("Скачать все", systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(PfColors.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if !voicesPool.isEmpty || !torrentStudios.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
+                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
+                                FilterChip(title: "⚡ \((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
+                                    vm.selectAnimeVoice(v)
+                                }
+                            }
+                            ForEach(torrentStudios, id: \.self) { st in
+                                let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.caseInsensitiveCompare(st) == .orderedSame
+                                FilterChip(title: st, active: isAct) {
+                                    vm.detailSelectedEmbedStudio = ""
+                                    torrentFilterVoice = isAct ? "all" : st
+                                    vm.selectTorrentStudio(item, studio: st)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !embedStudios.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("🌐 Сторонние плееры (Kodik · \(embedStudios.count) озвучек / субтитров):")
+                            .font(.system(size: 12))
+                            .foregroundStyle(PfColors.textSecondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(embedStudios.enumerated()), id: \.offset) { _, st in
+                                    let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
+                                    let isAct = vm.detailSelectedEmbedStudio.caseInsensitiveCompare(stName) == .orderedSame
+                                    FilterChip(title: "🎬 \(stName)", active: isAct) {
+                                        vm.selectEmbedStudio(stName)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !vm.detailSelectedEmbedStudio.isEmpty, !activeEmbedEps.isEmpty {
+                    embedEpisodesSection(activeEmbedEps)
+                } else if !vm.detailSelectedStudioVoice.isEmpty {
+                    if vm.openingTorrent {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(PfColors.accent)
+                            Text("Открываем релиз для «\(vm.detailSelectedStudioVoice)»…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                    } else if vm.detailPack != nil {
+                        Text("Открыты серии с автовыбором дорожки «\(vm.detailSelectedStudioVoice)» ↓")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PfColors.accent)
+                    } else {
+                        Text("Выберите нужную раздачу в списке ниже ↓")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                } else if vm.detailLoadingFast {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(PfColors.accent)
+                        Text("Загружаем доступные студии, сторонние плееры и серии…")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                } else if let ani = ani, !ani.episodes.isEmpty {
+                    aniEpisodesSection(ani)
+                } else if torrentStudios.isEmpty && embedStudios.isEmpty && !vm.detailLoadingTorrents {
+                    Text("Напрямую в AniLiberty / AnimeVost не найдено — выберите нужную студию в торрент-раздачах ниже (ТО Дубляжная, DreamCast, Studio Band и др.).")
+                        .font(.system(size: 13))
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
+        .alert("Отметить просмотренным до серии №", isPresented: $showMarkUpToAlert) {
+            TextField("Номер серии (1–2000)", text: $markUpToInput)
+                .keyboardType(.numberPad)
+            Button("Отметить") {
+                if let n = Int(markUpToInput.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 {
+                    vm.markEpisodesUpTo(item, upTo: n)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private func embedEpisodesSection(_ activeEmbedEps: [EmbedEpisode]) -> some View {
+        let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
+        LazyVGrid(columns: epCols, spacing: 8) {
+            ForEach(Array(activeEmbedEps.enumerated()), id: \.element.id) { idx, ep in
+                let ord = ep.ordinal ?? (idx + 1)
+                let watched = vm.isEpisodeWatched(item, epNum: ord)
+                let lbl = (item.type == "movie")
+                    ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
+                    : "\(ord)"
+                Button {
+                    vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
+                } label: {
+                    HStack(spacing: 4) {
+                        if watched {
+                            Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(PfColors.accent)
+                        }
+                        Text(lbl)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
+                    .background((watched ? PfColors.accent.opacity(0.22) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.6) : Color.white.opacity(0.14)), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button {
+                        vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
+                    } label: {
+                        Label("Смотреть", systemImage: "play.fill")
+                    }
+                    Button {
+                        vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: false)
+                    } label: {
+                        Label("Скачать офлайн", systemImage: "arrow.down.circle")
+                    }
+                    if vm.gpuOnline {
+                        Button {
+                            vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: true)
+                        } label: {
+                            Label("Скачать RX 9070 4K", systemImage: "sparkles.tv")
+                        }
+                    }
+                }
+            }
+        }
+        if activeEmbedEps.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    GlassPillButton(title: "След. 5", icon: "arrow.down.circle") {
+                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 5, rx9070_4k: false)
+                    }
+                    GlassPillButton(title: "Скачать все (\(activeEmbedEps.count))", icon: "arrow.down.circle") {
+                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: false)
+                    }
+                    if vm.gpuOnline {
+                        GlassPillButton(title: "Все в 4K", icon: "sparkles.tv", primary: true) {
+                            vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: true)
+                        }
+                    }
+                }
+            }
+        } else if let firstEp = activeEmbedEps.first, item.type == "movie" {
+            HStack(spacing: 8) {
+                GlassPillButton(title: "Скачать", icon: "arrow.down.circle") {
+                    vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: false)
+                }
+                if vm.gpuOnline {
+                    GlassPillButton(title: "Скачать 4K", icon: "sparkles.tv", primary: true) {
+                        vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: true)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func aniEpisodesSection(_ ani: AniLibertySource) -> some View {
+        let quals = aniQualities.filter { q in ani.episodes.first?.streams[q] != nil }
+        if !quals.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(quals, id: \.self) { q in
+                    let active = vm.aniQuality == q
+                    Button {
+                        vm.aniQuality = q
+                    } label: {
+                        Text(q)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
+        LazyVGrid(columns: epCols, spacing: 8) {
+            ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
+                aniEpTile(ani: ani, idx: idx, ep: ep)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func aniEpTile(ani: AniLibertySource, idx: Int, ep: AniLibertyEpisode) -> some View {
+        let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
+        let saved = vm.offline.findCompleted(dlId) != nil
+        let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
+        let prog = vm.episodeProgressRatio(item, epNum: ep.ordinal)
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Button {
+                    vm.playAniLiberty(item, src: ani, index: idx)
+                } label: {
+                    HStack(spacing: 3) {
+                        if watched {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
+                        }
+                        Text("\(ep.ordinal)")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    let url = ep.streams[vm.aniQuality] ?? ep.streams.values.first ?? ""
+                    if !url.isEmpty {
+                        if vm.offline.enqueue(id: dlId, groupKey: item.stableUid, uid: item.stableUid, title: item.displayTitle, subtitle: "Серия \(ep.ordinal)", type: "anime", episodeNum: ep.ordinal, mode: "aniliberty", url: url, posterUrl: item.nonEmptyPoster ?? "", quality: vm.aniQuality) {
+                            vm.showToast("Добавлено в очередь: серия \(ep.ordinal)")
+                        }
+                    }
+                } label: {
+                    Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
+                        .padding(.trailing, 6)
+                }
+                .buttonStyle(.plain)
+            }
+            if !watched && prog > 0.02 {
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.12)).frame(height: 3)
+                    Rectangle().fill(PfColors.accent).frame(width: 56 * CGFloat(prog), height: 3)
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 3)
+            }
+        }
+        .background((watched ? PfColors.accent.opacity(0.20) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.55) : Color.white.opacity(0.14)), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func packSectionView(_ pack: TorrentOpenResponse) -> some View {
         let seasons = Array(Set(pack.files.compactMap { $0.season })).sorted()
         let shownFiles = packSeasonFilter == "all" ? pack.files : pack.files.filter { String($0.season ?? -1) == packSeasonFilter }
         let headerTitle = vm.detailSelectedStudioVoice.isEmpty
@@ -2826,7 +2843,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder
-    private func packFileRow(pack: TorrentFilesResponse, file f: TorrentFileEntry) -> some View {
+    private func packFileRow(pack: TorrentOpenResponse, file f: TorrentFileEntry) -> some View {
         let dlId = "tor:\(pack.hash):\(f.id)"
         let saved = vm.offline.findCompleted(dlId) != nil
         let fileTitle = f.episode.map { "Серия \($0) · \(f.name)" } ?? f.name
