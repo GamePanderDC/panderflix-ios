@@ -1376,7 +1376,7 @@ struct SearchView: View {
                                         ForEach(vm.searchTrendingPeople) { pr in
                                             let pname = pr.name ?? ""
                                             FilterChip(title: pname, active: false) {
-                                                if !pname.isEmpty { vm.openPersonCredits(name: pname, role: "cast") }
+                                                if !pname.isEmpty { vm.openPersonCredits(pname, role: "cast") }
                                             }
                                         }
                                     }
@@ -2588,93 +2588,7 @@ struct DetailView: View {
 
                     // Opened Torrent Pack Files
                     if let pack = vm.detailPack, !pack.files.isEmpty {
-                        let seasons = Array(Set(pack.files.compactMap { $0.season })).sorted()
-                        let shownFiles = packSeasonFilter == "all" ? pack.files : pack.files.filter { String($0.season ?? -1) == packSeasonFilter }
-
-                        LiquidGlassCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text(vm.detailSelectedStudioVoice.isEmpty ? "Файлы раздачи (\(pack.files.count))" : "Файлы раздачи (\(pack.files.count)) · \(vm.detailSelectedStudioVoice)")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                    Spacer()
-                                    if shownFiles.count > 1 {
-                                        Button("Скачать все") {
-                                            enqueueFiles(shownFiles, hash: pack.hash)
-                                        }
-                                        .font(.system(size: 12, weight: .bold))
-                                        .foregroundStyle(PfColors.accent)
-                                    }
-                                    Button("Свернуть") {
-                                        vm.detailPack = nil
-                                    }
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(PfColors.textSecondary)
-                                }
-
-                                if seasons.count > 1 {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 6) {
-                                            FilterChip(title: "Все", active: packSeasonFilter == "all") { packSeasonFilter = "all" }
-                                            ForEach(seasons, id: \.self) { sn in
-                                                FilterChip(title: "\(sn) сезон", active: packSeasonFilter == String(sn)) { packSeasonFilter = String(sn) }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                ForEach(shownFiles) { f in
-                                    let dlId = "tor:\(pack.hash):\(f.id)"
-                                    let saved = vm.offline.findCompleted(dlId) != nil
-                                    HStack(spacing: 10) {
-                                        Button {
-                                            Task {
-                                                await vm.startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: f, quality: vm.defaultTranscodeProfile)
-                                            }
-                                        } label: {
-                                            HStack {
-                                                if pack.recommended_file_id == f.id {
-                                                    Image(systemName: "sparkles")
-                                                        .font(.system(size: 11))
-                                                        .foregroundStyle(.green)
-                                                } else {
-                                                    Image(systemName: "play.fill")
-                                                        .font(.system(size: 11))
-                                                        .foregroundStyle(PfColors.accent)
-                                                }
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(f.episode != nil ? "Серия \(f.episode!) · \(f.name)" : f.name)
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                        .foregroundStyle(.white)
-                                                        .lineLimit(2)
-                                                    if f.size > 0 {
-                                                        Text(formatBytesShort(f.size))
-                                                            .font(.system(size: 11))
-                                                            .foregroundStyle(PfColors.textSecondary)
-                                                    }
-                                                }
-                                                Spacer()
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        Button {
-                                            vm.downloadTorrentFile(item, hash: pack.hash, file: f)
-                                        } label: {
-                                            Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                                                .font(.system(size: 18))
-                                                .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(10)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .padding(.horizontal, 16)
+                        packSectionView(pack)
                     }
 
                     // Torrents List Card
@@ -2827,96 +2741,7 @@ struct DetailView: View {
                     }
                     .padding(.horizontal, 16)
 
-                    // Characters & Cast
-                    if let chars = vm.detailExtras?.characters, !chars.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Герои и актёры")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
-                                    ForEach(Array(chars.prefix(12).enumerated()), id: \.offset) { _, ch in
-                                        let person = (ch.actor ?? "").isEmpty ? (ch.character ?? "") : (ch.actor ?? "")
-                                        Button {
-                                            if !person.isEmpty { vm.openPersonCredits(name: person, role: "cast") }
-                                        } label: {
-                                            LiquidGlassCard(cornerRadius: 14) {
-                                                HStack(spacing: 9) {
-                                                    let img = (ch.photo ?? "").isEmpty ? (ch.actor_photo ?? "") : (ch.photo ?? "")
-                                                    if !img.isEmpty, let iu = URL(string: img) {
-                                                        AsyncImage(url: iu) { p in
-                                                            p.resizable().scaledToFill()
-                                                        } placeholder: { Color.white.opacity(0.12) }
-                                                        .frame(width: 44, height: 44)
-                                                        .clipShape(Circle())
-                                                    }
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        Text(ch.character ?? ch.actor ?? "")
-                                                            .font(.system(size: 12.5, weight: .bold))
-                                                            .foregroundStyle(.white)
-                                                            .lineLimit(1)
-                                                        if let act = ch.actor, !act.isEmpty, act != ch.character {
-                                                            Text(act)
-                                                                .font(.system(size: 11))
-                                                                .foregroundStyle(PfColors.accent)
-                                                                .lineLimit(1)
-                                                        }
-                                                    }
-                                                }
-                                                .padding(9)
-                                                .frame(width: 175, alignment: .leading)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                        }
-                    }
-
-                    // Facts & Stills Gallery
-                    let facts = vm.detailExtras?.facts ?? []
-                    let stills = vm.detailExtras?.gallery?.stills ?? []
-                    if !facts.isEmpty || !stills.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Кадры и интересные факты")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                            if !facts.isEmpty {
-                                LiquidGlassCard(cornerRadius: 16) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        ForEach(facts, id: \.self) { fc in
-                                            Text("• \(fc)")
-                                                .font(.system(size: 12.5))
-                                                .foregroundStyle(.white.opacity(0.86))
-                                        }
-                                    }
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                            if !stills.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        ForEach(stills, id: \.self) { su in
-                                            if let u = URL(string: su) {
-                                                AsyncImage(url: u) { img in
-                                                    img.resizable().scaledToFill()
-                                                } placeholder: { Color.white.opacity(0.08) }
-                                                .frame(width: 210, height: 118)
-                                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            }
-                                        }
-                                    }
-                                    .padding(.horizontal, 16)
-                                }
-                            }
-                        }
-                    }
+                    charactersAndGallerySection
 
                     // Franchise & Similar
                     if let fr = vm.detailExtras?.franchise, !fr.isEmpty {
@@ -2926,71 +2751,7 @@ struct DetailView: View {
                         RelatedShelf(title: "Похожее", items: sim, api: vm.api) { vm.openDetail($0) }
                     }
 
-                    // Community Reviews
-                    LiquidGlassCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Отзывы сообщества (\(vm.titleReviews.count))")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
-                            TextField("Напишите мини-рецензию…", text: $revText, axis: .vertical)
-                                .lineLimit(2...4)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.white)
-                                .padding(9)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                            HStack(spacing: 8) {
-                                FilterChip(title: revSpoiler ? "✓ Спойлер" : "Спойлер", active: revSpoiler) { revSpoiler.toggle() }
-                                FilterChip(title: revScore > 0 ? "★ \(revScore)" : "Оценка: —", active: revScore > 0) {
-                                    revScore = revScore >= 10 ? 0 : (revScore + 1)
-                                }
-                                Spacer()
-                                GlassPillButton(title: "Отправить", icon: "paperplane.fill") {
-                                    let t = revText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if t.count >= 3 {
-                                        vm.postTitleReview(uid: item.stableUid, text: t, score: revScore, spoiler: revSpoiler)
-                                        revText = ""
-                                    } else {
-                                        vm.showToast("Напишите хотя бы пару слов")
-                                    }
-                                }
-                            }
-                            if vm.titleReviewsLoading {
-                                ProgressView().tint(PfColors.accent)
-                            } else if vm.titleReviews.isEmpty {
-                                Text("Пока нет отзывов — будьте первым!")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(PfColors.textSecondary)
-                            } else {
-                                ForEach(vm.titleReviews) { rv in
-                                    let isSp = (rv.spoiler ?? false) && !revealedSpoilerIds.contains(rv.id)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack {
-                                            Text("\(rv.username ?? "Зритель")\( (rv.score ?? 0) > 0 ? " · ★ \(rv.score ?? 0)" : "")")
-                                                .font(.system(size: 13, weight: .bold))
-                                                .foregroundStyle(.white)
-                                            Spacer()
-                                            if rv.is_mine ?? false {
-                                                Button("Удалить") { vm.deleteTitleReview(uid: item.stableUid, id: rv.id) }
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(.red)
-                                            }
-                                        }
-                                        Text(isSp ? "Спойлер — нажмите, чтобы открыть" : (rv.text ?? ""))
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(isSp ? .yellow : .white.opacity(0.88))
-                                            .onTapGesture { if isSp { revealedSpoilerIds.insert(rv.id) } }
-                                        FilterChip(title: "👍 Полезно (\(rv.helpful_count ?? 0))", active: rv.helpful_by_me ?? false) {
-                                            vm.toggleReviewHelpful(uid: item.stableUid, id: rv.id)
-                                        }
-                                    }
-                                    .padding(10)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                                }
-                            }
-                        }
-                        .padding(14)
-                    }
-                    .padding(.horizontal, 16)
+                    reviewsSection
                 }
                 .frame(width: geo.size.width, alignment: .leading)
                 .padding(.bottom, 36)
@@ -3012,6 +2773,269 @@ struct DetailView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func packSectionView(_ pack: TorrentFilesResponse) -> some View {
+        let seasons = Array(Set(pack.files.compactMap { $0.season })).sorted()
+        let shownFiles = packSeasonFilter == "all" ? pack.files : pack.files.filter { String($0.season ?? -1) == packSeasonFilter }
+        let headerTitle = vm.detailSelectedStudioVoice.isEmpty
+            ? "Файлы раздачи (\(pack.files.count))"
+            : "Файлы раздачи (\(pack.files.count)) · \(vm.detailSelectedStudioVoice)"
+
+        LiquidGlassCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(headerTitle)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Spacer()
+                    if shownFiles.count > 1 {
+                        Button("Скачать все") {
+                            enqueueFiles(shownFiles, hash: pack.hash)
+                        }
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(PfColors.accent)
+                    }
+                    Button("Свернуть") {
+                        vm.detailPack = nil
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PfColors.textSecondary)
+                }
+
+                if seasons.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            FilterChip(title: "Все", active: packSeasonFilter == "all") { packSeasonFilter = "all" }
+                            ForEach(seasons, id: \.self) { sn in
+                                FilterChip(title: "\(sn) сезон", active: packSeasonFilter == String(sn)) { packSeasonFilter = String(sn) }
+                            }
+                        }
+                    }
+                }
+
+                ForEach(shownFiles) { f in
+                    packFileRow(pack: pack, file: f)
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func packFileRow(pack: TorrentFilesResponse, file f: TorrentFileEntry) -> some View {
+        let dlId = "tor:\(pack.hash):\(f.id)"
+        let saved = vm.offline.findCompleted(dlId) != nil
+        let fileTitle = f.episode.map { "Серия \($0) · \(f.name)" } ?? f.name
+        HStack(spacing: 10) {
+            Button {
+                Task {
+                    await vm.startTorrentPlayback(item: item, hash: pack.hash, files: pack.files, file: f, quality: vm.defaultTranscodeProfile)
+                }
+            } label: {
+                HStack {
+                    if pack.recommended_file_id == f.id {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(PfColors.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(fileTitle)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        if f.size > 0 {
+                            Text(formatBytesShort(f.size))
+                                .font(.system(size: 11))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                vm.downloadTorrentFile(item, hash: pack.hash, file: f)
+            } label: {
+                Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var charactersAndGallerySection: some View {
+        if let chars = vm.detailExtras?.characters, !chars.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Герои и актёры")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(chars.prefix(12).enumerated()), id: \.offset) { _, ch in
+                            let person = (ch.actor ?? "").isEmpty ? (ch.character ?? "") : (ch.actor ?? "")
+                            Button {
+                                if !person.isEmpty { vm.openPersonCredits(person, role: "cast") }
+                            } label: {
+                                LiquidGlassCard(cornerRadius: 14) {
+                                    HStack(spacing: 9) {
+                                        let img = (ch.photo ?? "").isEmpty ? (ch.actor_photo ?? "") : (ch.photo ?? "")
+                                        if !img.isEmpty, let iu = URL(string: img) {
+                                            AsyncImage(url: iu) { p in
+                                                p.resizable().scaledToFill()
+                                            } placeholder: { Color.white.opacity(0.12) }
+                                            .frame(width: 44, height: 44)
+                                            .clipShape(Circle())
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(ch.character ?? ch.actor ?? "")
+                                                .font(.system(size: 12.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            if let act = ch.actor, !act.isEmpty, act != ch.character {
+                                                Text(act)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(PfColors.accent)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                    .padding(9)
+                                    .frame(width: 175, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+
+        let facts = vm.detailExtras?.facts ?? []
+        let stills = vm.detailExtras?.gallery?.stills ?? []
+        if !facts.isEmpty || !stills.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Кадры и интересные факты")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                if !facts.isEmpty {
+                    LiquidGlassCard(cornerRadius: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(facts, id: \.self) { fc in
+                                Text("• \(fc)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.white.opacity(0.86))
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 16)
+                }
+                if !stills.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(stills, id: \.self) { su in
+                                if let u = URL(string: su) {
+                                    AsyncImage(url: u) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: { Color.white.opacity(0.08) }
+                                    .frame(width: 210, height: 118)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var reviewsSection: some View {
+        LiquidGlassCard(cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Отзывы сообщества (\(vm.titleReviews.count))")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                TextField("Напишите мини-рецензию…", text: $revText, axis: .vertical)
+                    .lineLimit(2...4)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white)
+                    .padding(9)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                HStack(spacing: 8) {
+                    FilterChip(title: revSpoiler ? "✓ Спойлер" : "Спойлер", active: revSpoiler) { revSpoiler.toggle() }
+                    FilterChip(title: revScore > 0 ? "★ \(revScore)" : "Оценка: —", active: revScore > 0) {
+                        revScore = revScore >= 10 ? 0 : (revScore + 1)
+                    }
+                    Spacer()
+                    GlassPillButton(title: "Отправить", icon: "paperplane.fill") {
+                        let t = revText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if t.count >= 3 {
+                            vm.postTitleReview(uid: item.stableUid, text: t, score: revScore, spoiler: revSpoiler)
+                            revText = ""
+                        } else {
+                            vm.showToast("Напишите хотя бы пару слов")
+                        }
+                    }
+                }
+                if vm.titleReviewsLoading {
+                    ProgressView().tint(PfColors.accent)
+                } else if vm.titleReviews.isEmpty {
+                    Text("Пока нет отзывов — будьте первым!")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(PfColors.textSecondary)
+                } else {
+                    ForEach(vm.titleReviews) { rv in
+                        let isSp = (rv.spoiler ?? false) && !revealedSpoilerIds.contains(rv.id)
+                        let authorLine = (rv.score ?? 0) > 0
+                            ? "\(rv.username ?? "Зритель") · ★ \(rv.score ?? 0)"
+                            : (rv.username ?? "Зритель")
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(authorLine)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                if rv.is_mine ?? false {
+                                    Button("Удалить") { vm.deleteTitleReview(uid: item.stableUid, id: rv.id) }
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            Text(isSp ? "Спойлер — нажмите, чтобы открыть" : (rv.text ?? ""))
+                                .font(.system(size: 13))
+                                .foregroundStyle(isSp ? .yellow : .white.opacity(0.88))
+                                .onTapGesture { if isSp { revealedSpoilerIds.insert(rv.id) } }
+                            FilterChip(title: "👍 Полезно (\(rv.helpful_count ?? 0))", active: rv.helpful_by_me ?? false) {
+                                vm.toggleReviewHelpful(uid: item.stableUid, id: rv.id)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
     }
 
     private func enqueueAllAni(_ ani: AniLibertySource) {
