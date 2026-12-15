@@ -1069,6 +1069,11 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/tv/channels?refresh=\(refresh ? "1" : "0")")
     }
 
+    func fetchLiveTvEpg(cid: String) async throws -> LiveTvEpgResponse {
+        let enc = cid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cid
+        return try await request("/pf-cinema/api/tv/epg?cid=\(enc)")
+    }
+
     func saveLiveTvSettings(m3u: String? = nil, epg: String? = nil, toggleFavId: String? = nil) async throws -> GenericOkResponse {
         var body: [String: Any] = [:]
         if let m = m3u { body["live_tv_m3u"] = m }

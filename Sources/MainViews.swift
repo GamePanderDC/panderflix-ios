@@ -334,6 +334,7 @@ struct HomeView: View {
     @State private var showTvCfgSheet = false
     @State private var tvM3uDraft = ""
     @State private var tvEpgDraft = ""
+    @State private var tvQuery = ""
     @State private var partyCodeInput = ""
     @State private var heroIndex: Int = 0
 
@@ -719,8 +720,30 @@ struct HomeView: View {
                             }
                         }
 
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(PfColors.textSecondary)
+                            TextField("Поиск канала или номера…", text: $tvQuery)
+                                .textInputAutocapitalization(.never)
+                                .foregroundStyle(.white)
+                            if !tvQuery.isEmpty {
+                                Button { tvQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(PfColors.textSecondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PfColors.glassBorder, lineWidth: 1))
+                        .padding(.horizontal, 16)
+
+                        let qLow = tvQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let tvList = vm.liveTvChannels.filter { ch in
-                            (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) && (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup)
+                            (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
+                                (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
+                                (qLow.isEmpty || ch.name.lowercased().contains(qLow) || (ch.number ?? "").contains(qLow))
                         }
                         if vm.liveTvLoading && vm.liveTvChannels.isEmpty {
                             HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 180)
@@ -730,62 +753,133 @@ struct HomeView: View {
                                 .foregroundStyle(PfColors.textSecondary)
                                 .padding(20)
                         } else {
-                            LazyVStack(spacing: 10) {
+                            LazyVStack(spacing: 12) {
                                 ForEach(tvList) { ch in
-                                    Button {
-                                        vm.playLiveTvChannel(ch)
-                                    } label: {
-                                        LiquidGlassCard(cornerRadius: 16) {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                HStack(spacing: 10) {
-                                                    if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
-                                                        AsyncImage(url: lu) { img in
-                                                            img.resizable().scaledToFit()
-                                                        } placeholder: { Color.white.opacity(0.12) }
-                                                        .frame(width: 34, height: 34)
-                                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                                    LiquidGlassCard(cornerRadius: 18) {
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            Button {
+                                                vm.playLiveTvChannel(ch)
+                                            } label: {
+                                                VStack(alignment: .leading, spacing: 9) {
+                                                    HStack(spacing: 10) {
+                                                        if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
+                                                            AsyncImage(url: lu) { img in
+                                                                img.resizable().scaledToFit()
+                                                            } placeholder: { Color.white.opacity(0.12) }
+                                                            .frame(width: 48, height: 32)
+                                                            .padding(2)
+                                                            .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                                                        }
+                                                        VStack(alignment: .leading, spacing: 1) {
+                                                            if let num = ch.number, !num.isEmpty {
+                                                                Text(num)
+                                                                    .font(.system(size: 11, weight: .bold))
+                                                                    .foregroundStyle(PfColors.textSecondary)
+                                                            }
+                                                            Text(ch.name)
+                                                                .font(.system(size: 15.5, weight: .bold))
+                                                                .foregroundStyle(.white)
+                                                                .lineLimit(1)
+                                                        }
+                                                        Spacer()
+                                                        if ch.dvr ?? false {
+                                                            Text("↻ Архив")
+                                                                .font(.system(size: 10, weight: .bold))
+                                                                .foregroundStyle(Color(hexString: "#93C5FD"))
+                                                                .padding(.horizontal, 6)
+                                                                .padding(.vertical, 3)
+                                                                .background(Color.blue.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+                                                        }
+                                                        Button {
+                                                            vm.toggleLiveTvFav(chId: ch.id)
+                                                        } label: {
+                                                            Image(systemName: (ch.is_favorite ?? false) ? "star.fill" : "star")
+                                                                .foregroundStyle((ch.is_favorite ?? false) ? .yellow : PfColors.textSecondary)
+                                                        }
+                                                        .buttonStyle(.plain)
                                                     }
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        Text(ch.name)
-                                                            .font(.system(size: 15, weight: .bold))
+
+                                                    if let pNow = ch.program_now {
+                                                        ZStack(alignment: .bottomLeading) {
+                                                            Group {
+                                                                if let th = pNow.thumb, !th.isEmpty, let tu = URL(string: th) {
+                                                                    AsyncImage(url: tu) { img in
+                                                                        img.resizable().scaledToFill()
+                                                                    } placeholder: {
+                                                                        Color(hexString: "#0F172A")
+                                                                    }
+                                                                } else {
+                                                                    LinearGradient(colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                                }
+                                                            }
+                                                            .frame(maxWidth: .infinity)
+                                                            .frame(height: 170)
+                                                            .clipped()
+                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                                                            Image(systemName: "play.fill")
+                                                                .font(.system(size: 16))
+                                                                .foregroundStyle(.white)
+                                                                .frame(width: 42, height: 42)
+                                                                .background(Color.black.opacity(0.6), in: Circle())
+                                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                                                            VStack(alignment: .leading, spacing: 6) {
+                                                                if let st = pNow.start, !st.isEmpty {
+                                                                    Text(st)
+                                                                        .font(.system(size: 11, weight: .bold))
+                                                                        .foregroundStyle(.white)
+                                                                        .padding(.horizontal, 7)
+                                                                        .padding(.vertical, 2)
+                                                                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                                                                        .padding(.leading, 8)
+                                                                }
+                                                                ProgressView(value: min(1.0, max(0.0, pNow.progress ?? 0.0)))
+                                                                    .tint(Color(hexString: "#FBBF24"))
+                                                            }
+                                                        }
+                                                        Text(pNow.title ?? "")
+                                                            .font(.system(size: 14.5, weight: .bold))
                                                             .foregroundStyle(.white)
                                                             .lineLimit(1)
-                                                        Text(ch.group ?? "Эфир")
-                                                            .font(.system(size: 11.5))
+                                                        if let pNxt = ch.program_next {
+                                                            let remStr = pNow.remain_min.map { " · Через \($0) мин" } ?? ""
+                                                            Text("\(pNxt.start ?? "")\(remStr)")
+                                                                .font(.system(size: 12))
+                                                                .foregroundStyle(PfColors.textSecondary)
+                                                            Text(pNxt.title ?? "")
+                                                                .font(.system(size: 12.5))
+                                                                .foregroundStyle(.white.opacity(0.84))
+                                                                .lineLimit(1)
+                                                        }
+                                                    } else {
+                                                        Text("Прямой эфир HLS")
+                                                            .font(.system(size: 12))
                                                             .foregroundStyle(PfColors.textSecondary)
                                                     }
-                                                    Spacer()
-                                                    Button {
-                                                        vm.toggleLiveTvFav(chId: ch.id)
-                                                    } label: {
-                                                        Image(systemName: (ch.is_favorite ?? false) ? "star.fill" : "star")
-                                                            .foregroundStyle((ch.is_favorite ?? false) ? .yellow : PfColors.textSecondary)
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                }
-                                                if let pNow = ch.program_now {
-                                                    Text("● \(pNow.title ?? "") (\(pNow.start ?? "")–\(pNow.stop ?? ""))")
-                                                        .font(.system(size: 12.5))
-                                                        .foregroundStyle(.white.opacity(0.88))
-                                                        .lineLimit(1)
-                                                    ProgressView(value: min(1.0, max(0.0, pNow.progress ?? 0.0)))
-                                                        .tint(PfColors.accent)
-                                                    if let pNxt = ch.program_next {
-                                                        Text("Далее \(pNxt.start ?? ""): \(pNxt.title ?? "")")
-                                                            .font(.system(size: 11))
-                                                            .foregroundStyle(PfColors.textSecondary)
-                                                            .lineLimit(1)
-                                                    }
-                                                } else {
-                                                    Text("Прямой эфир HLS")
-                                                        .font(.system(size: 12))
-                                                        .foregroundStyle(PfColors.textSecondary)
                                                 }
                                             }
-                                            .padding(12)
+                                            .buttonStyle(.plain)
+
+                                            Divider().background(Color.white.opacity(0.12))
+                                            Button {
+                                                vm.openLiveTvEpg(ch)
+                                            } label: {
+                                                HStack {
+                                                    Text("Программа передач")
+                                                        .font(.system(size: 13, weight: .semibold))
+                                                        .foregroundStyle(.white.opacity(0.9))
+                                                    Spacer()
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 12, weight: .bold))
+                                                        .foregroundStyle(PfColors.textSecondary)
+                                                }
+                                                .padding(.vertical, 2)
+                                            }
+                                            .buttonStyle(.plain)
                                         }
+                                        .padding(13)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -917,6 +1011,201 @@ struct HomeView: View {
                 }
             }
             .preferredColorScheme(.dark)
+        }
+        .sheet(item: Binding(
+            get: { vm.liveTvEpgSheet.map { LiveTvEpgWrapper(resp: $0) } },
+            set: { if $0 == nil { vm.liveTvEpgSheet = nil } }
+        )) { wrap in
+            LiveTvEpgSheetView(resp: wrap.resp)
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+private struct LiveTvEpgWrapper: Identifiable {
+    var id: String { resp.channel?.id ?? "epg" }
+    let resp: LiveTvEpgResponse
+}
+
+struct LiveTvEpgSheetView: View {
+    @EnvironmentObject var vm: MainViewModel
+    let resp: LiveTvEpgResponse
+    @State private var tab: String = "epg"
+    @State private var selectedDayIdx: Int = 0
+    @State private var initializedDay: Bool = false
+
+    var body: some View {
+        let ch = resp.channel
+        let pNow = resp.program_now ?? ch?.program_now
+        let days = resp.days ?? []
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let ch = ch {
+                    HStack(spacing: 12) {
+                        if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
+                            AsyncImage(url: lu) { img in img.resizable().scaledToFit() } placeholder: { Color.white.opacity(0.1) }
+                                .frame(width: 56, height: 38)
+                                .padding(3)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(ch.name)
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if let pn = pNow {
+                                Text("● \(pn.start ?? "")–\(pn.stop ?? "") · \(pn.title ?? "")")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(hexString: "#FBBF24"))
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            vm.liveTvEpgSheet = nil
+                            vm.playLiveTvChannel(ch)
+                        } label: {
+                            Text("Смотреть")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Color(hexString: "#FBBF24"), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(hexString: "#111827"))
+                }
+
+                HStack(spacing: 10) {
+                    FilterChip(title: "Программа передач", active: tab == "epg") { tab = "epg" }
+                    FilterChip(title: "О канале", active: tab == "about") { tab = "about" }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+
+                if tab == "about" {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(ch?.description?.isEmpty == false ? (ch?.description ?? "") : "Телеканал \(ch?.name ?? "")")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Text((ch?.dvr ?? false) ? "Архив передач и перемотка включены" : "Только прямой эфир")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                    }
+                } else if vm.liveTvEpgLoading && days.isEmpty {
+                    Spacer()
+                    ProgressView().tint(Color(hexString: "#FBBF24"))
+                    Spacer()
+                } else {
+                    if !days.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(days.enumerated()), id: \.offset) { idx, d in
+                                    Button {
+                                        selectedDayIdx = idx
+                                    } label: {
+                                        VStack(spacing: 2) {
+                                            Text(d.weekday)
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(.white)
+                                            Text(d.date_label)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(selectedDayIdx == idx ? Color(hexString: "#FBBF24").opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selectedDayIdx == idx ? Color(hexString: "#FBBF24") : Color.white.opacity(0.12), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                        }
+                    }
+
+                    let safeIdx = min(max(0, selectedDayIdx), max(0, days.count - 1))
+                    let progs = days.indices.contains(safeIdx) ? days[safeIdx].programs : []
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(progs) { pr in
+                                let playable = (pr.is_live ?? false) || (pr.has_archive ?? false)
+                                Button {
+                                    guard playable, let chObj = ch else { return }
+                                    vm.liveTvEpgSheet = nil
+                                    vm.playLiveTvChannel(chObj, program: (pr.is_live ?? false) ? nil : pr)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Text(pr.start)
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 44, alignment: .leading)
+                                        if let th = pr.thumb, !th.isEmpty, let tu = URL(string: th) {
+                                            AsyncImage(url: tu) { img in img.resizable().scaledToFill() } placeholder: { Color(hexString: "#1E293B") }
+                                                .frame(width: 96, height: 56)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(pr.title)
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .multilineTextAlignment(.leading)
+                                                .lineLimit(2)
+                                            if let desc = pr.description, !desc.isEmpty {
+                                                Text(desc)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(PfColors.textSecondary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .lineLimit(2)
+                                            }
+                                            let bTxt: String = (pr.is_live ?? false) ? "● В ЭФИРЕ · Смотреть" : ((pr.has_archive ?? false) ? "↻ Смотреть из архива" : ((pr.is_past ?? false) ? "Архив недоступен" : "\(pr.start)–\(pr.stop)"))
+                                            Text(bTxt)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle((pr.is_live ?? false) ? Color(hexString: "#FBBF24") : ((pr.has_archive ?? false) ? Color(hexString: "#93C5FD") : PfColors.textSecondary))
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(10)
+                                    .background((pr.is_live ?? false) ? Color(hexString: "#FBBF24").opacity(0.12) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!playable)
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+            }
+            .background(Color(hexString: "#0B1120"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { vm.liveTvEpgSheet = nil }
+                }
+            }
+            .onAppear {
+                if !initializedDay {
+                    initializedDay = true
+                    if let tIdx = days.firstIndex(where: { $0.is_today ?? false }) {
+                        selectedDayIdx = tIdx
+                    } else if !days.isEmpty {
+                        selectedDayIdx = days.count - 1
+                    }
+                }
+            }
+            .onChange(of: days.count) { _ in
+                if let tIdx = days.firstIndex(where: { $0.is_today ?? false }) {
+                    selectedDayIdx = tIdx
+                }
+            }
         }
     }
 }

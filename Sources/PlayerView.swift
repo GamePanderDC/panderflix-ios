@@ -1336,7 +1336,9 @@ struct PlayerView: View {
                 // Throttled Continue Watching & Now Playing save every 10s
                 if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
                     lastSavedAt = Date()
-                    vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                    if current.tvChannel == nil {
+                        vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                    }
                     let pUrl = current.item.nonEmptyPoster.flatMap { vm.api.resolveImageUrl($0, item: current.item) }
                     nowPlaying.update(
                         title: current.title,
@@ -1495,6 +1497,22 @@ struct PlayerView: View {
                 Task {
                     await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: clamped, quality: launch.transcodeQuality)
                 }
+            }
+        } else if let tvCh = launch.tvChannel {
+            let maxTv = (!launch.isTvArchive && (tvCh.program_now?.start_ts ?? 0) > 0)
+                ? max(0.0, Double(Int64(Date().timeIntervalSince1970) - (tvCh.program_now?.start_ts ?? 0)))
+                : totalDurationSec
+            let tvClamped = min(clamped, max(1.0, maxTv))
+            let localTarget = tvClamped - launch.seekOffsetSec
+            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
+                CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
+            } ?? 0.0
+            if localTarget >= 0.0 && localTarget <= bufferedEnd + 4.0 {
+                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            } else if tvCh.dvr ?? false {
+                vm.playLiveTvChannel(tvCh, program: launch.tvArchiveProg, seekOffsetSec: tvClamped)
+            } else {
+                vm.showToast("Перемотка недоступна на этом канале")
             }
         } else {
             player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)

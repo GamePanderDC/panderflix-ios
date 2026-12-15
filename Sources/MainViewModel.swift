@@ -168,6 +168,8 @@ final class MainViewModel: ObservableObject {
     @Published var liveTvCustomM3u: String = ""
     @Published var liveTvCustomEpg: String = ""
     @Published var liveTvLoading: Bool = false
+    @Published var liveTvEpgSheet: LiveTvEpgResponse? = nil
+    @Published var liveTvEpgLoading: Bool = false
     @Published var titleReviews: [TitleReviewItem] = []
     @Published var titleReviewsLoading: Bool = false
     @Published var partyChatUnreadCount: Int = 0
@@ -3180,25 +3182,74 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func playLiveTvChannel(_ ch: LiveTvChannel) {
-        let rawU = (ch.proxy_url ?? "").isEmpty ? (ch.url ?? "") : (ch.proxy_url ?? "")
+    func openLiveTvEpg(_ ch: LiveTvChannel) {
+        let rawCid = (ch.cid ?? "").isEmpty ? String(ch.id.hasPrefix("smo:") ? ch.id.dropFirst(4) : Substring(ch.id)) : (ch.cid ?? ch.id)
+        liveTvEpgLoading = true
+        liveTvEpgSheet = LiveTvEpgResponse(ok: true, error: nil, channel: ch, program_now: ch.program_now, program_next: ch.program_next, days: [], server_ts: nil)
+        Task {
+            do {
+                let res = try await api.fetchLiveTvEpg(cid: rawCid)
+                self.liveTvEpgSheet = res
+            } catch {
+                self.showToast("Не удалось загрузить программу передач")
+            }
+            self.liveTvEpgLoading = false
+        }
+    }
+
+    func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0) {
+        let cidRaw = (ch.cid ?? "").isEmpty ? (ch.id.hasPrefix("smo:") ? String(ch.id.dropFirst(4)) : "") : (ch.cid ?? "")
+        let archProg: LiveTvEpgProgram? = (program != nil && !(program?.is_live ?? false) && (program?.start_ts ?? 0) > 0) ? program : nil
+        let offSec = Int64(max(0.0, seekOffsetSec))
+        let isTimeshiftLive = archProg == nil && offSec > 0 && (ch.dvr ?? false) && !cidRaw.isEmpty && (ch.program_now?.start_ts ?? 0) > 0
+
+        let rawU: String
+        if let ap = archProg, !cidRaw.isEmpty {
+            let encCid = cidRaw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cidRaw
+            rawU = "/pf-cinema/api/tv/smotreshka?cid=\(encCid)&start=\(ap.start_ts + offSec)"
+        } else if isTimeshiftLive, let liveStart = ch.program_now?.start_ts {
+            let encCid = cidRaw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cidRaw
+            rawU = "/pf-cinema/api/tv/smotreshka?cid=\(encCid)&start=\(liveStart + offSec)"
+        } else {
+            rawU = (ch.proxy_url ?? "").isEmpty ? (ch.url ?? "") : (ch.proxy_url ?? "")
+        }
+
         var streamUrl = api.resolveUrl(rawU)
         let tok = api.userSession.accessToken
         if !tok.isEmpty && streamUrl.contains("/pf-cinema/") && !streamUrl.contains("token=") {
             let encTok = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tok
             streamUrl += (streamUrl.contains("?") ? "&" : "?") + "token=\(encTok)"
         }
-        let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "series", title: ch.name, poster: ch.logo)
+        let pNow = ch.program_now
+        let durSec: Double = {
+            if let ap = archProg, ap.duration > 0 { return Double(ap.duration) }
+            if let d = pNow?.duration, d > 0 { return Double(d) }
+            return 0.0
+        }()
+        let liveElapsed: Double = {
+            guard archProg == nil && !isTimeshiftLive, let stTs = pNow?.start_ts, stTs > 0 else { return 0.0 }
+            let diff = Double(Int64(Date().timeIntervalSince1970) - stTs)
+            return min(max(0.0, diff), max(3600.0, durSec))
+        }()
+        let subTxt: String = {
+            if let ap = archProg { return "Архив (\(ap.start)–\(ap.stop)) · \(ap.title)" }
+            if isTimeshiftLive { return "Перемотка · \(pNow?.title ?? "Эфир")" }
+            if let pn = pNow { return "В эфире (\(pn.start ?? "")–\(pn.stop ?? "")) · \(pn.title ?? "")" }
+            return "Прямой эфир"
+        }()
+        let numPref = !(ch.number ?? "").isEmpty ? "\(ch.number!) · " : ""
+        let titleTxt = "\(numPref)\(ch.name)"
+        let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "series", title: titleTxt, poster: ch.logo)
         playerLaunch = PlayerLaunch(
             item: tvItem,
             mode: "hls",
             streamUrl: streamUrl,
-            title: ch.name,
-            subtitle: ch.program_now?.title ?? "Прямой эфир",
+            title: titleTxt,
+            subtitle: subTxt,
             episodeNum: nil,
-            durationSec: 0,
+            durationSec: durSec,
             resumePosSec: 0,
-            seekOffsetSec: 0,
+            seekOffsetSec: (archProg != nil || isTimeshiftLive) ? Double(offSec) : liveElapsed,
             sessionId: "",
             audioIndex: 0,
             subIndex: -1,
@@ -3223,7 +3274,10 @@ final class MainViewModel: ObservableObject {
             offlineSubPath: "",
             offlineGroup: [],
             offlineIndex: 0,
-            isOnlineGpu: false
+            isOnlineGpu: false,
+            tvChannel: ch,
+            tvArchiveProg: archProg,
+            isTvArchive: (archProg != nil || isTimeshiftLive)
         )
     }
 }

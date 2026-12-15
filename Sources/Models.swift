@@ -1178,6 +1178,9 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var gpuQuality: String = "fsrcnnx_4k"
     var isAnimeContent: Bool = false
     var initialSkipSegments: [SkipSegment] = []
+    var tvChannel: LiveTvChannel? = nil
+    var tvArchiveProg: LiveTvEpgProgram? = nil
+    var isTvArchive: Bool = false
 }
 
 struct SubCue: Identifiable, Hashable, Sendable {
@@ -1504,27 +1507,78 @@ struct SwipeSessionResponse: Codable, Sendable {
 }
 
 struct LiveTvProgram: Codable, Hashable, Sendable {
+    var id: String?
     var title: String?
+    var description: String?
+    var thumb: String?
     var start: String?
     var stop: String?
+    var start_ts: Int64?
+    var stop_ts: Int64?
+    var duration: Int?
     var progress: Double?
+    var remain_min: Int?
 }
 
 struct LiveTvNextProgram: Codable, Hashable, Sendable {
+    var id: String?
     var title: String?
     var start: String?
+    var stop: String?
+    var start_ts: Int64?
+    var in_min: Int?
 }
 
 struct LiveTvChannel: Codable, Identifiable, Hashable, Sendable {
     var id: String
+    var cid: String?
+    var number: String?
     var name: String
+    var description: String?
     var logo: String?
     var group: String?
     var url: String?
     var proxy_url: String?
+    var dvr: Bool?
     var is_favorite: Bool?
     var program_now: LiveTvProgram?
     var program_next: LiveTvNextProgram?
+}
+
+struct LiveTvEpgProgram: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var description: String?
+    var thumb: String?
+    var start: String
+    var stop: String
+    var start_ts: Int64
+    var stop_ts: Int64
+    var duration: Int
+    var is_live: Bool?
+    var is_past: Bool?
+    var has_archive: Bool?
+    var progress: Double?
+    var archive_url: String?
+}
+
+struct LiveTvEpgDay: Codable, Identifiable, Hashable, Sendable {
+    var id: String { date_key }
+    var date_key: String
+    var weekday: String
+    var date_label: String
+    var is_today: Bool?
+    var programs: [LiveTvEpgProgram]
+}
+
+struct LiveTvEpgResponse: Codable, Sendable {
+    var ok: Bool?
+    var error: String?
+    var channel: LiveTvChannel?
+    var program_now: LiveTvProgram?
+    var program_next: LiveTvNextProgram?
+    var days: [LiveTvEpgDay]?
+    var server_ts: Int64?
 }
 
 struct LiveTvChannelsResponse: Codable, Sendable {
