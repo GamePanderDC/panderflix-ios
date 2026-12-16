@@ -165,6 +165,9 @@ final class MainViewModel: ObservableObject {
     @Published var liveTvGroups: [String] = []
     @Published var liveTvGroup: String = "Все"
     @Published var liveTvFavOnly: Bool = false
+    @Published var liveTvDvrOnly: Bool = false
+    @Published var liveTvMovieNowOnly: Bool = false
+    @Published var categoryGridWide: Bool = true
     @Published var liveTvCustomM3u: String = ""
     @Published var liveTvCustomEpg: String = ""
     @Published var liveTvLoading: Bool = false
@@ -2745,7 +2748,7 @@ final class MainViewModel: ObservableObject {
             offline.updateResumePos(launch.offlineId, pos: pos, dur: dur)
             return
         }
-        if launch.mode == "local" || launch.mode == "trailer" {
+        if launch.mode == "local" || launch.mode == "trailer" || launch.tvChannel != nil || launch.item.uid.lowercased().hasPrefix("tv:") || launch.item.type == "tv" {
             return
         }
         let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
@@ -3239,7 +3242,7 @@ final class MainViewModel: ObservableObject {
         }()
         let numPref = !(ch.number ?? "").isEmpty ? "\(ch.number!) · " : ""
         let titleTxt = "\(numPref)\(ch.name)"
-        let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "series", title: titleTxt, poster: ch.logo)
+        let tvItem = CatalogItem(uid: "tv:\(ch.id)", id: ch.id, type: "tv", title: titleTxt, poster: ch.logo)
         playerLaunch = PlayerLaunch(
             item: tvItem,
             mode: "hls",

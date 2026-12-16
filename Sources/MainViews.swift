@@ -683,6 +683,12 @@ struct HomeView: View {
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundStyle(.white)
                             Spacer()
+                            FilterChip(title: "↻ Архив", active: vm.liveTvDvrOnly) {
+                                vm.liveTvDvrOnly.toggle()
+                            }
+                            FilterChip(title: "🎬 Кино", active: vm.liveTvMovieNowOnly) {
+                                vm.liveTvMovieNowOnly.toggle()
+                            }
                             FilterChip(title: "★ Избранные", active: vm.liveTvFavOnly) {
                                 vm.liveTvFavOnly.toggle()
                             }
@@ -741,7 +747,11 @@ struct HomeView: View {
 
                         let qLow = tvQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let tvList = vm.liveTvChannels.filter { ch in
-                            (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
+                            let pTxt = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")"
+                            let isMovieNow = pTxt.range(of: "фильм|кино|боевик|комед|драм|трилл|фантаст|ужас|детектив|сериал", options: [.regularExpression, .caseInsensitive]) != nil
+                            return (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
+                                (!vm.liveTvDvrOnly || (ch.dvr ?? false)) &&
+                                (!vm.liveTvMovieNowOnly || isMovieNow) &&
                                 (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
                                 (qLow.isEmpty || ch.name.lowercased().contains(qLow) || (ch.number ?? "").contains(qLow))
                         }
@@ -802,14 +812,23 @@ struct HomeView: View {
                                                     if let pNow = ch.program_now {
                                                         ZStack(alignment: .bottomLeading) {
                                                             Group {
-                                                                if let th = pNow.thumb, !th.isEmpty, let tu = URL(string: th) {
+                                                                if let th = pNow.thumb, !th.isEmpty, let tu = vm.api.resolveImageUrl(th, width: 420) {
                                                                     AsyncImage(url: tu) { img in
                                                                         img.resizable().scaledToFill()
                                                                     } placeholder: {
                                                                         Color(hexString: "#0F172A")
                                                                     }
                                                                 } else {
-                                                                    LinearGradient(colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                                    ZStack {
+                                                                        LinearGradient(colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 220) {
+                                                                            AsyncImage(url: lu) { img in
+                                                                                img.resizable().scaledToFit()
+                                                                            } placeholder: { EmptyView() }
+                                                                            .frame(width: 82, height: 52)
+                                                                            .opacity(0.35)
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                             .frame(maxWidth: .infinity)
@@ -888,6 +907,9 @@ struct HomeView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
+                            FilterChip(title: vm.categoryGridWide ? "16:9 Плитка" : "Постеры", active: vm.categoryGridWide) {
+                                vm.categoryGridWide.toggle()
+                            }
                             FilterChip(title: vm.homeCategoryHideWatched ? "✓ Просмотренные скрыты" : "Скрыть просмотренные", active: vm.homeCategoryHideWatched) {
                                 vm.toggleHomeHideWatched()
                             }
@@ -931,17 +953,27 @@ struct HomeView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 32)
                     } else {
-                        let gridCols = [
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                        ]
+                        let gridCols = vm.categoryGridWide
+                            ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                            : [
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10),
+                            ]
+                        let cardW: CGFloat = vm.categoryGridWide ? 172 : 108
                         LazyVGrid(columns: gridCols, spacing: 14) {
                             ForEach(vm.homeCategoryItems, id: \.stableUid) { item in
                                 Button {
                                     vm.openDetail(item)
                                 } label: {
-                                    PosterCardView(item: item, api: vm.api, width: 108, listBadge: vm.badgeFor(item))
+                                    PosterCardView(
+                                        item: item,
+                                        api: vm.api,
+                                        width: cardW,
+                                        listBadge: vm.badgeFor(item),
+                                        wideAspect: vm.categoryGridWide,
+                                        onQuickPlay: { vm.quickPlaySmart(item) }
+                                    )
                                 }
                                 .buttonStyle(.plain)
                                 .onAppear {
@@ -2161,6 +2193,7 @@ struct DetailView: View {
     @State private var revScore: Int = 0
     @State private var revSpoiler: Bool = false
     @State private var revealedSpoilerIds: Set<String> = []
+    @State private var torrentsCollapsed: Bool = true
     private let aniQualities = ["1080p", "720p", "480p"]
 
     private var topVoices: [String] {
@@ -2585,9 +2618,21 @@ struct DetailView: View {
                     LiquidGlassCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("Торрент-раздачи (\(filteredTorrents.count))")
-                                    .font(.system(size: 16.5, weight: .bold))
-                                    .foregroundStyle(.white)
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        torrentsCollapsed.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text("Торрент-раздачи (\(filteredTorrents.count))")
+                                            .font(.system(size: 16.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                        Image(systemName: torrentsCollapsed ? "chevron.down" : "chevron.up")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
                                 Spacer()
                                 if vm.detailLoadingTorrents {
                                     ProgressView().tint(PfColors.accent)
@@ -2596,43 +2641,49 @@ struct DetailView: View {
                                         vm.quickPlayBestTorrent(item, torrents: vm.detailTorrents)
                                     }
                                 }
-                            }
-
-                            if !availableQualities.isEmpty || !topVoices.isEmpty || vm.detailTorrents.contains(where: { $0.is_cam == true }) {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        if vm.detailTorrents.contains(where: { $0.is_cam == true }) {
-                                            FilterChip(title: "Без экранок", active: torrentHideCam) {
-                                                torrentHideCam.toggle()
-                                            }
-                                        }
-                                        if !availableQualities.isEmpty {
-                                            FilterChip(title: "Любое качество", active: torrentFilterQuality == "all") { torrentFilterQuality = "all" }
-                                            ForEach(availableQualities, id: \.self) { q in
-                                                FilterChip(title: q, active: torrentFilterQuality == q) { torrentFilterQuality = q }
-                                            }
-                                        }
-                                        ForEach(topVoices, id: \.self) { v in
-                                            FilterChip(title: v, active: torrentFilterVoice == v) {
-                                                torrentFilterVoice = (torrentFilterVoice == v) ? "all" : v
-                                            }
-                                        }
+                                FilterChip(title: torrentsCollapsed ? "Развернуть" : "Свернуть", active: !torrentsCollapsed) {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        torrentsCollapsed.toggle()
                                     }
                                 }
                             }
 
-                            if !vm.detailLoadingTorrents && filteredTorrents.isEmpty {
-                                Text("Подходящие раздачи не найдены")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(PfColors.textSecondary)
-                            } else {
-                                ForEach(filteredTorrents.prefix(25)) { rel in
-                                    HStack(spacing: 8) {
-                                        Button {
-                                            vm.openTorrent(item, release: rel, autoPlayMulti: false)
-                                        } label: {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                Text(rel.title)
+                            if !torrentsCollapsed {
+                                if !availableQualities.isEmpty || !topVoices.isEmpty || vm.detailTorrents.contains(where: { $0.is_cam == true }) {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            if vm.detailTorrents.contains(where: { $0.is_cam == true }) {
+                                                FilterChip(title: "Без экранок", active: torrentHideCam) {
+                                                    torrentHideCam.toggle()
+                                                }
+                                            }
+                                            if !availableQualities.isEmpty {
+                                                FilterChip(title: "Любое качество", active: torrentFilterQuality == "all") { torrentFilterQuality = "all" }
+                                                ForEach(availableQualities, id: \.self) { q in
+                                                    FilterChip(title: q, active: torrentFilterQuality == q) { torrentFilterQuality = q }
+                                                }
+                                            }
+                                            ForEach(topVoices, id: \.self) { v in
+                                                FilterChip(title: v, active: torrentFilterVoice == v) {
+                                                    torrentFilterVoice = (torrentFilterVoice == v) ? "all" : v
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !vm.detailLoadingTorrents && filteredTorrents.isEmpty {
+                                    Text("Подходящие раздачи не найдены")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                } else {
+                                    ForEach(filteredTorrents.prefix(25)) { rel in
+                                        HStack(spacing: 8) {
+                                            Button {
+                                                vm.openTorrent(item, release: rel, autoPlayMulti: false)
+                                            } label: {
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    Text(rel.title)
                                                     .font(.system(size: 13, weight: .semibold))
                                                     .foregroundStyle(.white)
                                                     .multilineTextAlignment(.leading)
@@ -2725,6 +2776,7 @@ struct DetailView: View {
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                         .padding(14)

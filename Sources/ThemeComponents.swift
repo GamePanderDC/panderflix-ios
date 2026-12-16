@@ -137,6 +137,8 @@ struct PosterCardView: View {
     let api: PanderFlixAPI
     var width: CGFloat = 128
     var listBadge: ListBadgeInfo? = nil
+    var wideAspect: Bool = false
+    var onQuickPlay: (() -> Void)? = nil
 
     private var leftBadge: (text: String, color: Color)? {
         if let stLbl = listBadge?.shortLabel, !stLbl.isEmpty {
@@ -177,14 +179,25 @@ struct PosterCardView: View {
     }
 
     var body: some View {
+        let cardH = wideAspect ? width * 0.5625 : width * 1.48
+        let primaryImg = wideAspect ? (item.nonEmptyBackdrop ?? item.nonEmptyPoster) : item.nonEmptyPoster
+        let imgWidth = wideAspect ? 560 : 400
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 FallbackAsyncImage(
-                    primaryUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
-                    fallbackUrl: api.resolveImageUrl(nil, item: item, width: 400)
+                    primaryUrl: api.resolveImageUrl(primaryImg, item: item, width: imgWidth),
+                    fallbackUrl: api.resolveImageUrl(nil, item: item, width: imgWidth)
                 )
-                .frame(width: width, height: width * 1.48)
+                .frame(width: width, height: cardH)
                 .clipped()
+
+                if wideAspect {
+                    VStack {
+                        Spacer()
+                        LinearGradient(colors: [.clear, Color.black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 44)
+                    }
+                }
 
                 VStack {
                     HStack(alignment: .top, spacing: 4) {
@@ -231,10 +244,31 @@ struct PosterCardView: View {
                     .padding(6)
                     Spacer()
                 }
+
+                if let onQuickPlay {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Button {
+                                onQuickPlay()
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 28, height: 28)
+                                    .background(Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.9), in: Circle())
+                                    .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(6)
+                        }
+                    }
+                }
             }
-            .frame(width: width, height: width * 1.48)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
+            .frame(width: width, height: cardH)
+            .clipShape(RoundedRectangle(cornerRadius: wideAspect ? 13 : 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: wideAspect ? 13 : 16, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
 
             Text(item.displayTitle)
                 .font(.system(size: 12.5, weight: .semibold))

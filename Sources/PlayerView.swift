@@ -315,6 +315,8 @@ struct PlayerView: View {
 
     // Sheets & Resume & Up Next Countdown
     @State private var showEpisodesSheet: Bool = false
+    @State private var showTvZapSheet: Bool = false
+    @State private var tvZapQuery: String = ""
     @State private var pendingResumeSeekSec: Double = 0.0
     @State private var upNextSeconds: Int? = nil
     @State private var upNextDismissed: Bool = false
@@ -615,6 +617,82 @@ struct PlayerView: View {
             })
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showTvZapSheet) {
+            LiquidGlassBackdrop {
+                NavigationStack {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(PfColors.textSecondary)
+                            TextField("Поиск канала или передачи…", text: $tvZapQuery)
+                                .textInputAutocapitalization(.never)
+                                .foregroundStyle(.white)
+                            if !tvZapQuery.isEmpty {
+                                Button { tvZapQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(PfColors.textSecondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 16)
+
+                        let zq = tvZapQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let curId = launch.tvChannel?.id ?? ""
+                        let zapList = vm.liveTvChannels.filter { ch in
+                            zq.isEmpty ||
+                            ch.name.lowercased().contains(zq) ||
+                            (ch.number ?? "").contains(zq) ||
+                            (ch.program_now?.title ?? "").lowercased().contains(zq)
+                        }
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(zapList.prefix(120)) { ch in
+                                    Button {
+                                        showTvZapSheet = false
+                                        vm.playLiveTvChannel(ch)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("\((ch.number ?? "").isEmpty ? "" : "\(ch.number!). ")\(ch.name)")
+                                                    .font(.system(size: 14.5, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                                if let p = ch.program_now?.title, !p.isEmpty {
+                                                    Text(p)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(PfColors.textSecondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
+                                            if ch.id == curId {
+                                                Image(systemName: "checkmark.circle.fill").foregroundStyle(PfColors.accent)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(ch.id == curId ? PfColors.accent.opacity(0.22) : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 20)
+                        }
+                    }
+                    .padding(.top, 12)
+                    .navigationTitle("Переключение канала")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Закрыть") { showTvZapSheet = false }
+                        }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $showExtSubSheet) {
             ExternalSubtitlesSheet(
                 results: extSubResults,
@@ -704,6 +782,14 @@ struct PlayerView: View {
                     if hasEpisodes {
                         HudIconPill(icon: "list.bullet.rectangle", label: "Серии") {
                             showEpisodesSheet = true
+                        }
+                    }
+                    if launch.tvChannel != nil {
+                        HudIconPill(icon: "tv", label: "Каналы") {
+                            if vm.liveTvChannels.isEmpty {
+                                Task { await vm.loadLiveTv() }
+                            }
+                            showTvZapSheet = true
                         }
                     }
 

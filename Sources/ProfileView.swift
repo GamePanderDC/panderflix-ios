@@ -644,15 +644,75 @@ struct ProfileView: View {
             LazyVGrid(columns: cols, spacing: 14) {
                 ForEach(filteredItems) { pItem in
                     let cat = pItem.toCatalogItem()
-                    Button { vm.openDetail(cat) } label: {
-                        PosterCardView(
-                            item: cat,
-                            api: vm.api,
-                            width: 108,
-                            listBadge: ListBadgeInfo(status: pItem.status, score: pItem.score)
-                        )
+                    let stTxt = pfProfileStatuses.first(where: { $0.key == (pItem.status ?? "") })?.label ?? "Список"
+                    VStack(spacing: 5) {
+                        Button { vm.openDetail(cat) } label: {
+                            PosterCardView(
+                                item: cat,
+                                api: vm.api,
+                                width: 108,
+                                listBadge: ListBadgeInfo(status: pItem.status, score: pItem.score),
+                                onQuickPlay: { vm.quickPlaySmart(cat) }
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 4) {
+                            Button {
+                                editingItem = pItem
+                            } label: {
+                                Text(stTxt)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+
+                            if (pItem.type ?? "") != "movie" {
+                                Button {
+                                    vm.updateItemListEntry(cat, episodes: (pItem.episodes ?? 0) + 1)
+                                } label: {
+                                    Text("+1")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(Color(hexString: "#93C5FD"))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 4)
+                                        .background(Color.blue.opacity(0.24), in: RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            Button {
+                                vm.updateItemListEntry(cat, remove: true)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Color(hexString: "#FCA5A5"))
+                                    .padding(5)
+                                    .background(Color.red.opacity(0.22), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(width: 108)
                     }
-                    .buttonStyle(.plain)
+                    .contextMenu {
+                        ForEach(pfEditStatuses, id: \.key) { st in
+                            Button(st.label) {
+                                vm.updateItemListEntry(cat, status: st.key)
+                            }
+                        }
+                        Divider()
+                        Button("Изменить статус / оценку") {
+                            editingItem = pItem
+                        }
+                        Button("Убрать из списка", role: .destructive) {
+                            vm.updateItemListEntry(cat, remove: true)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 16)
