@@ -3206,6 +3206,14 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    private func fmtTvHm(_ ts: Int64?, fallback: String?) -> String {
+        guard let ts = ts, ts > 0 else { return fallback ?? "" }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "HH:mm"
+        return df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+    }
+
     func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0) {
         let cidRaw = (ch.cid ?? "").isEmpty ? (ch.id.hasPrefix("smo:") ? String(ch.id.dropFirst(4)) : "") : (ch.cid ?? "")
         let archProg: LiveTvEpgProgram? = (program != nil && !(program?.is_live ?? false) && (program?.start_ts ?? 0) > 0) ? program : nil
@@ -3241,9 +3249,13 @@ final class MainViewModel: ObservableObject {
             return min(max(0.0, diff), max(3600.0, durSec))
         }()
         let subTxt: String = {
-            if let ap = archProg { return "Архив (\(ap.start)–\(ap.stop)) · \(ap.title)" }
+            if let ap = archProg {
+                return "Архив (\(fmtTvHm(ap.start_ts, fallback: ap.start))–\(fmtTvHm(ap.stop_ts, fallback: ap.stop))) · \(ap.title)"
+            }
             if isTimeshiftLive { return "Перемотка · \(pNow?.title ?? "Эфир")" }
-            if let pn = pNow { return "В эфире (\(pn.start ?? "")–\(pn.stop ?? "")) · \(pn.title ?? "")" }
+            if let pn = pNow {
+                return "В эфире (\(fmtTvHm(pn.start_ts, fallback: pn.start))–\(fmtTvHm(pn.stop_ts, fallback: pn.stop))) · \(pn.title ?? "")"
+            }
             return "Прямой эфир"
         }()
         let numPref = !(ch.number ?? "").isEmpty ? "\(ch.number!) · " : ""

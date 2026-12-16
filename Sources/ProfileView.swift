@@ -332,16 +332,33 @@ struct ProfileView: View {
     private var socialSection: some View {
         if let viewed = vm.viewedPublicProfile {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("\(viewed.profile?.username ?? "Профиль") · \(viewed.match_pct ?? 0)%")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    GlassPillButton(title: "К друзьям", icon: "chevron.left") {
-                        vm.viewedPublicProfile = nil
+            LiquidGlassCard(cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(viewed.profile?.username ?? "Профиль") · \(viewed.match_pct ?? 0)%")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                            if let st = viewed.stats {
+                                Text("Тайтлов: \(st.total ?? 0) · ★ \((st.avg_score ?? 0) > 0 ? String(format: "%.1f", st.avg_score ?? 0) : "—") · \(String(format: "%.1f ч", st.hours_watched ?? 0))")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(PfColors.accent)
+                            }
+                        }
+                        Spacer()
+                        GlassPillButton(title: "К друзьям", icon: "chevron.left") {
+                            vm.viewedPublicProfile = nil
+                        }
+                    }
+                    if let bio = viewed.profile?.bio, !bio.isEmpty {
+                        Text(bio)
+                            .font(.system(size: 13))
+                            .foregroundStyle(PfColors.textSecondary)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(14)
+            }
+            .padding(.horizontal, 16)
 
                 ForEach(viewed.items ?? []) { pItem in
                     let cat = pItem.toCatalogItem()
@@ -439,10 +456,17 @@ struct ProfileView: View {
                                 "dropped": "Бросил(а)",
                             ]
                             ForEach(vm.socialActivity.prefix(8)) { ev in
-                                Text("\(ev.username ?? "Друг"): \(verbs[ev.status ?? ""] ?? "Обновил(а)") «\(ev.title ?? "")»" + ((ev.score ?? 0) > 0 ? " · ★ \(ev.score ?? 0)" : ""))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(PfColors.textSecondary)
-                                    .lineLimit(2)
+                                Button {
+                                    if let uid = ev.user_id, !uid.isEmpty { vm.openPublicProfile(uid) }
+                                } label: {
+                                    Text("\(ev.username ?? "Друг"): \(verbs[ev.status ?? ""] ?? "Обновил(а)") «\(ev.title ?? "")»" + ((ev.score ?? 0) > 0 ? " · ★ \(ev.score ?? 0)" : ""))
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(14)

@@ -1,6 +1,14 @@
 import SwiftUI
 import WebKit
 
+private func pfTvLocalHm(_ ts: Int64?, fallback: String?) -> String {
+    guard let ts = ts, ts > 0 else { return fallback ?? "" }
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "ru_RU")
+    df.dateFormat = "HH:mm"
+    return df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+}
+
 struct RootContentView: View {
     @EnvironmentObject var vm: MainViewModel
 
@@ -844,8 +852,9 @@ struct HomeView: View {
                                                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                                             VStack(alignment: .leading, spacing: 6) {
-                                                                if let st = pNow.start, !st.isEmpty {
-                                                                    Text(st)
+                                                                let locStart = pfTvLocalHm(pNow.start_ts, fallback: pNow.start)
+                                                                if !locStart.isEmpty {
+                                                                    Text(locStart)
                                                                         .font(.system(size: 11, weight: .bold))
                                                                         .foregroundStyle(.white)
                                                                         .padding(.horizontal, 7)
@@ -853,7 +862,14 @@ struct HomeView: View {
                                                                         .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
                                                                         .padding(.leading, 8)
                                                                 }
-                                                                ProgressView(value: min(1.0, max(0.0, pNow.progress ?? 0.0)))
+                                                                let liveProg: Double = {
+                                                                    if let st = pNow.start_ts, let sp = pNow.stop_ts, st > 0, sp > st {
+                                                                        let nowS = Int64(Date().timeIntervalSince1970)
+                                                                        return min(1.0, max(0.0, Double(nowS - st) / Double(max(60, sp - st))))
+                                                                    }
+                                                                    return min(1.0, max(0.0, pNow.progress ?? 0.0))
+                                                                }()
+                                                                ProgressView(value: liveProg)
                                                                     .tint(Color(hexString: "#FBBF24"))
                                                             }
                                                         }
@@ -862,8 +878,15 @@ struct HomeView: View {
                                                             .foregroundStyle(.white)
                                                             .lineLimit(1)
                                                         if let pNxt = ch.program_next {
-                                                            let remStr = pNow.remain_min.map { " · Через \($0) мин" } ?? ""
-                                                            Text("\(pNxt.start ?? "")\(remStr)")
+                                                            let dynRem: Int? = {
+                                                                if let sp = pNow.stop_ts, sp > 0 {
+                                                                    let r = Int((sp - Int64(Date().timeIntervalSince1970)) / 60)
+                                                                    if r >= 0 { return r }
+                                                                }
+                                                                return pNow.remain_min
+                                                            }()
+                                                            let remStr = dynRem.map { " · Через \($0) мин" } ?? ""
+                                                            Text("\(pfTvLocalHm(pNxt.start_ts, fallback: pNxt.start))\(remStr)")
                                                                 .font(.system(size: 12))
                                                                 .foregroundStyle(PfColors.textSecondary)
                                                             Text(pNxt.title ?? "")
@@ -1087,7 +1110,7 @@ struct LiveTvEpgSheetView: View {
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             if let pn = pNow {
-                                Text("● \(pn.start ?? "")–\(pn.stop ?? "") · \(pn.title ?? "")")
+                                Text("● \(pfTvLocalHm(pn.start_ts, fallback: pn.start))–\(pfTvLocalHm(pn.stop_ts, fallback: pn.stop)) · \(pn.title ?? "")")
                                     .font(.system(size: 12))
                                     .foregroundStyle(Color(hexString: "#FBBF24"))
                                     .lineLimit(1)
@@ -1176,7 +1199,7 @@ struct LiveTvEpgSheetView: View {
                                     vm.playLiveTvChannel(chObj, program: (pr.is_live ?? false) ? nil : pr)
                                 } label: {
                                     HStack(alignment: .top, spacing: 10) {
-                                        Text(pr.start)
+                                        Text(pfTvLocalHm(pr.start_ts, fallback: pr.start))
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(.white)
                                             .frame(width: 44, alignment: .leading)
@@ -1199,7 +1222,7 @@ struct LiveTvEpgSheetView: View {
                                                     .multilineTextAlignment(.leading)
                                                     .lineLimit(2)
                                             }
-                                            let bTxt: String = (pr.is_live ?? false) ? "● В ЭФИРЕ · Смотреть" : ((pr.has_archive ?? false) ? "↻ Смотреть из архива" : ((pr.is_past ?? false) ? "Архив недоступен" : "\(pr.start)–\(pr.stop)"))
+                                            let bTxt: String = (pr.is_live ?? false) ? "● В ЭФИРЕ · Смотреть" : ((pr.has_archive ?? false) ? "↻ Смотреть из архива" : ((pr.is_past ?? false) ? "Архив недоступен" : "\(pfTvLocalHm(pr.start_ts, fallback: pr.start))–\(pfTvLocalHm(pr.stop_ts, fallback: pr.stop))"))
                                             Text(bTxt)
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .foregroundStyle((pr.is_live ?? false) ? Color(hexString: "#FBBF24") : ((pr.has_archive ?? false) ? Color(hexString: "#93C5FD") : PfColors.textSecondary))
