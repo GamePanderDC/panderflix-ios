@@ -195,8 +195,24 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/party/react", method: "POST", jsonBody: ["code": code.uppercased(), "emoji": emoji])
     }
 
-    func buildLocalStreamUrl(itemId: String, mediaSourceId: String, audioIndex: Int? = nil) -> String {
+    func buildLocalStreamUrl(
+        itemId: String,
+        mediaSourceId: String,
+        audioIndex: Int? = nil,
+        supportsDirectStream: Bool = true,
+        transcodingUrl: String? = nil
+    ) -> String {
         let base = userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let needHls = !supportsDirectStream || ((audioIndex ?? 0) > 0 && !(transcodingUrl ?? "").isEmpty)
+        if needHls, let tu = transcodingUrl, !tu.isEmpty {
+            var u = tu.hasPrefix("http") ? tu : "\(base)\(tu.hasPrefix("/") ? "" : "/")\(tu)"
+            let sep = u.contains("?") ? "&" : "?"
+            u += "\(sep)api_key=\(enc(userSession.accessToken))"
+            if let a = audioIndex {
+                u += "&AudioStreamIndex=\(a)"
+            }
+            return u
+        }
         var u = "\(base)/Videos/\(enc(itemId))/stream?static=true&MediaSourceId=\(enc(mediaSourceId))&api_key=\(enc(userSession.accessToken))"
         if let a = audioIndex {
             u += "&AudioStreamIndex=\(a)"
@@ -262,7 +278,7 @@ final class PanderFlixAPI {
             "Pw": password,
         ])
         guard let tok = auth.AccessToken, let uid = auth.User?.Id, !tok.isEmpty else {
-            throw PanderFlixError(message: "Не удалось получить токен Jellyfin")
+            throw PanderFlixError(message: "Не удалось получить токен PanderFlix")
         }
         let s = UserSession(serverUrl: userSession.serverUrl, accessToken: tok, userId: uid, username: auth.User?.Name ?? username, deviceId: store.deviceId)
         userSession = s

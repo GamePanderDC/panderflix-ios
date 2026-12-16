@@ -639,7 +639,9 @@ struct JellyfinMediaStream: Codable, Identifiable, Hashable, Sendable {
 struct JellyfinMediaSource: Codable, Sendable {
     var Id: String?
     var Container: String?
+    var SupportsDirectPlay: Bool?
     var SupportsDirectStream: Bool?
+    var TranscodingUrl: String?
     var RunTimeTicks: Int64?
     var MediaStreams: [JellyfinMediaStream]?
 }

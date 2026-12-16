@@ -1851,7 +1851,13 @@ final class MainViewModel: ObservableObject {
                 let savedAudio = store.titleAudioPref(parentItem.stableUid)
                 let effAudio = audioIdx ?? savedAudio.flatMap { sa in audioStreams.contains(where: { $0.Index == sa }) ? sa : nil }
                 let dur = Double(src.RunTimeTicks ?? 0) / 10_000_000.0
-                let url = api.buildLocalStreamUrl(itemId: playId, mediaSourceId: srcId, audioIndex: effAudio)
+                let url = api.buildLocalStreamUrl(
+                    itemId: playId,
+                    mediaSourceId: srcId,
+                    audioIndex: effAudio,
+                    supportsDirectStream: src.SupportsDirectStream ?? true,
+                    transcodingUrl: src.TranscodingUrl
+                )
                 playerLaunch = PlayerLaunch(
                     item: parentItem,
                     mode: "local",
