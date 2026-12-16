@@ -2635,7 +2635,7 @@ struct DetailView: View {
 
                     // Unreleased banner OR Unified Studios & Episodes + Third-Party Players
                     if vm.detailUnreleased {
-                        LiquidGlassCard(cornerRadius: 20, accentGlow: Color(red: 0.96, green: 0.62, blue: 0.04)) {
+                        LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("⏳ Тайтл ещё не вышел")
                                     .font(.system(size: 16, weight: .bold))
