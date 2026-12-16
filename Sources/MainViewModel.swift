@@ -2754,7 +2754,7 @@ final class MainViewModel: ObservableObject {
             offline.updateResumePos(launch.offlineId, pos: pos, dur: dur)
             return
         }
-        if launch.mode == "local" || launch.mode == "trailer" || launch.tvChannel != nil || launch.item.uid.lowercased().hasPrefix("tv:") || launch.item.type == "tv" {
+        if launch.mode == "local" || launch.mode == "trailer" || launch.tvChannel != nil || (launch.item.uid ?? "").lowercased().hasPrefix("tv:") || launch.item.type == "tv" {
             return
         }
         let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
