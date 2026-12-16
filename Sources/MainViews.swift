@@ -2719,7 +2719,7 @@ struct DetailView: View {
                                                     if let q = rel.quality, !q.isEmpty {
                                                         BadgeText(text: q, color: PfColors.accent)
                                                     }
-                                                    let codecHay = "\(rel.title ?? "") \((rel.tags ?? []).joined(separator: " "))"
+                                                    let codecHay = "\(rel.title) \(rel.quality ?? "") \((rel.voices ?? []).joined(separator: " "))"
                                                     if codecHay.range(of: "\\b(dv|dolby\\s*vision|dovi|hdr10\\+?|hlg)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
                                                         BadgeText(text: "HDR/DV · RX 9070", color: .orange)
                                                     } else if codecHay.range(of: "\\b(10[\\s._-]?bit|hi10p?|hevc|x265|h\\.?265)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
