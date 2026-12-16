@@ -2471,8 +2471,14 @@ struct DetailView: View {
                                             }
                                         }
                                     } else {
-                                        GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
-                                            vm.quickPlaySmart(item)
+                                        if vm.detailUnreleased {
+                                            GlassPillButton(title: vm.detailUnreleasedReason.isEmpty ? "Скоро выйдет" : vm.detailUnreleasedReason, icon: "clock") {
+                                                vm.toggleHdAlert(item)
+                                            }
+                                        } else {
+                                            GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
+                                                vm.quickPlaySmart(item)
+                                            }
                                         }
                                         GlassPillButton(title: "Трейлер", icon: "film.fill") {
                                             vm.playTrailer(item)
@@ -2627,8 +2633,21 @@ struct DetailView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // Unified Studios & Episodes + Third-Party Players (Anime, Movies, Series)
-                    if item.type == "anime" || !(vm.detailEmbedPack?.studios ?? []).isEmpty || (vm.detailLoadingFast && (item.local_id ?? "").isEmpty) {
+                    // Unreleased banner OR Unified Studios & Episodes + Third-Party Players
+                    if vm.detailUnreleased {
+                        LiquidGlassCard(cornerRadius: 20, accentGlow: Color(red: 0.96, green: 0.62, blue: 0.04)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("⏳ Тайтл ещё не вышел")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(Color(red: 0.99, green: 0.90, blue: 0.54))
+                                Text(vm.detailUnreleasedReason.isEmpty ? "Релиз ожидается позже. Нажмите «Уведомить о HD», чтобы получить уведомление сразу после выхода." : vm.detailUnreleasedReason)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                            .padding(14)
+                        }
+                        .padding(.horizontal, 16)
+                    } else if item.type == "anime" || !(vm.detailEmbedPack?.studios ?? []).isEmpty || (vm.detailLoadingFast && (item.local_id ?? "").isEmpty) {
                         studiosAndEpisodesCardView
                     }
 

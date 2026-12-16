@@ -343,6 +343,8 @@ struct QuickPlayResponse: Codable, Sendable {
 
 struct SourcesResponse: Codable, Sendable {
     var ok: Bool?
+    var unreleased: Bool? = nil
+    var unreleased_reason: String? = nil
     var shiki_id: FlexString?
     var aniliberty: AniLibertySource?
     var anime_voices: [AniLibertySource]?

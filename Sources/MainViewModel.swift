@@ -76,6 +76,8 @@ final class MainViewModel: ObservableObject {
     @Published var detailListEntry: ListEntryState? = nil
     @Published var detailFastDubBadge: String = ""
     @Published var detailResolvedShikiId: String = ""
+    @Published var detailUnreleased: Bool = false
+    @Published var detailUnreleasedReason: String = ""
     @Published var detailLoadingFast: Bool = false
     @Published var detailLoadingTorrents: Bool = false
     @Published var openingTorrent: Bool = false
@@ -671,6 +673,8 @@ final class MainViewModel: ObservableObject {
         detailListEntry = nil
         detailFastDubBadge = ""
         detailNextUnwatchedEp = nil
+        detailUnreleased = false
+        detailUnreleasedReason = ""
         probingTorrentId = nil
         detailResolvedShikiId = item.shikiIdText
         detailLoadingFast = (item.local_id ?? "").isEmpty
@@ -720,6 +724,8 @@ final class MainViewModel: ObservableObject {
                         let fast = try await api.fetchSources(item, mode: "fast")
                         guard activeDetailItem?.stableUid == targetUid else { return }
                         detailLoadingFast = false
+                        detailUnreleased = fast.unreleased == true
+                        detailUnreleasedReason = fast.unreleased_reason ?? ""
                         detailFastDubBadge = fast.fast_dub_badge ?? ""
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
