@@ -2719,6 +2719,14 @@ struct DetailView: View {
                                                     if let q = rel.quality, !q.isEmpty {
                                                         BadgeText(text: q, color: PfColors.accent)
                                                     }
+                                                    let codecHay = "\(rel.title ?? "") \((rel.tags ?? []).joined(separator: " "))"
+                                                    if codecHay.range(of: "\\b(dv|dolby\\s*vision|dovi|hdr10\\+?|hlg)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
+                                                        BadgeText(text: "HDR/DV · RX 9070", color: .orange)
+                                                    } else if codecHay.range(of: "\\b(10[\\s._-]?bit|hi10p?|hevc|x265|h\\.?265)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
+                                                        BadgeText(text: "HEVC · RX 9070", color: .orange)
+                                                    } else if codecHay.range(of: "\\b(ac3|eac3|ddp|dts|truehd|atmos)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
+                                                        BadgeText(text: "AC3/DTS · RX 9070", color: .orange)
+                                                    }
                                                     if let er = rel.ep_range_label, !er.isEmpty {
                                                         let nextEp = vm.detailNextUnwatchedEp ?? 0
                                                         let isNext = nextEp > 0 && (rel.ep_range?.count ?? 0) == 2 && nextEp >= (rel.ep_range?[0] ?? 0) && nextEp <= (rel.ep_range?[1] ?? 0)

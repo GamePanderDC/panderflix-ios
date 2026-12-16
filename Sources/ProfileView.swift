@@ -696,9 +696,12 @@ struct ProfileView: View {
                             }
                             .buttonStyle(.plain)
 
-                            if (pItem.type ?? "") != "movie" {
+                            let epTot = Int(pItem.episodes_total?.value ?? "") ?? 0
+                            let epCur = epTot > 0 ? min(pItem.episodes ?? 0, epTot) : (pItem.episodes ?? 0)
+                            let canPlusOne = (pItem.type ?? "") != "movie" && (epTot <= 0 || epCur < epTot) && !((pItem.status ?? "") == "completed" && epTot > 0)
+                            if canPlusOne {
                                 Button {
-                                    vm.updateItemListEntry(cat, episodes: (pItem.episodes ?? 0) + 1)
+                                    vm.updateItemListEntry(cat, episodes: epCur + 1)
                                 } label: {
                                     Text("+1")
                                         .font(.system(size: 9.5, weight: .bold))
@@ -772,8 +775,10 @@ struct ProfileView: View {
                                         if let sc = pItem.score, sc > 0 {
                                             BadgeText(text: "★ \(sc)", color: .orange)
                                         }
-                                        if let ep = pItem.episodes, ep > 0 {
-                                            Text("\(ep) эп.")
+                                        let epTotR = Int(pItem.episodes_total?.value ?? "") ?? 0
+                                        let epCurR = epTotR > 0 ? min(pItem.episodes ?? 0, epTotR) : (pItem.episodes ?? 0)
+                                        if (pItem.type ?? "") != "movie" && (epCurR > 0 || epTotR > 0) {
+                                            Text(epTotR > 0 ? "\(epCurR) / \(epTotR) эп." : "\(epCurR) эп.")
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(PfColors.textSecondary)
                                         }

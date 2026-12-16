@@ -317,6 +317,7 @@ struct PlayerView: View {
     @State private var showEpisodesSheet: Bool = false
     @State private var showTvZapSheet: Bool = false
     @State private var tvZapQuery: String = ""
+    @State private var tvZapFavOnly: Bool = false
     @State private var pendingResumeSeekSec: Double = 0.0
     @State private var upNextSeconds: Int? = nil
     @State private var upNextDismissed: Bool = false
@@ -637,13 +638,37 @@ struct PlayerView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                         .padding(.horizontal, 16)
 
+                        HStack(spacing: 8) {
+                            Button { tvZapFavOnly = false } label: {
+                                Text("Все")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(tvZapFavOnly ? Color.white.opacity(0.1) : PfColors.accent.opacity(0.35), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button { tvZapFavOnly = true } label: {
+                                Text("★ Избранные")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(tvZapFavOnly ? PfColors.accent.opacity(0.35) : Color.white.opacity(0.1), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+
                         let zq = tvZapQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let curId = launch.tvChannel?.id ?? ""
                         let zapList = vm.liveTvChannels.filter { ch in
-                            zq.isEmpty ||
+                            (!tvZapFavOnly || (ch.is_favorite == true)) &&
+                            (zq.isEmpty ||
                             ch.name.lowercased().contains(zq) ||
                             (ch.number ?? "").contains(zq) ||
-                            (ch.program_now?.title ?? "").lowercased().contains(zq)
+                            (ch.program_now?.title ?? "").lowercased().contains(zq))
                         }
                         ScrollView {
                             LazyVStack(spacing: 8) {
