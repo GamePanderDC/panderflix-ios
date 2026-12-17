@@ -165,6 +165,8 @@ final class NowPlayingController: ObservableObject {
 
     func teardown() {
         teardownCommandsOnly()
+        cachedArtwork = nil
+        cachedArtUrl = ""
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }
@@ -265,6 +267,7 @@ struct PlayerView: View {
     @State private var hideHudTask: Task<Void, Never>? = nil
     @State private var isPlaying: Bool = true
     @State private var isBuffering: Bool = true
+    @State private var playerErrorText: String? = nil
     @State private var localPosSec: Double = 0.0
     @State private var itemDurationSec: Double = 0.0
     @State private var isScrubbing: Bool = false
@@ -457,7 +460,29 @@ struct PlayerView: View {
                     if let df = dragFeedbackText {
                         GlassStatusPill(icon: df.hasPrefix("Громк") ? "speaker.wave.2.fill" : "sun.max.fill", text: df)
                     }
-                    if isBuffering {
+                    if let errTxt = playerErrorText {
+                        VStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 28))
+                                .foregroundStyle(.orange)
+                            Text("Не удалось открыть видео")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text(errTxt)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(PfColors.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                            Button("Закрыть плеер") {
+                                vm.closePlayer()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(PfColors.accent)
+                        }
+                        .padding(18)
+                        .frame(maxWidth: 320)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else if isBuffering {
                         ProgressView()
                             .tint(PfColors.accent)
                             .scaleEffect(1.3)
@@ -989,9 +1014,9 @@ struct PlayerView: View {
                         HudIconLabel(icon: "gauge.medium", label: abs(playbackSpeed - 1.0) > 0.05 ? String(format: "%.2gx", playbackSpeed) : nil, active: abs(playbackSpeed - 1.0) > 0.05)
                     }
 
-                    // RX 9070 4K Toggle + Quality Menu + Metal 4K AI
+                    // PanderVision 4K Toggle + Quality Menu + Metal 4K AI
                     if launch.mode == "hls" || launch.mode == "aniliberty" {
-                        let rxLabel = vm.onlineGpuUpgrading ? "RX…" : (launch.isOnlineGpu ? "⚡ RX9070" : "RX 9070")
+                        let rxLabel = vm.onlineGpuUpgrading ? "PV…" : (launch.isOnlineGpu ? "⚡ PV 4K" : "PanderVision")
                         HudIconPill(icon: "bolt.fill", label: rxLabel, active: launch.isOnlineGpu || vm.onlineGpuUpgrading) {
                             vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
                         }
@@ -1005,7 +1030,7 @@ struct PlayerView: View {
 
                     if launch.mode == "torrent" {
                         Menu {
-                            ForEach([("auto", "AUTO (Direct)"), ("4k", "⚡ 4K (RX 9070)"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p")], id: \.0) { (q, lbl) in
+                            ForEach([("auto", "AUTO (Direct)"), ("4k", "⚡ 4K (PanderVision)"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p")], id: \.0) { (q, lbl) in
                                 Button {
                                     switchTorrentQuality(q)
                                 } label: {
@@ -1023,13 +1048,13 @@ struct PlayerView: View {
                                 if launch.transcodeQuality == "4k" || launch.transcodeQuality.contains("1440p") {
                                     switchTorrentQuality(launch.transcodeQuality)
                                 } else {
-                                    vm.showToast("RX 9070 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                    vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
                                 }
                             } label: {
                                 if vm.rx9070Fps60 {
-                                    Label("60 FPS интерполяция (RX 9070)", systemImage: "checkmark")
+                                    Label("60 FPS интерполяция (PanderVision)", systemImage: "checkmark")
                                 } else {
-                                    Text("60 FPS интерполяция (RX 9070)")
+                                    Text("60 FPS интерполяция (PanderVision)")
                                 }
                             }
                         } label: {
@@ -1038,10 +1063,10 @@ struct PlayerView: View {
                     } else if launch.mode == "hls" || (launch.mode == "aniliberty" && launch.isOnlineGpu) {
                         Menu {
                             ForEach([
-                                ("anime4k_4k", "⚡ RX 9070: Anime4K 4K"),
-                                ("fsrcnnx_4k", "⚡ RX 9070: FSRCNNX 4K"),
-                                ("anime4k_1440p", "⚡ RX 9070: Anime4K 1440p"),
-                                ("fsrcnnx_1440p", "⚡ RX 9070: FSRCNNX 1440p"),
+                                ("anime4k_4k", "⚡ PanderVision: Anime4K 4K"),
+                                ("fsrcnnx_4k", "⚡ PanderVision: FSRCNNX 4K"),
+                                ("anime4k_1440p", "⚡ PanderVision: Anime4K 1440p"),
+                                ("fsrcnnx_1440p", "⚡ PanderVision: FSRCNNX 1440p"),
                             ], id: \.0) { (gq, lbl) in
                                 Button {
                                     vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
@@ -1060,18 +1085,18 @@ struct PlayerView: View {
                                 if launch.isOnlineGpu {
                                     vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: globalPosSec, silentIfOffline: false)
                                 } else {
-                                    vm.showToast("RX 9070 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                    vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
                                 }
                             } label: {
                                 if vm.rx9070Fps60 {
-                                    Label("60 FPS интерполяция (RX 9070)", systemImage: "checkmark")
+                                    Label("60 FPS интерполяция (PanderVision)", systemImage: "checkmark")
                                 } else {
-                                    Text("60 FPS интерполяция (RX 9070)")
+                                    Text("60 FPS интерполяция (PanderVision)")
                                 }
                             }
                             if launch.isOnlineGpu {
                                 Divider()
-                                Button("Прямой поток (без RX 9070)") {
+                                Button("Прямой поток (без PanderVision)") {
                                     vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
                                 }
                             }
@@ -1103,10 +1128,10 @@ struct PlayerView: View {
                             }
                             Divider()
                             ForEach([
-                                ("anime4k_4k", "⚡ RX 9070: Anime4K 4K"),
-                                ("fsrcnnx_4k", "⚡ RX 9070: FSRCNNX 4K"),
-                                ("anime4k_1440p", "⚡ RX 9070: Anime4K 1440p"),
-                                ("fsrcnnx_1440p", "⚡ RX 9070: FSRCNNX 1440p"),
+                                ("anime4k_4k", "⚡ PanderVision: Anime4K 4K"),
+                                ("fsrcnnx_4k", "⚡ PanderVision: FSRCNNX 4K"),
+                                ("anime4k_1440p", "⚡ PanderVision: Anime4K 1440p"),
+                                ("fsrcnnx_1440p", "⚡ PanderVision: FSRCNNX 1440p"),
                             ], id: \.0) { (gq, lbl) in
                                 Button(lbl) {
                                     vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
@@ -1313,6 +1338,7 @@ struct PlayerView: View {
     private func setupPlayer(for current: PlayerLaunch) {
         cleanupObserversOnly()
         isBuffering = true
+        playerErrorText = nil
         autoSkippedSegments.removeAll()
         localPosSec = 0.0
         itemDurationSec = current.durationSec
@@ -1386,7 +1412,10 @@ struct PlayerView: View {
                     itemDurationSec = dur
                 }
                 if let curItem = player.currentItem {
-                    let nowBuf = (curItem.isPlaybackBufferEmpty || curItem.status == .unknown) && isPlaying
+                    let nowBuf = (curItem.status == .readyToPlay)
+                        && curItem.isPlaybackBufferEmpty
+                        && !curItem.isPlaybackLikelyToKeepUp
+                        && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
                     if nowBuf {
                         if stallStartAt == nil {
                             stallStartAt = Date()
@@ -1477,10 +1506,19 @@ struct PlayerView: View {
 
         itemStatusObs = playerItem.observe(\.status, options: [.new]) { item, _ in
             if item.status == .failed {
+                let errMsg = item.error?.localizedDescription ?? "Не удалось загрузить видеопоток"
                 Task { @MainActor in
+                    isBuffering = false
                     if current.isOnlineGpu {
                         vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+                    } else {
+                        playerErrorText = errMsg
+                        vm.showToast("Ошибка потока: \(errMsg)")
                     }
+                }
+            } else if item.status == .readyToPlay {
+                Task { @MainActor in
+                    playerErrorText = nil
                 }
             }
         }
@@ -1758,6 +1796,7 @@ struct PlayerView: View {
         if launch.mode == "torrent", let fid = launch.torrentFileId,
            let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == fid }) { return curIdx > 0 }
         if launch.mode == "local" { return launch.localEpIndex > 0 }
+        if launch.mode == "offline" { return launch.offlineIndex > 0 }
         return false
     }
 
@@ -1918,6 +1957,8 @@ struct PlayerView: View {
             let eNum = ep.IndexNumber ?? (idx + 1)
             let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
             vm.playLocalItem(launch.item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: launch.localEpisodes, epIndex: idx)
+        } else if launch.mode == "offline", launch.offlineIndex > 0 {
+            vm.playOffline(launch.offlineGroup[launch.offlineIndex - 1], group: launch.offlineGroup)
         }
     }
 

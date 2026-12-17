@@ -175,6 +175,15 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        if let prev = observedItem, let out = videoOutput {
+            prev.remove(out)
+        }
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+    }
+
     func attach(to item: AVPlayerItem?) {
         if observedItem === item { return }
         if let prev = observedItem, let out = videoOutput {
@@ -183,6 +192,9 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         observedItem = item
         lastTexture = nil
         lastFrameSize = .zero
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
         guard let item else {
             videoOutput = nil
             return

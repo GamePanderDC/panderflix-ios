@@ -59,6 +59,8 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
     private let bgRegistry = BgTransferRegistry()
     private let monitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "pf.net.monitor")
+    private let indexQueue = DispatchQueue(label: "pf.offline.index", qos: .utility)
+    private var lastIndexSaveAt: TimeInterval = 0
     private var notifAsked = false
 
     private lazy var bgSession: URLSession = {
@@ -114,9 +116,18 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         saveIndex()
     }
 
-    private func saveIndex() {
-        if let data = try? JSONEncoder().encode(entries) {
-            try? data.write(to: indexUrl, options: .atomic)
+    private func saveIndex(force: Bool = true) {
+        let now = Date().timeIntervalSince1970
+        if !force && (now - lastIndexSaveAt) < 4.0 {
+            return
+        }
+        lastIndexSaveAt = now
+        let snapshot = entries
+        let dstUrl = indexUrl
+        indexQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: dstUrl, options: .atomic)
+            }
         }
     }
 
@@ -225,6 +236,9 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         bgDownloadTasks.removeAll()
         entries.forEach {
             try? FileManager.default.removeItem(at: fileUrl($0.localFileName))
+            if !$0.subFileName.isEmpty {
+                try? FileManager.default.removeItem(at: fileUrl($0.subFileName))
+            }
         }
         entries = []
         saveIndex()
@@ -243,12 +257,12 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         update(id) { $0.needsSync = false }
     }
 
-    private func update(_ id: String, _ mutate: (inout OfflineDownloadItem) -> Void) {
+    private func update(_ id: String, persistNow: Bool = true, _ mutate: (inout OfflineDownloadItem) -> Void) {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
         var copy = entries[idx]
         mutate(&copy)
         entries[idx] = copy
-        saveIndex()
+        saveIndex(force: persistNow)
     }
 
     private func startTask(for spec: OfflineDownloadItem) {
@@ -257,7 +271,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             do {
-                update(id) { $0.status = "PREPARING"; $0.stage = (spec.rx9070_4k == true) ? "RX 9070 AI…" : "Подготовка потока…" }
+                update(id) { $0.status = "PREPARING"; $0.stage = (spec.rx9070_4k == true) ? "PanderVision AI…" : "Подготовка потока…" }
                 var prep = try await api.prepareOffline(
                     mode: spec.mode,
                     title: spec.title,
@@ -277,8 +291,8 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
                         throw PanderFlixError(message: prep.error ?? "Ошибка подготовки")
                     }
                     let pct = prep.progress ?? 0.0
-                    let verb = (spec.rx9070_4k == true) ? "RX 9070 AI апскейл" : "Конвертация на сервере"
-                    update(id) { $0.progress = pct * 0.4; $0.stage = "\(verb) (\(Int(pct * 100))%)" }
+                    let verb = (spec.rx9070_4k == true) ? "PanderVision AI апскейл" : "Конвертация на сервере"
+                    update(id, persistNow: false) { $0.progress = pct * 0.4; $0.stage = "\(verb) (\(Int(pct * 100))%)" }
                     try await Task.sleep(nanoseconds: 1_200_000_000)
                     if let jid = prep.job_id {
                         prep = try await api.offlineJobStatus(jobId: jid)
@@ -355,7 +369,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         let frac = totalBytesExpectedToWrite > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))) : 0.25
         let pct = Int(frac * 100)
         Task { @MainActor [weak self] in
-            self?.update(meta.dlId) {
+            self?.update(meta.dlId, persistNow: false) {
                 $0.status = "DOWNLOADING"
                 $0.stage = "Скачивание в фоне (\(pct)%)"
                 $0.progress = 0.45 + 0.55 * frac

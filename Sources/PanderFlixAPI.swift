@@ -19,20 +19,24 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self.userSession = store.loadSession()
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4.0"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
+        cfg.urlCache = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
         self.session = URLSession(configuration: cfg)
+        self.appVersion = ver
         self.decoder = JSONDecoder()
     }
+    private let appVersion: String
 
     func authHeaders() -> [String: String] {
         var hdrs: [String: String] = [
-            "Authorization": "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"1.3.4\""
+            "Authorization": "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"\(appVersion)\""
         ]
         if !userSession.accessToken.isEmpty {
             hdrs["X-Emby-Token"] = userSession.accessToken
-            hdrs["Authorization"] = "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"1.3.4\", Token=\"\(userSession.accessToken)\""
+            hdrs["Authorization"] = "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"\(appVersion)\", Token=\"\(userSession.accessToken)\""
         }
         return hdrs
     }
@@ -1086,8 +1090,7 @@ final class PanderFlixAPI {
     }
 
     func fetchLiveTvEpg(cid: String) async throws -> LiveTvEpgResponse {
-        let enc = cid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cid
-        return try await request("/pf-cinema/api/tv/epg?cid=\(enc)")
+        try await request("/pf-cinema/api/tv/epg?cid=\(enc(cid))")
     }
 
     func saveLiveTvSettings(m3u: String? = nil, epg: String? = nil, toggleFavId: String? = nil) async throws -> GenericOkResponse {

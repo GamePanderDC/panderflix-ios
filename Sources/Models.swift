@@ -1136,7 +1136,7 @@ struct OfflineDownloadItem: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct PlayerLaunch: Identifiable, Hashable, Sendable {
-    let id = UUID()
+    var id = UUID()
     var item: CatalogItem
     var mode: String // "aniliberty" | "torrent" | "local" | "offline"
     var streamUrl: String

@@ -942,7 +942,7 @@ final class MainViewModel: ObservableObject {
     func setRx9070Auto(_ enabled: Bool) {
         rx9070AutoEnabled = enabled
         store.rx9070AutoEnabled = enabled
-        showToast(enabled ? "RX 9070 4K автогенерация включена" : "RX 9070 4K отключён по умолчанию")
+        showToast(enabled ? "PanderVision 4K автогенерация включена" : "PanderVision 4K отключён по умолчанию")
     }
 
     func resolvedAiMode(for launch: PlayerLaunch) -> String {
@@ -988,7 +988,7 @@ final class MainViewModel: ObservableObject {
         lastGpuCheckAt = Date()
         gpuOnline = st.online ?? false
         let g = (st.gpu ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        gpuName = g.isEmpty ? "RX 9070" : g
+        gpuName = g.isEmpty ? "PanderVision" : g
         gpuWolAvailable = st.wol_available ?? false
         return gpuOnline
     }
@@ -1000,7 +1000,7 @@ final class MainViewModel: ObservableObject {
                 showToast("Отправлен Wake-on-LAN на домашний ПК")
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if await refreshGpuStatus(force: true) {
-                    showToast("RX 9070 в сети!")
+                    showToast("PanderVision в сети!")
                 }
             } catch {
                 showToast(error.localizedDescription)
@@ -1780,7 +1780,7 @@ final class MainViewModel: ObservableObject {
                     rx9070_4k: rx9070_4k,
                     isAnime: isAni
                 )
-                showToast(added ? (rx9070_4k ? "RX 9070 4K скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
+                showToast(added ? (rx9070_4k ? "PanderVision 4K скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -2225,7 +2225,7 @@ final class MainViewModel: ObservableObject {
             let online = await refreshGpuStatus(force: !silentIfOffline)
             if !online {
                 onlineGpuUpgrading = false
-                if !silentIfOffline { showToast("Домашний ПК с RX 9070 сейчас не в сети") }
+                if !silentIfOffline { showToast("Сервер PanderVision 4K сейчас не в сети") }
                 return
             }
             onlineGpuUpgrading = true
@@ -2258,11 +2258,12 @@ final class MainViewModel: ObservableObject {
                 if let retSubs = st.subtitle_tracks, !retSubs.isEmpty {
                     cur.subtitleTracks = retSubs
                 }
+                cur.id = UUID()
                 cur.isOnlineGpu = true
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("RX 9070 4K активен (\(cur.gpuQuality))")
+                showToast("PanderVision 4K активен (\(cur.gpuQuality))")
             } catch {
                 onlineGpuUpgrading = false
                 if !silentIfOffline {
@@ -2283,6 +2284,7 @@ final class MainViewModel: ObservableObject {
             reverted.sessionId = ""
             reverted.seekOffsetSec = 0.0
             reverted.resumePosSec = curPosSec
+            reverted.id = UUID()
             reverted.isOnlineGpu = false
             playerLaunch = reverted
             Task { await api.stopStreams() }
@@ -2306,6 +2308,7 @@ final class MainViewModel: ObservableObject {
         reverted.sessionId = ""
         reverted.seekOffsetSec = 0.0
         reverted.resumePosSec = max(launch.resumePosSec, curPosSec)
+        reverted.id = UUID()
         reverted.isOnlineGpu = false
         playerLaunch = reverted
         Task { await api.stopStreams() }
@@ -2319,6 +2322,7 @@ final class MainViewModel: ObservableObject {
             triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: curPosSec, audioOverride: audioIdx, silentIfOffline: false)
         } else {
             var updated = launch
+            updated.id = UUID()
             updated.audioIndex = audioIdx
             updated.resumePosSec = curPosSec
             playerLaunch = updated

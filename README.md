@@ -1,4 +1,4 @@
-# PanderFlix iOS (v1.3.4)
+# PanderFlix iOS (v2.4.0)
 
 Нативный клиент PanderFlix для iPhone и iPad на **SwiftUI + AVFoundation** с дизайном **Liquid Glass**, поддержкой торрент-стриминга (`/pf-cinema/api/stream/start`), AniLiberty, офлайн-загрузок (включая «Умный офлайн»), ASS/SSA и WebVTT субтитров, PiP, AirPlay, Watch Party и TV Handoff.
 

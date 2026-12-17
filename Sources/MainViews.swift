@@ -466,7 +466,7 @@ struct HomeView: View {
                             }
                         }
                         if !vm.gpuOnline && vm.gpuWolAvailable {
-                            FilterChip(title: "⚡ Разбудить ПК (RX 9070)", active: false) {
+                            FilterChip(title: "⚡ Разбудить ПК (PanderVision)", active: false) {
                                 vm.wakeGpuPc()
                             }
                         }
@@ -2096,16 +2096,16 @@ private struct ProfilePrefsSheet: View {
                         }
                         Picker("Стриминг по умолчанию (LTE / Wi-Fi)", selection: $transcodeProfile) {
                             Text("Авто (без потерь)").tag("auto")
-                            Text("RX 9070 4K").tag("4k")
+                            Text("PanderVision 4K").tag("4k")
                             Text("1080p").tag("1080p")
                             Text("720p (LTE эконом.)").tag("720p")
                             Text("480p (слабая сеть)").tag("480p")
                         }
-                        Toggle("Авто RX 9070 4K для онлайн-плееров", isOn: Binding(
+                        Toggle("Авто PanderVision 4K для онлайн-плееров", isOn: Binding(
                             get: { vm.rx9070AutoEnabled },
                             set: { vm.setRx9070Auto($0) }
                         ))
-                        Toggle("60 FPS интерполяция (RX 9070)", isOn: Binding(
+                        Toggle("60 FPS интерполяция (PanderVision)", isOn: Binding(
                             get: { vm.rx9070Fps60 },
                             set: { vm.setRx9070Fps60($0) }
                         ))
@@ -2487,7 +2487,7 @@ struct DetailView: View {
                                             vm.sendToTv(item)
                                         }
                                         if vm.gpuOnline {
-                                            FilterChip(title: vm.rx9070AutoEnabled ? "⚡ RX 9070 4K: Вкл" : "RX 9070: Выкл", active: vm.rx9070AutoEnabled) {
+                                            FilterChip(title: vm.rx9070AutoEnabled ? "⚡ PanderVision 4K: Вкл" : "PanderVision: Выкл", active: vm.rx9070AutoEnabled) {
                                                 vm.setRx9070Auto(!vm.rx9070AutoEnabled)
                                             }
                                         }
@@ -2740,11 +2740,11 @@ struct DetailView: View {
                                                     }
                                                     let codecHay = "\(rel.title) \(rel.quality ?? "") \((rel.voices ?? []).joined(separator: " "))"
                                                     if codecHay.range(of: "\\b(dv|dolby\\s*vision|dovi|hdr10\\+?|hlg)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "HDR/DV · RX 9070", color: .orange)
+                                                        BadgeText(text: "HDR/DV · PanderVision", color: .orange)
                                                     } else if codecHay.range(of: "\\b(10[\\s._-]?bit|hi10p?|hevc|x265|h\\.?265)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "HEVC · RX 9070", color: .orange)
+                                                        BadgeText(text: "HEVC · PanderVision", color: .orange)
                                                     } else if codecHay.range(of: "\\b(ac3|eac3|ddp|dts|truehd|atmos)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "AC3/DTS · RX 9070", color: .orange)
+                                                        BadgeText(text: "AC3/DTS · PanderVision", color: .orange)
                                                     }
                                                     if let er = rel.ep_range_label, !er.isEmpty {
                                                         let nextEp = vm.detailNextUnwatchedEp ?? 0
@@ -3026,7 +3026,7 @@ struct DetailView: View {
     private func embedEpisodesSection(_ activeEmbedEps: [EmbedEpisodeInfo]) -> some View {
         let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
         LazyVGrid(columns: epCols, spacing: 8) {
-            ForEach(Array(activeEmbedEps.enumerated()), id: \.element.id) { idx, ep in
+            ForEach(Array(activeEmbedEps.enumerated()), id: \.offset) { idx, ep in
                 let ord = ep.ordinal ?? (idx + 1)
                 let watched = vm.isEpisodeWatched(item, epNum: ord)
                 let lbl = (item.type == "movie")
@@ -3066,7 +3066,7 @@ struct DetailView: View {
                         Button {
                             vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: ep, index: idx, rx9070_4k: true)
                         } label: {
-                            Label("Скачать RX 9070 4K", systemImage: "sparkles.tv")
+                            Label("Скачать PanderVision 4K", systemImage: "sparkles.tv")
                         }
                     }
                 }
@@ -3549,6 +3549,7 @@ struct EmbedPlayerView: View {
 
             EmbedWebRepresentable(
                 urlString: launch.streamUrl,
+                baseUrl: vm.api.userSession.serverUrl,
                 resumeSec: Int(launch.resumePosSec),
                 aiMode: aiMode,
                 onProgress: { pos, dur in
@@ -3563,7 +3564,7 @@ struct EmbedPlayerView: View {
             VStack {
                 HStack(spacing: 8) {
                     GlassPillButton(title: "Закрыть", icon: "xmark") {
-                        vm.playerLaunch = nil
+                        vm.closePlayer()
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(launch.title)
@@ -3615,12 +3616,20 @@ struct EmbedPlayerView: View {
 
 private struct EmbedWebRepresentable: UIViewRepresentable {
     let urlString: String
+    let baseUrl: String
     let resumeSec: Int
     let aiMode: String
     let onProgress: (Double, Double) -> Void
     let onEnded: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onProgress: onProgress, onEnded: onEnded) }
+    func makeCoordinator() -> Coordinator {
+        let srvHost = URL(string: baseUrl)?.host?.lowercased() ?? "kino.gamepander.ru"
+        return Coordinator(serverHost: srvHost, onProgress: onProgress, onEnded: onEnded)
+    }
+
+    private var resolvedBaseUrl: URL? {
+        URL(string: baseUrl.isEmpty ? "https://kino.gamepander.ru/" : baseUrl)
+    }
 
     private func buildWrapperHtml(url: String, seekSec: Int) -> String {
         let escaped = url.replacingOccurrences(of: "\"", with: "&quot;")
@@ -3699,7 +3708,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
         wv.uiDelegate = context.coordinator
         context.coordinator.loadedUrl = urlString
         context.coordinator.lastAiMode = aiMode
-        wv.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: URL(string: "https://kino.gamepander.ru/"))
+        wv.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: resolvedBaseUrl)
         return wv
     }
 
@@ -3708,7 +3717,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
         context.coordinator.onEnded = onEnded
         if context.coordinator.loadedUrl != urlString {
             context.coordinator.loadedUrl = urlString
-            uiView.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: URL(string: "https://kino.gamepander.ru/"))
+            uiView.loadHTMLString(buildWrapperHtml(url: urlString, seekSec: resumeSec), baseURL: resolvedBaseUrl)
         }
         if context.coordinator.lastAiMode != aiMode {
             context.coordinator.lastAiMode = aiMode
@@ -3717,6 +3726,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "pfEmbedProgress")
     }
 
@@ -3725,15 +3735,16 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
         var onEnded: () -> Void
         var loadedUrl: String = ""
         var lastAiMode: String = "off"
-        private let allowedHosts = [
-            "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc",
-            "aniqit.com", "aniboom.one", "sovetromantica.com", "sibnet.ru",
-            "vk.com", "vkvideo.ru", "kino.gamepander.ru"
-        ]
+        private let allowedHosts: [String]
 
-        init(onProgress: @escaping (Double, Double) -> Void, onEnded: @escaping () -> Void) {
+        init(serverHost: String, onProgress: @escaping (Double, Double) -> Void, onEnded: @escaping () -> Void) {
             self.onProgress = onProgress
             self.onEnded = onEnded
+            self.allowedHosts = [
+                "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc",
+                "aniqit.com", "aniboom.one", "sovetromantica.com", "sibnet.ru",
+                "vk.com", "vkvideo.ru", "kino.gamepander.ru", serverHost
+            ]
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -3756,7 +3767,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if navigationAction.navigationType == .linkActivated {
+            if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame?.isMainFrame == true {
                 let ok = allowedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
                 decisionHandler(ok ? .allow : .cancel)
                 return
