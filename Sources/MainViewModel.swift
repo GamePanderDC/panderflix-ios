@@ -2554,7 +2554,8 @@ final class MainViewModel: ObservableObject {
 
     func resumeContinue(_ cw: ContinueWatchingEntry) {
         let it = cw.item ?? CatalogItem(uid: cw.uid, id: cw.uid, type: "movie", title: cw.resolvedTitle)
-        let posSec = max(0.0, cw.resolvedPos)
+        let cwDone = cw.isEpisodeFinished
+        let posSec = cwDone ? 0.0 : max(0.0, cw.resolvedPos)
         let pb = cw.playback
 
         if cw.mode == "embed" || (cw.mode == "hls" && cw.resolvedTorrentHash.isEmpty) {
@@ -2565,7 +2566,8 @@ final class MainViewModel: ObservableObject {
                     if isAni, let ani = src.aniliberty, !ani.episodes.isEmpty {
                         startingPlay = false
                         let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
-                        let idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                        var idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                        if cwDone, idx + 1 < ani.episodes.count { idx += 1 }
                         playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                         return
                     }
@@ -2577,7 +2579,8 @@ final class MainViewModel: ObservableObject {
                             startingPlay = false
                             let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
                             let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
-                            let idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
+                            var idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
+                            if cwDone, idx + 1 < eps.count { idx += 1 }
                             playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
                             return
                         }
@@ -2645,7 +2648,8 @@ final class MainViewModel: ObservableObject {
                 if let src = try? await api.fetchSources(it, mode: "fast"), let ani = src.aniliberty, !ani.episodes.isEmpty {
                     startingPlay = false
                     let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
-                    let idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                    var idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
+                    if cwDone, idx + 1 < ani.episodes.count { idx += 1 }
                     playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                 } else {
                     startingPlay = false

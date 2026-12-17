@@ -705,12 +705,18 @@ struct ContinueWatchingEntry: Codable, Identifiable, Hashable, Sendable {
     var position_sec: Double?
     var position: Double?
     var duration: Double?
+    var ep_finished: Bool? = nil
     var playback: ContinuePlaybackData?
     var torrent_hash: String?
     var torrent_file_id: Int?
     var updated_at: Double?
 
     var resolvedPos: Double { (position_sec ?? 0.0) > 0 ? (position_sec ?? 0.0) : (position ?? 0.0) }
+    var isEpisodeFinished: Bool {
+        if ep_finished == true { return true }
+        let dur = duration ?? 0.0
+        return dur > 60.0 && (resolvedPos >= dur - 12.0 || (resolvedPos / dur) >= 0.93)
+    }
     var resolvedTitle: String {
         if let t = title, !t.isEmpty { return t }
         return item?.displayTitle ?? "Без названия"
