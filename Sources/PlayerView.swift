@@ -16,20 +16,26 @@ final class PlayerHostUIView: UIView {
         metalView?.frame = bounds
     }
 
-    func configureEnhancer(player: AVPlayer, videoGravity: AVLayerVideoGravity, aiMode: String, pipActive: Bool) {
+    deinit {
+        metalView?.attach(to: nil)
+        metalView?.isPaused = true
+    }
+
+    func configureEnhancer(player: AVPlayer, videoGravity: AVLayerVideoGravity, aiMode: String, pipActive: Bool, isPlaying: Bool) {
         let useMetal = (aiMode != "off") && !pipActive && !player.isExternalPlaybackActive
         guard let mv = metalView else { return }
-        if mv.superview !== self {
-            mv.frame = bounds
-            addSubview(mv)
-        }
-        mv.videoGravity = videoGravity
-        mv.aiMode = aiMode
         if useMetal {
+            if mv.superview !== self {
+                mv.frame = bounds
+                addSubview(mv)
+            }
+            mv.videoGravity = videoGravity
+            mv.aiMode = aiMode
             mv.attach(to: player.currentItem)
             mv.isHidden = false
-            mv.isPaused = false
+            mv.isPaused = !isPlaying
         } else {
+            mv.attach(to: nil)
             mv.isHidden = true
             mv.isPaused = true
         }
@@ -49,9 +55,14 @@ final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureC
         if pipController?.playerLayer !== layer {
             let ctrl = AVPictureInPictureController(playerLayer: layer)
             ctrl?.delegate = self
+            ctrl?.canStartPictureInPictureAutomaticallyFromInline = true
             pipController = ctrl
         }
         isSupported = true
+    }
+
+    var isPipActiveNow: Bool {
+        pipController?.isPictureInPictureActive == true || isActive
     }
 
     func toggle() {
@@ -176,6 +187,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
     let videoGravity: AVLayerVideoGravity
     let pipHolder: PipControllerHolder
     let aiMode: String
+    let isPlaying: Bool
 
     func makeUIView(context: Context) -> PlayerHostUIView {
         let view = PlayerHostUIView()
@@ -183,7 +195,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
         view.playerLayer.player = player
         view.playerLayer.videoGravity = videoGravity
         pipHolder.attach(to: view.playerLayer)
-        view.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive)
+        view.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive, isPlaying: isPlaying)
         return view
     }
 
@@ -195,7 +207,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
             uiView.playerLayer.videoGravity = videoGravity
         }
         pipHolder.attach(to: uiView.playerLayer)
-        uiView.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive)
+        uiView.configureEnhancer(player: player, videoGravity: videoGravity, aiMode: aiMode, pipActive: pipHolder.isActive, isPlaying: isPlaying)
     }
 }
 
@@ -315,6 +327,7 @@ struct PlayerView: View {
 
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
+    @State private var activeLaunchSnapshot: PlayerLaunch? = nil
 
     // Sheets & Resume & Up Next Countdown
     @State private var showEpisodesSheet: Bool = false
@@ -360,17 +373,47 @@ struct PlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let useVividFrame = (vm.ambientLightMode == "vivid" && videoGravity == .resizeAspect)
+            let haloUrl = vm.api.resolveImageUrl(launch.item.nonEmptyBackdrop ?? launch.item.nonEmptyPoster, item: launch.item, width: 480)
             ZStack {
-                Color.black.ignoresSafeArea()
+                Group {
+                    Color.black.ignoresSafeArea()
 
-                // Video Layer + Metal AI Shader + PiP
-                PlayerSurfaceRepresentable(
-                    player: player,
-                    videoGravity: videoGravity,
-                    pipHolder: pipHolder,
-                    aiMode: vm.resolvedAiMode(for: launch)
-                )
-                    .ignoresSafeArea()
+                    // Ambient Light Cinema Halo
+                    if vm.ambientLightMode != "off", let haloUrl {
+                        AsyncImage(url: haloUrl) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            }
+                        }
+                        .frame(width: geo.size.width * 1.16, height: geo.size.height * 1.16)
+                        .saturation(1.85)
+                        .blur(radius: 56)
+                        .opacity(vm.ambientLightMode == "vivid" ? 0.62 : 0.28)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .animation(.easeInOut(duration: 0.35), value: vm.ambientLightMode)
+                    }
+
+                    // Video Layer + Metal AI Shader + PiP
+                    PlayerSurfaceRepresentable(
+                        player: player,
+                        videoGravity: videoGravity,
+                        pipHolder: pipHolder,
+                        aiMode: vm.resolvedAiMode(for: launch),
+                        isPlaying: isPlaying
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: useVividFrame ? 18 : 0, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: useVividFrame ? 18 : 0, style: .continuous)
+                            .stroke(Color.white.opacity(useVividFrame ? 0.22 : 0.0), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(useVividFrame ? 0.55 : 0.0), radius: useVividFrame ? 20 : 0, x: 0, y: 8)
+                    .padding(.horizontal, useVividFrame ? (geo.size.width > geo.size.height ? 24 : 10) : 0)
+                    .padding(.vertical, useVividFrame ? (geo.size.width > geo.size.height ? 16 : 22) : 0)
+                    .ignoresSafeArea(edges: useVividFrame ? [] : .all)
+                    .animation(.easeInOut(duration: 0.25), value: useVividFrame)
+                }
 
                 // Subtitles Layer
                 if !currentCueList.isEmpty {
@@ -388,7 +431,7 @@ struct PlayerView: View {
                 if !showPartyChatSheet && !vm.partyMiniChatMessages.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(vm.partyMiniChatMessages) { m in
-                            Text("\(m.is_host == true ? "👑 " : "")\(m.name ?? "Чат"): \(m.text ?? "")")
+                            Text("\(m.is_host == true ? "[Хост] " : "")\(m.name ?? "Чат"): \(m.text ?? "")")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
@@ -426,7 +469,13 @@ struct PlayerView: View {
                     },
                     onLongPressChanged: { active in
                         rate2xActive = active
-                        player.rate = active ? 2.0 : (isPlaying ? playbackSpeed : 0.0)
+                        if active {
+                            player.rate = 2.0
+                        } else if isPlaying {
+                            player.rate = playbackSpeed
+                        } else {
+                            player.rate = 0.0
+                        }
                     },
                     onLeftVerticalDragStart: {
                         dragStartBrightness = Double(UIScreen.main.brightness)
@@ -449,22 +498,25 @@ struct PlayerView: View {
                     }
                 )
 
-                // Center Indicators (2x, Seek Badge, Drag Feedback, Buffering)
+                // Center Indicators (2x, Seek Badge, Drag Feedback, Buffering, Interactive Error Card)
                 VStack(spacing: 10) {
                     if rate2xActive {
                         GlassStatusPill(icon: "forward.fill", text: "2.0x")
+                            .allowsHitTesting(false)
                     }
                     if let badge = seekBadgeText {
                         GlassStatusPill(icon: badge.hasPrefix("+") ? "goforward" : "gobackward", text: badge)
+                            .allowsHitTesting(false)
                     }
                     if let df = dragFeedbackText {
                         GlassStatusPill(icon: df.hasPrefix("Громк") ? "speaker.wave.2.fill" : "sun.max.fill", text: df)
+                            .allowsHitTesting(false)
                     }
                     if let errTxt = playerErrorText {
                         VStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 28))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(PfColors.accent)
                             Text("Не удалось открыть видео")
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
@@ -482,26 +534,29 @@ struct PlayerView: View {
                         .padding(18)
                         .frame(maxWidth: 320)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
                     } else if isBuffering {
                         ProgressView()
                             .tint(PfColors.accent)
                             .scaleEffect(1.3)
                             .padding(14)
                             .background(.ultraThinMaterial, in: Circle())
+                            .allowsHitTesting(false)
                     }
                 }
-                .allowsHitTesting(false)
 
                 if showBufferingBanner {
                     VStack {
                         HStack(spacing: 10) {
-                            Text("Частые фризы? Снизить до 720p")
+                            Text("Частые фризы? Снизить качество")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.white)
                             GlassPillButton(title: "720p", icon: "sparkles.tv", primary: true) {
                                 showBufferingBanner = false
                                 stallDates.removeAll()
-                                if launch.mode == "torrent" {
+                                if launch.isOnlineGpu {
+                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                                } else if launch.mode == "torrent" {
                                     switchTorrentQuality("720p")
                                 } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
                                     vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: "720p", resumeSec: globalPosSec)
@@ -516,7 +571,7 @@ struct PlayerView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.yellow.opacity(0.45), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PfColors.accent.opacity(0.55), lineWidth: 1))
                         .padding(.top, 70)
                         Spacer()
                     }
@@ -604,14 +659,29 @@ struct PlayerView: View {
             )
         }
         .onChange(of: launch.id) { _ in
+            if let prev = activeLaunchSnapshot {
+                let prevPos = prev.seekOffsetSec + localPosSec
+                let prevDur = max(prev.durationSec, prev.seekOffsetSec + itemDurationSec)
+                if prev.tvChannel == nil && prevPos >= 2.0 {
+                    vm.saveProgress(prev, pos: prevPos, dur: prevDur)
+                }
+            }
+            rate2xActive = false
             cancelUpNextCountdown(dismissed: false)
             nextEpPrewarmed = false
             setupPlayer(for: launch)
+            startBackgroundTasks()
+        }
+        .onChange(of: vm.audioBoostEnabled) { _ in
+            configureAudioSession()
         }
         .onDisappear {
+            rate2xActive = false
             saveCurrentProgress()
-            nowPlaying.teardown()
-            cleanupPlayer()
+            if pipHolder.pipController?.isPictureInPictureActive != true {
+                nowPlaying.teardown()
+                cleanupPlayer()
+            }
         }
         .sheet(isPresented: $showEpisodesSheet) {
             EpisodeSwitcherSheet(launch: launch, onSelectAni: { idx in
@@ -674,7 +744,7 @@ struct PlayerView: View {
                             }
                             .buttonStyle(.plain)
                             Button { tvZapFavOnly = true } label: {
-                                Text("★ Избранные")
+                                Label("Избранные", systemImage: "star.fill")
                                     .font(.system(size: 12, weight: .bold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 12)
@@ -786,9 +856,22 @@ struct PlayerView: View {
 
     // MARK: - Top Control Bar
 
+    private var shareMomentUrl: URL? {
+        let encodedUid = launch.item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? launch.item.stableUid
+        let tSec = max(0, Int(globalPosSec))
+        return URL(string: "https://kino.gamepander.ru/watch/\(encodedUid)?t=\(tSec)")
+    }
+
+    private var resolvedShikiIdForLaunch: String {
+        launch.item.shikiIdText.isEmpty ? vm.detailResolvedShikiId : launch.item.shikiIdText
+    }
+
     private var topControlBar: some View {
         HStack(spacing: 10) {
             Button {
+                if pipHolder.pipController?.isPictureInPictureActive == true {
+                    pipHolder.pipController?.stopPictureInPicture()
+                }
                 saveCurrentProgress()
                 vm.closePlayer()
             } label: {
@@ -814,21 +897,11 @@ struct PlayerView: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if launch.mode != "offline" && launch.mode != "embed" {
-                        HudIconPill(
-                            icon: vm.autoSkipEnabled ? "forward.frame.fill" : "forward.frame",
-                            label: vm.autoSkipEnabled ? "Авто" : nil,
-                            active: vm.autoSkipEnabled
-                        ) {
-                            vm.toggleAutoSkip()
-                        }
-                    }
-
-                    // Episode Switcher
+                HStack(spacing: 7) {
+                    // Episode Switcher or Live TV Zap
                     if hasEpisodes {
                         HudIconPill(icon: "list.bullet.rectangle", label: "Серии") {
                             showEpisodesSheet = true
@@ -843,25 +916,23 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Audio & Studio Tracks (Local, Online HLS / Collaps + Studios, Torrent)
-                    if launch.mode == "local" && launch.localAudioStreams.count > 1 {
-                        Menu {
-                            ForEach(launch.localAudioStreams) { st in
-                                Button {
-                                    switchLocalAudioTrack(st.Index ?? 0)
-                                } label: {
-                                    if st.Index == launch.localAudioStreamIndex {
-                                        Label(st.displayLabel, systemImage: "checkmark")
-                                    } else {
-                                        Text(st.displayLabel)
+                    // Audio, Studios & Dialogue Boost Menu
+                    Menu {
+                        if launch.mode == "local" && launch.localAudioStreams.count > 1 {
+                            Section("Аудиодорожки") {
+                                ForEach(launch.localAudioStreams) { st in
+                                    Button {
+                                        switchLocalAudioTrack(st.Index ?? 0)
+                                    } label: {
+                                        if st.Index == launch.localAudioStreamIndex {
+                                            Label(st.displayLabel, systemImage: "checkmark")
+                                        } else {
+                                            Text(st.displayLabel)
+                                        }
                                     }
                                 }
                             }
-                        } label: {
-                            HudIconLabel(icon: "waveform", label: "Звук")
-                        }
-                    } else if launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1) {
-                        Menu {
+                        } else if launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1) {
                             if !launch.audioTracks.isEmpty {
                                 Section("Дорожки внутри плеера") {
                                     ForEach(launch.audioTracks) { tr in
@@ -892,36 +963,53 @@ struct PlayerView: View {
                                             vm.playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: targetEps, resumeSec: globalPosSec)
                                         } label: {
                                             if launch.embedStudio.caseInsensitiveCompare(stName) == .orderedSame {
-                                                Label("🎬 \(stName)", systemImage: "checkmark")
+                                                Label(stName, systemImage: "checkmark")
                                             } else {
-                                                Text("🎬 \(stName)")
+                                                Label(stName, systemImage: "film")
                                             }
                                         }
                                     }
                                 }
                             }
-                        } label: {
-                            HudIconLabel(icon: "waveform", label: "Озвучка")
-                        }
-                    } else if launch.audioTracks.count > 1 {
-                        Menu {
-                            ForEach(launch.audioTracks) { tr in
-                                Button {
-                                    switchAudioTrack(tr.resolvedIndex)
-                                } label: {
-                                    if tr.resolvedIndex == launch.audioIndex {
-                                        Label(tr.displayLabel, systemImage: "checkmark")
-                                    } else {
-                                        Text(tr.displayLabel)
+                        } else if launch.audioTracks.count > 1 {
+                            Section("Аудиодорожки") {
+                                ForEach(launch.audioTracks) { tr in
+                                    Button {
+                                        switchAudioTrack(tr.resolvedIndex)
+                                    } label: {
+                                        if tr.resolvedIndex == launch.audioIndex {
+                                            Label(tr.displayLabel, systemImage: "checkmark")
+                                        } else {
+                                            Text(tr.displayLabel)
+                                        }
                                     }
                                 }
                             }
-                        } label: {
-                            HudIconLabel(icon: "waveform", label: "Звук")
                         }
+
+                        Section("Обработка звука") {
+                            Button {
+                                vm.toggleAudioBoost()
+                            } label: {
+                                if vm.audioBoostEnabled {
+                                    Label("Усиление диалогов (Вкл)", systemImage: "checkmark")
+                                } else {
+                                    Label("Усиление диалогов", systemImage: "speaker.wave.3.fill")
+                                }
+                            }
+                        }
+                    } label: {
+                        let hasMulti = (launch.mode == "local" && launch.localAudioStreams.count > 1)
+                            || (launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1))
+                            || launch.audioTracks.count > 1
+                        HudIconLabel(
+                            icon: "waveform",
+                            label: hasMulti ? "Звук" : nil,
+                            active: vm.audioBoostEnabled
+                        )
                     }
 
-                    // Subtitles Menu (embedded + delay + OpenSubtitles search)
+                    // Subtitles Menu (embedded + delay + style + OpenSubtitles)
                     Menu {
                         Button {
                             selectedExtSubUrl = nil
@@ -985,181 +1073,125 @@ struct PlayerView: View {
                         HudIconLabel(icon: "captions.bubble", label: subOn ? "Субт" : nil, active: subOn)
                     }
 
-                    // Night Mode (Loudness FFmpeg) for torrent streams
-                    if launch.mode == "torrent" {
-                        HudIconPill(icon: "moon.stars.fill", label: launch.nightMode ? "Ночь" : nil, active: launch.nightMode) {
-                            let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
-                                ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
-                            Task {
-                                await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: launch.transcodeQuality, nightMode: !launch.nightMode)
-                            }
-                        }
-                    }
-
-                    // Playback Speed
-                    Menu {
-                        ForEach([Float(1.0), 1.25, 1.5, 2.0], id: \.self) { sp in
-                            Button {
-                                playbackSpeed = sp
-                                if isPlaying && !rate2xActive { player.rate = sp }
-                            } label: {
-                                if abs(playbackSpeed - sp) < 0.05 {
-                                    Label(String(format: "%.2gx", sp), systemImage: "checkmark")
-                                } else {
-                                    Text(String(format: "%.2gx", sp))
-                                }
-                            }
-                        }
-                    } label: {
-                        HudIconLabel(icon: "gauge.medium", label: abs(playbackSpeed - 1.0) > 0.05 ? String(format: "%.2gx", playbackSpeed) : nil, active: abs(playbackSpeed - 1.0) > 0.05)
-                    }
-
-                    // PanderVision 4K Toggle + Quality Menu + Metal 4K AI
-                    if launch.mode == "hls" || launch.mode == "aniliberty" {
-                        let rxLabel = vm.onlineGpuUpgrading ? "PV…" : (launch.isOnlineGpu ? "⚡ PV 4K" : "PanderVision")
-                        HudIconPill(icon: "bolt.fill", label: rxLabel, active: launch.isOnlineGpu || vm.onlineGpuUpgrading) {
-                            vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
-                        }
-                    }
-
+                    // Unified Quality, PanderVision 4K & Metal AI Menu
                     let aiModeNow = vm.resolvedAiMode(for: launch)
-                    let aiPillLbl = aiModeNow == "anime4k" ? "Anime4K" : (aiModeNow == "kino" ? "Кино+" : "AI:Выкл")
-                    HudIconPill(icon: "wand.and.stars", label: aiPillLbl, active: aiModeNow != "off") {
-                        vm.cycleAiMode(for: launch)
-                    }
-
-                    if launch.mode == "torrent" {
-                        Menu {
-                            ForEach([("auto", "AUTO (Direct)"), ("4k", "⚡ 4K (PanderVision)"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p")], id: \.0) { (q, lbl) in
-                                Button {
-                                    switchTorrentQuality(q)
-                                } label: {
-                                    if launch.transcodeQuality == q {
-                                        Label(lbl, systemImage: "checkmark")
-                                    } else {
-                                        Text(lbl)
+                    let qualityBadgeText: String = {
+                        if vm.onlineGpuUpgrading { return "PanderVision…" }
+                        if launch.isOnlineGpu { return pfHumanizeQuality(launch.gpuQuality) }
+                        if launch.mode == "torrent" { return pfHumanizeQuality(launch.transcodeQuality) }
+                        if launch.mode == "aniliberty" { return pfHumanizeQuality(launch.aniQuality) }
+                        return aiModeNow != "off" ? pfHumanizeAiMode(aiModeNow) : "Качество"
+                    }()
+                    Menu {
+                        if launch.mode == "torrent" {
+                            Section("Качество потока") {
+                                ForEach(["auto", "4k", "1080p", "720p", "480p"], id: \.self) { q in
+                                    Button {
+                                        switchTorrentQuality(q)
+                                    } label: {
+                                        let lbl = q == "4k" ? "4K UHD · PanderVision" : pfHumanizeQuality(q)
+                                        if launch.transcodeQuality.lowercased() == q {
+                                            Label(lbl, systemImage: "checkmark")
+                                        } else {
+                                            Text(lbl)
+                                        }
                                     }
                                 }
                             }
-                            Divider()
-                            Button {
-                                let nextF = !vm.rx9070Fps60
-                                vm.setRx9070Fps60(nextF)
-                                if launch.transcodeQuality == "4k" || launch.transcodeQuality.contains("1440p") {
-                                    switchTorrentQuality(launch.transcodeQuality)
-                                } else {
-                                    vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
-                                }
-                            } label: {
-                                if vm.rx9070Fps60 {
-                                    Label("60 FPS интерполяция (PanderVision)", systemImage: "checkmark")
-                                } else {
-                                    Text("60 FPS интерполяция (PanderVision)")
-                                }
-                            }
-                        } label: {
-                            HudIconLabel(icon: "sparkles.tv", label: launch.transcodeQuality.uppercased())
-                        }
-                    } else if launch.mode == "hls" || (launch.mode == "aniliberty" && launch.isOnlineGpu) {
-                        Menu {
-                            ForEach([
-                                ("anime4k_4k", "⚡ PanderVision: Anime4K 4K"),
-                                ("fsrcnnx_4k", "⚡ PanderVision: FSRCNNX 4K"),
-                                ("anime4k_1440p", "⚡ PanderVision: Anime4K 1440p"),
-                                ("fsrcnnx_1440p", "⚡ PanderVision: FSRCNNX 1440p"),
-                            ], id: \.0) { (gq, lbl) in
+                            Section("Плавность") {
                                 Button {
-                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
-                                } label: {
-                                    if launch.isOnlineGpu && launch.gpuQuality == gq {
-                                        Label(lbl, systemImage: "checkmark")
+                                    let nextF = !vm.rx9070Fps60
+                                    vm.setRx9070Fps60(nextF)
+                                    if launch.transcodeQuality == "4k" || launch.transcodeQuality.contains("1440p") {
+                                        switchTorrentQuality(launch.transcodeQuality)
                                     } else {
-                                        Text(lbl)
+                                        vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                    }
+                                } label: {
+                                    if vm.rx9070Fps60 {
+                                        Label("PanderVision 60 FPS", systemImage: "checkmark")
+                                    } else {
+                                        Text("PanderVision 60 FPS")
                                     }
                                 }
                             }
-                            Divider()
-                            Button {
-                                let nextF = !vm.rx9070Fps60
-                                vm.setRx9070Fps60(nextF)
+                        } else if launch.mode == "hls" || launch.mode == "aniliberty" {
+                            Section("PanderVision 4K") {
+                                ForEach(["anime4k_4k", "fsrcnnx_4k", "anime4k_1440p", "fsrcnnx_1440p"], id: \.self) { gq in
+                                    Button {
+                                        vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
+                                    } label: {
+                                        let lbl = pfHumanizeQuality(gq)
+                                        if launch.isOnlineGpu && launch.gpuQuality == gq {
+                                            Label(lbl, systemImage: "checkmark")
+                                        } else {
+                                            Text(lbl)
+                                        }
+                                    }
+                                }
+                                Button {
+                                    let nextF = !vm.rx9070Fps60
+                                    vm.setRx9070Fps60(nextF)
+                                    if launch.isOnlineGpu {
+                                        vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: globalPosSec, silentIfOffline: false)
+                                    } else {
+                                        vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                                    }
+                                } label: {
+                                    if vm.rx9070Fps60 {
+                                        Label("PanderVision 60 FPS", systemImage: "checkmark")
+                                    } else {
+                                        Text("PanderVision 60 FPS")
+                                    }
+                                }
                                 if launch.isOnlineGpu {
-                                    vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: globalPosSec, silentIfOffline: false)
-                                } else {
-                                    vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
-                                }
-                            } label: {
-                                if vm.rx9070Fps60 {
-                                    Label("60 FPS интерполяция (PanderVision)", systemImage: "checkmark")
-                                } else {
-                                    Text("60 FPS интерполяция (PanderVision)")
-                                }
-                            }
-                            if launch.isOnlineGpu {
-                                Divider()
-                                Button("Прямой поток (без PanderVision)") {
-                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                                    Button("Прямой поток (без PanderVision)") {
+                                        vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                                    }
                                 }
                             }
                             if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
-                                Divider()
-                                let streams = ani.episodes[launch.aniIndex].streams
-                                ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
-                                    Button("AniLiberty: \(q)") {
-                                        vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                Section("AniLiberty поток") {
+                                    let streams = ani.episodes[launch.aniIndex].streams
+                                    ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
+                                        Button {
+                                            vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                        } label: {
+                                            if !launch.isOnlineGpu && launch.aniQuality == q {
+                                                Label(pfHumanizeQuality(q), systemImage: "checkmark")
+                                            } else {
+                                                Text(pfHumanizeQuality(q))
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        } label: {
-                            HudIconLabel(icon: "sparkles.tv", label: launch.isOnlineGpu ? "4K" : "HD")
                         }
-                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty, launch.aniIndex < ani.episodes.count {
-                        let streams = ani.episodes[launch.aniIndex].streams
-                        Menu {
-                            ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
+
+                        Section("Улучшение картинки (Metal AI)") {
+                            ForEach(["anime4k", "kino", "off"], id: \.self) { mode in
                                 Button {
-                                    vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                    vm.aiUpscaleMode = mode
+                                    vm.store.aiUpscaleMode = mode
+                                    vm.showToast("Улучшение картинки: \(pfHumanizeAiMode(mode))")
                                 } label: {
-                                    if launch.aniQuality == q {
-                                        Label(q, systemImage: "checkmark")
+                                    if aiModeNow == mode {
+                                        Label(pfHumanizeAiMode(mode), systemImage: "checkmark")
                                     } else {
-                                        Text(q)
+                                        Text(pfHumanizeAiMode(mode))
                                     }
                                 }
                             }
-                            Divider()
-                            ForEach([
-                                ("anime4k_4k", "⚡ PanderVision: Anime4K 4K"),
-                                ("fsrcnnx_4k", "⚡ PanderVision: FSRCNNX 4K"),
-                                ("anime4k_1440p", "⚡ PanderVision: Anime4K 1440p"),
-                                ("fsrcnnx_1440p", "⚡ PanderVision: FSRCNNX 1440p"),
-                            ], id: \.0) { (gq, lbl) in
-                                Button(lbl) {
-                                    vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
-                                }
-                            }
-                        } label: {
-                            HudIconLabel(icon: "sparkles.tv", label: launch.aniQuality)
                         }
-                    }
-
-                    // Sleep Timer Menu
-                    Menu {
-                        Button("Выключить таймер") { setSleepTimer(minutes: 0, endOfEp: false) }
-                        Button("15 минут") { setSleepTimer(minutes: 15, endOfEp: false) }
-                        Button("30 минут") { setSleepTimer(minutes: 30, endOfEp: false) }
-                        Button("60 минут") { setSleepTimer(minutes: 60, endOfEp: false) }
-                        Button("До конца серии") { setSleepTimer(minutes: 0, endOfEp: true) }
                     } label: {
-                        let sleepLabel = sleepEndOfEpisode ? "До конца" : (sleepRemainingSec > 0 ? "\(max(1, sleepRemainingSec / 60))м" : nil)
-                        HudIconLabel(icon: "moon.zzz.fill", label: sleepLabel, active: sleepEndOfEpisode || sleepRemainingSec > 0)
+                        HudIconLabel(
+                            icon: launch.isOnlineGpu ? "bolt.fill" : "sparkles.tv",
+                            label: qualityBadgeText,
+                            active: launch.isOnlineGpu || vm.onlineGpuUpgrading || aiModeNow != "off"
+                        )
                     }
 
-                    // Handoff to TV / Browser
-                    HudIconPill(icon: "tv") {
-                        vm.sendHandoff(launch, posSec: globalPosSec)
-                    }
-
-                    // Watch Party + Emoji Reactions + Chat
+                    // Watch Party Reactions + Chat (only when active)
                     if vm.activeParty != nil {
                         ForEach(["❤️", "😂", "😮", "🔥"], id: \.self) { em in
                             Button {
@@ -1181,13 +1213,113 @@ struct PlayerView: View {
                             vm.clearPartyChatUnread()
                         }
                     }
-                    HudIconPill(icon: "person.2.fill", active: vm.activeParty != nil) {
-                        vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
-                    }
 
-                    // Aspect Fit/Fill
-                    HudIconPill(icon: videoGravity == .resizeAspect ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left") {
-                        videoGravity = (videoGravity == .resizeAspect) ? .resizeAspectFill : .resizeAspect
+                    // Liquid Glass Settings & Actions Menu (Speed, Ambilight, Fit/Fill, Sleep, Shikimori, Share, TV, Party)
+                    let settingsBadgeActive = abs(playbackSpeed - 1.0) > 0.05 || sleepEndOfEpisode || sleepRemainingSec > 0 || launch.nightMode || vm.activeParty != nil
+                    Menu {
+                        Section("Воспроизведение и экран") {
+                            Menu("Скорость (\(String(format: "%.2gx", playbackSpeed)))") {
+                                ForEach([Float(1.0), 1.25, 1.5, 2.0], id: \.self) { sp in
+                                    Button {
+                                        playbackSpeed = sp
+                                        if isPlaying && !rate2xActive { player.rate = sp }
+                                    } label: {
+                                        if abs(playbackSpeed - sp) < 0.05 {
+                                            Label(String(format: "%.2gx", sp), systemImage: "checkmark")
+                                        } else {
+                                            Text(String(format: "%.2gx", sp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Menu("Ambient Light") {
+                                ForEach([("vivid", "Яркий"), ("soft", "Мягкий"), ("off", "Выкл")], id: \.0) { modeKey, modeLbl in
+                                    Button {
+                                        vm.setAmbientLightMode(modeKey)
+                                    } label: {
+                                        if vm.ambientLightMode == modeKey {
+                                            Label(modeLbl, systemImage: "checkmark")
+                                        } else {
+                                            Text(modeLbl)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button {
+                                videoGravity = (videoGravity == .resizeAspect) ? .resizeAspectFill : .resizeAspect
+                            } label: {
+                                Label(
+                                    videoGravity == .resizeAspect ? "Масштаб: Заполнить экран" : "Масштаб: По размеру",
+                                    systemImage: videoGravity == .resizeAspect ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
+                                )
+                            }
+
+                            if launch.mode != "offline" && launch.mode != "embed" {
+                                Button {
+                                    vm.toggleAutoSkip()
+                                } label: {
+                                    Label(
+                                        vm.autoSkipEnabled ? "Автопропуск заставок (Вкл)" : "Автопропуск заставок",
+                                        systemImage: vm.autoSkipEnabled ? "checkmark" : "forward.frame"
+                                    )
+                                }
+                            }
+
+                            if launch.mode == "torrent" {
+                                Button {
+                                    let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+                                        ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
+                                    Task {
+                                        await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: launch.transcodeQuality, nightMode: !launch.nightMode)
+                                    }
+                                } label: {
+                                    Label(
+                                        launch.nightMode ? "Ночной режим звука (Вкл)" : "Ночной режим звука",
+                                        systemImage: launch.nightMode ? "checkmark" : "moon.stars.fill"
+                                    )
+                                }
+                            }
+
+                            Menu(sleepEndOfEpisode ? "Таймер сна (До конца)" : (sleepRemainingSec > 0 ? "Таймер сна (\(max(1, sleepRemainingSec / 60)) мин)" : "Таймер сна")) {
+                                Button("Выключить таймер") { setSleepTimer(minutes: 0, endOfEp: false) }
+                                Button("15 минут") { setSleepTimer(minutes: 15, endOfEp: false) }
+                                Button("30 минут") { setSleepTimer(minutes: 30, endOfEp: false) }
+                                Button("60 минут") { setSleepTimer(minutes: 60, endOfEp: false) }
+                                Button("До конца серии") { setSleepTimer(minutes: 0, endOfEp: true) }
+                            }
+                        }
+
+                        Section("Действия") {
+                            if launch.item.type == "anime", !resolvedShikiIdForLaunch.isEmpty, let epNum = launch.episodeNum, epNum > 0 {
+                                Button {
+                                    vm.manualMarkShikiEpisode(item: launch.item, episodeNum: epNum)
+                                } label: {
+                                    Label("Отметить \(epNum) эп. на Shikimori", systemImage: "checkmark.seal.fill")
+                                }
+                            }
+
+                            if let sUrl = shareMomentUrl, launch.tvChannel == nil {
+                                ShareLink(item: sUrl) {
+                                    Label("Поделиться моментом", systemImage: "square.and.arrow.up")
+                                }
+                            }
+
+                            Button {
+                                vm.sendHandoff(launch, posSec: globalPosSec)
+                            } label: {
+                                Label("Продолжить на ТВ / Браузере", systemImage: "tv")
+                            }
+
+                            Button {
+                                vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
+                            } label: {
+                                Label(vm.activeParty != nil ? "Watch Party (активно)" : "Создать Watch Party", systemImage: "person.2.fill")
+                            }
+                        }
+                    } label: {
+                        HudIconLabel(icon: "slider.horizontal.3", active: settingsBadgeActive)
                     }
 
                     // PiP
@@ -1199,12 +1331,12 @@ struct PlayerView: View {
 
                     // AirPlay Picker
                     AirPlayPickerRepresentable()
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
                 }
             }
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 440)
         }
     }
 
@@ -1267,9 +1399,18 @@ struct PlayerView: View {
                 )
                 .tint(PfColors.accent)
 
-                Text(formatSecondsClock(totalDurationSec))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(PfColors.textSecondary)
+                Button {
+                    vm.toggleShowRemainingTime()
+                } label: {
+                    let curTime = isScrubbing ? scrubTargetSec : globalPosSec
+                    let rightText = vm.showRemainingTime
+                        ? "-\(formatSecondsClock(max(0.0, totalDurationSec - curTime)))"
+                        : formatSecondsClock(totalDurationSec)
+                    Text(rightText)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 28) {
@@ -1331,12 +1472,18 @@ struct PlayerView: View {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
+        let mode: AVAudioSession.Mode = vm.audioBoostEnabled ? .spokenAudio : .moviePlayback
+        try? session.setCategory(.playback, mode: mode, options: [.allowAirPlay])
         try? session.setActive(true)
+        if vm.audioBoostEnabled && player.volume < 1.0 {
+            player.volume = 1.0
+        }
     }
 
     private func setupPlayer(for current: PlayerLaunch) {
         cleanupObserversOnly()
+        activeLaunchSnapshot = current
+        rate2xActive = false
         isBuffering = true
         playerErrorText = nil
         autoSkippedSegments.removeAll()
@@ -1423,8 +1570,10 @@ struct PlayerView: View {
                             let now = Date()
                             stallStartAt = nil
                             stallDates = stallDates.filter { now.timeIntervalSince($0) <= 90.0 } + [now]
-                            let canDrop = (current.mode == "torrent" && ["auto", "1080p", "1440p"].contains(current.transcodeQuality)) ||
-                                (current.mode == "aniliberty" && current.aniQuality == "1080p")
+                            let highQuals: Set<String> = ["auto", "1080p", "1440p", "4k", "anime4k_4k", "fsrcnnx_4k", "anime4k_1440p", "fsrcnnx_1440p"]
+                            let canDrop = (current.mode == "torrent" && highQuals.contains(current.transcodeQuality.lowercased())) ||
+                                (current.mode == "aniliberty" && (current.aniQuality == "1080p" || (current.isOnlineGpu && highQuals.contains(current.gpuQuality.lowercased())))) ||
+                                (current.mode == "hls" && current.isOnlineGpu && highQuals.contains(current.gpuQuality.lowercased()))
                             if stallDates.count >= 3 && canDrop {
                                 showBufferingBanner = true
                             }
@@ -1537,6 +1686,10 @@ struct PlayerView: View {
                     vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
                     return
                 }
+                let effDur = max(current.durationSec, current.seekOffsetSec + itemDurationSec)
+                if current.tvChannel == nil && effDur > 10.0 {
+                    vm.saveProgress(current, pos: effDur, dur: effDur)
+                }
                 vm.onPlaybackEnded(current)
                 if sleepEndOfEpisode {
                     sleepEndOfEpisode = false
@@ -1614,11 +1767,13 @@ struct PlayerView: View {
     }
 
     private func togglePlayPause() {
+        rate2xActive = false
         if isPlaying {
             player.pause()
             isPlaying = false
         } else {
             player.play()
+            if playbackSpeed != 1.0 { player.rate = playbackSpeed }
             isPlaying = true
         }
         scheduleAutoHideHud()
@@ -1881,20 +2036,20 @@ struct PlayerView: View {
                             let it = remote.item ?? launch.item
                             if remote.mode == "aniliberty", let ani = launch.aniliberty {
                                 vm.playAniLiberty(it, src: ani, index: min(max(0, remote.playback?.ani_index ?? 0), ani.episodes.count - 1), quality: remote.playback?.ani_quality, resumeSec: remote.position_sec ?? 0.0)
-                                return
+                                continue
                             } else if remote.mode == "embed" || remote.mode == "hls" {
                                 let studio = !rStudio.isEmpty ? rStudio : launch.embedStudio
                                 let eps = launch.embedPackSnapshot?.studio_episodes?[studio] ?? launch.embedEpisodes
                                 if !eps.isEmpty {
                                     let idx = remote.playback?.embed_index ?? eps.firstIndex(where: { $0.ordinal == rEp }) ?? 0
                                     vm.playEmbedEpisode(it, studio: studio, index: min(max(0, idx), eps.count - 1), episodesOverride: eps, resumeSec: remote.position_sec ?? 0.0)
-                                    return
+                                    continue
                                 }
                             } else if remote.mode == "torrent", let h = remote.playback?.hash, !h.isEmpty {
                                 let fid = remote.playback?.file_id ?? 1
                                 let f = launch.torrentFiles.first(where: { $0.id == fid }) ?? TorrentFileEntry(id: fid, name: remote.playback?.title ?? it.displayTitle, path: nil, size: 0, season: nil, episode: rEp)
                                 await vm.startTorrentPlayback(item: it, hash: h, files: launch.torrentFiles.isEmpty ? [f] : launch.torrentFiles, file: f, seekSec: remote.position_sec ?? 0.0)
-                                return
+                                continue
                             }
                         }
                         if let rPaused = remote.paused {
@@ -2158,6 +2313,7 @@ private struct GestureSurface: View {
     let onDragEnd: () -> Void
 
     @State private var draggingSide: Int = 0 // 0 none, 1 left, 2 right
+    @GestureState private var isLongPressing: Bool = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -2173,10 +2329,22 @@ private struct GestureSurface: View {
         }
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
-                .onChanged { _ in }
-                .onEnded { _ in onLongPressChanged(true) }
-                .sequenced(before: DragGesture(minimumDistance: 0).onEnded { _ in onLongPressChanged(false) })
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .updating($isLongPressing) { value, state, _ in
+                    switch value {
+                    case .second(true, _):
+                        state = true
+                    default:
+                        state = false
+                    }
+                }
         )
+        .onChange(of: isLongPressing) { active in
+            onLongPressChanged(active)
+        }
+        .onDisappear {
+            onLongPressChanged(false)
+        }
         .gesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { value in
@@ -2391,11 +2559,11 @@ private struct PartyChatSheet: View {
                             HStack(spacing: 8) {
                                 ForEach(parts) { pUser in
                                     if party?.is_host == true && pUser.is_host != true {
-                                        FilterChip(title: "👑 \(pUser.name) → Хост", active: false) {
+                                        FilterChip(title: "\(pUser.name) → Хост", icon: "crown.fill", active: false) {
                                             onTransferHost(pUser.id)
                                         }
                                     } else {
-                                        FilterChip(title: "\(pUser.is_host == true ? "👑 " : "")\(pUser.name)", active: pUser.is_host == true) {}
+                                        FilterChip(title: pUser.name, icon: pUser.is_host == true ? "crown.fill" : nil, active: pUser.is_host == true) {}
                                     }
                                 }
                             }
@@ -2422,8 +2590,13 @@ private struct PartyChatSheet: View {
                                             .foregroundStyle(.white)
                                             .lineLimit(1)
                                         Spacer()
-                                        Button("✕") { onRemoveQueue(qe.id) }
-                                            .foregroundStyle(PfColors.textSecondary)
+                                        Button {
+                                            onRemoveQueue(qe.id)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 11, weight: .bold))
+                                        }
+                                        .foregroundStyle(PfColors.textSecondary)
                                     }
                                 }
                                 if party?.is_host == true || party?.can_control == true {

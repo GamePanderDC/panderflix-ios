@@ -653,7 +653,10 @@ struct JellyfinPlaybackInfoResponse: Codable, Sendable {
 }
 
 struct JellyfinItem: Codable, Identifiable, Hashable, Sendable {
-    var id: String { Id ?? UUID().uuidString }
+    var id: String {
+        if let i = Id, !i.isEmpty { return i }
+        return "\((Name ?? "").trimmingCharacters(in: .whitespacesAndNewlines))_\(ProductionYear ?? 0)_\(ParentIndexNumber ?? 0)_\(IndexNumber ?? 0)"
+    }
     var Id: String?
     var Name: String?
     var OriginalTitle: String?
@@ -715,7 +718,7 @@ struct ContinueWatchingEntry: Codable, Identifiable, Hashable, Sendable {
     var isEpisodeFinished: Bool {
         if ep_finished == true { return true }
         let dur = duration ?? 0.0
-        return dur > 60.0 && (resolvedPos >= dur - 12.0 || (resolvedPos / dur) >= 0.93)
+        return dur > 60.0 && (resolvedPos >= dur - 12.0 || (resolvedPos / dur) >= 0.92)
     }
     var resolvedTitle: String {
         if let t = title, !t.isEmpty { return t }
@@ -866,6 +869,7 @@ struct ProfileInfo: Codable, Hashable, Sendable {
     var banner_url: String?
     var view_mode: String?
     var joined_at: String?
+    var invited_count: Int? = nil
 }
 
 struct ProfileShikiLink: Codable, Hashable, Sendable {
@@ -982,6 +986,7 @@ struct ProfileResponse: Codable, Sendable {
     var achievements: [ProfileAchievement]? = nil
     var match_pct: Int?
     var read_only: Bool?
+    var invited_count: Int? = nil
 }
 
 struct ProfileUpdateResponse: Codable, Sendable {
@@ -1377,6 +1382,31 @@ func formatSecondsClock(_ sec: Double) -> String {
     let m = (s % 3600) / 60
     let r = s % 60
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
+}
+
+func pfHumanizeQuality(_ raw: String) -> String {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "anime4k_4k": return "4K Anime4K"
+    case "fsrcnnx_4k": return "4K Кино+"
+    case "anime4k_1440p": return "2K Anime4K"
+    case "fsrcnnx_1440p": return "2K Кино+"
+    case "4k", "2160p": return "4K UHD"
+    case "1440p", "2k": return "2K 1440p"
+    case "1080p": return "Full HD 1080p"
+    case "720p": return "HD 720p"
+    case "480p": return "SD 480p"
+    case "auto", "": return "Авто"
+    default: return raw.uppercased()
+    }
+}
+
+func pfHumanizeAiMode(_ mode: String) -> String {
+    switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "anime4k": return "Anime4K"
+    case "kino": return "Кино+"
+    case "off": return "Выкл"
+    default: return "Авто"
+    }
 }
 
 struct ExternalSubtitleItem: Codable, Identifiable, Hashable, Sendable {

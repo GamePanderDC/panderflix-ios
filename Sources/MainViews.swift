@@ -1,12 +1,16 @@
 import SwiftUI
 import WebKit
 
-private func pfTvLocalHm(_ ts: Int64?, fallback: String?) -> String {
-    guard let ts = ts, ts > 0 else { return fallback ?? "" }
+private let pfTvHmFormatter: DateFormatter = {
     let df = DateFormatter()
     df.locale = Locale(identifier: "ru_RU")
     df.dateFormat = "HH:mm"
-    return df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+    return df
+}()
+
+private func pfTvLocalHm(_ ts: Int64?, fallback: String?) -> String {
+    guard let ts = ts, ts > 0 else { return fallback ?? "" }
+    return pfTvHmFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
 }
 
 struct RootContentView: View {
@@ -335,11 +339,13 @@ struct MainTabView: View {
 
 struct HomeView: View {
     @EnvironmentObject var vm: MainViewModel
+    @Environment(\.openURL) private var openURL
     @State private var showProfileSheet = false
     @State private var showPartySheet = false
     @State private var showRemoteSheet = false
     @State private var showFunSheet = false
     @State private var showTvCfgSheet = false
+    @State private var updateBannerDismissed = false
     @State private var tvM3uDraft = ""
     @State private var tvEpgDraft = ""
     @State private var tvQuery = ""
@@ -387,29 +393,52 @@ struct HomeView: View {
                 .padding(.top, 10)
 
                 // App Update Banner
-                if let upd = vm.availableIosUpdate {
+                if !updateBannerDismissed, let upd = vm.availableIosUpdate {
                     LiquidGlassCard(cornerRadius: 18) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.app.fill")
-                                .font(.system(size: 22))
-                                .foregroundStyle(PfColors.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Доступно обновление v\(upd.versionName ?? "")")
-                                    .font(.system(size: 13.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                if let ch = upd.changelog, !ch.isEmpty {
-                                    Text(ch)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(PfColors.textSecondary)
-                                        .lineLimit(2)
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "arrow.down.app.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(PfColors.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Доступно обновление v\(upd.versionName ?? "")")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    if let ch = upd.changelog, !ch.isEmpty {
+                                        Text(ch)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                            .lineLimit(2)
+                                    }
                                 }
+                                Spacer()
+                                Button {
+                                    updateBannerDismissed = true
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.white.opacity(0.08), in: Circle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            Spacer()
-                            GlassPillButton(title: "AltStore", icon: "arrow.down.circle.fill", primary: true) {
-                                let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                                let u = "\(base)\(vm.altstoreUrl)"
-                                UIPasteboard.general.string = u
-                                vm.showToast("Ссылка AltStore скопирована")
+                            HStack(spacing: 8) {
+                                GlassPillButton(title: "AltStore", icon: "arrow.down.circle.fill", primary: true) {
+                                    let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                                    let srcUrl = "\(base)\(vm.altstoreUrl)"
+                                    UIPasteboard.general.string = srcUrl
+                                    let encSrc = srcUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? srcUrl
+                                    if let altUrl = URL(string: "altstore://source?url=\(encSrc)") {
+                                        openURL(altUrl)
+                                    }
+                                    vm.showToast("Открываем AltStore (ссылка скопирована)")
+                                }
+                                if let dlRaw = upd.downloadUrl, !dlRaw.isEmpty, let dlUrl = URL(string: vm.api.resolveUrl(dlRaw)) {
+                                    GlassPillButton(title: "Скачать IPA", icon: "safari.fill") {
+                                        openURL(dlUrl)
+                                    }
+                                }
                             }
                         }
                         .padding(14)
@@ -454,19 +483,19 @@ struct HomeView: View {
                     ("mood", "По настроению"),
                     ("series", "Сериалы"),
                     ("calendar", "Календарь"),
-                    ("tv_live", "📺 ТВ-каналы"),
+                    ("tv_live", "ТВ-каналы"),
                     ("shiki_watching", "Смотрю"),
                     ("shiki_planned", "В планах"),
                 ]
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(catTabs, id: \.0) { tabKey, title in
-                            FilterChip(title: title, active: vm.homeCategoryTab == tabKey) {
+                            FilterChip(title: title, icon: tabKey == "tv_live" ? "tv" : nil, active: vm.homeCategoryTab == tabKey) {
                                 vm.switchHomeCategory(tab: tabKey)
                             }
                         }
                         if !vm.gpuOnline && vm.gpuWolAvailable {
-                            FilterChip(title: "⚡ Разбудить ПК (PanderVision)", active: false) {
+                            FilterChip(title: "Разбудить ПК (PanderVision)", icon: "bolt.fill", active: false) {
                                 vm.wakeGpuPc()
                             }
                         }
@@ -673,7 +702,33 @@ struct HomeView: View {
                                         LazyHStack(alignment: .top, spacing: 12) {
                                             ForEach(bItems, id: \.stableUid) { item in
                                                 Button { vm.openDetail(item) } label: {
-                                                    PosterCardView(item: item, api: vm.api, width: 122, listBadge: vm.badgeFor(item))
+                                                    VStack(alignment: .leading, spacing: 4) {
+                                                        PosterCardView(item: item, api: vm.api, width: 128, listBadge: vm.badgeFor(item))
+                                                        let nextEp = (item.next_episode?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                                        let airDt = (item.air_date ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                                        let epTit = (item.episode_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                                        if !nextEp.isEmpty || !airDt.isEmpty {
+                                                            HStack(spacing: 4) {
+                                                                if !nextEp.isEmpty {
+                                                                    BadgeText(text: "Эп. \(nextEp)", color: PfColors.accent)
+                                                                }
+                                                                if !airDt.isEmpty {
+                                                                    Text(airDt)
+                                                                        .font(.system(size: 10, weight: .semibold))
+                                                                        .foregroundStyle(PfColors.accent)
+                                                                        .lineLimit(1)
+                                                                }
+                                                            }
+                                                            .frame(width: 128, alignment: .leading)
+                                                        }
+                                                        if !epTit.isEmpty {
+                                                            Text(epTit)
+                                                                .font(.system(size: 10.5))
+                                                                .foregroundStyle(PfColors.textSecondary)
+                                                                .lineLimit(1)
+                                                                .frame(width: 128, alignment: .leading)
+                                                        }
+                                                    }
                                                 }
                                                 .buttonStyle(.plain)
                                             }
@@ -691,13 +746,13 @@ struct HomeView: View {
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundStyle(.white)
                             Spacer()
-                            FilterChip(title: "↻ Архив", active: vm.liveTvDvrOnly) {
+                            FilterChip(title: "Архив", icon: "clock.arrow.circlepath", active: vm.liveTvDvrOnly) {
                                 vm.liveTvDvrOnly.toggle()
                             }
-                            FilterChip(title: "🎬 Кино", active: vm.liveTvMovieNowOnly) {
+                            FilterChip(title: "Кино", icon: "film", active: vm.liveTvMovieNowOnly) {
                                 vm.liveTvMovieNowOnly.toggle()
                             }
-                            FilterChip(title: "★ Избранные", active: vm.liveTvFavOnly) {
+                            FilterChip(title: "Избранные", icon: "star.fill", active: vm.liveTvFavOnly) {
                                 vm.liveTvFavOnly.toggle()
                             }
                             Button {
@@ -801,12 +856,12 @@ struct HomeView: View {
                                                         }
                                                         Spacer()
                                                         if ch.dvr ?? false {
-                                                            Text("↻ Архив")
+                                                            Label("Архив", systemImage: "clock.arrow.circlepath")
                                                                 .font(.system(size: 10, weight: .bold))
                                                                 .foregroundStyle(Color(hexString: "#93C5FD"))
                                                                 .padding(.horizontal, 6)
                                                                 .padding(.vertical, 3)
-                                                                .background(Color.blue.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+                                                                .background(PfColors.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
                                                         }
                                                         Button {
                                                             vm.toggleLiveTvFav(chId: ch.id)
@@ -870,7 +925,7 @@ struct HomeView: View {
                                                                     return min(1.0, max(0.0, pNow.progress ?? 0.0))
                                                                 }()
                                                                 ProgressView(value: liveProg)
-                                                                    .tint(Color(hexString: "#FBBF24"))
+                                                                    .tint(PfColors.accent)
                                                             }
                                                         }
                                                         Text(pNow.title ?? "")
@@ -933,7 +988,7 @@ struct HomeView: View {
                             FilterChip(title: vm.categoryGridWide ? "16:9 Плитка" : "Постеры", active: vm.categoryGridWide) {
                                 vm.categoryGridWide.toggle()
                             }
-                            FilterChip(title: vm.homeCategoryHideWatched ? "✓ Просмотренные скрыты" : "Скрыть просмотренные", active: vm.homeCategoryHideWatched) {
+                            FilterChip(title: vm.homeCategoryHideWatched ? "Просмотренные скрыты" : "Скрыть просмотренные", icon: vm.homeCategoryHideWatched ? "checkmark" : nil, active: vm.homeCategoryHideWatched) {
                                 vm.toggleHomeHideWatched()
                             }
                             ForEach([("cozy", "Уютно"), ("mindbend", "Детектив/Тайна"), ("adrenaline", "Экшен"), ("scifi", "Sci-Fi"), ("family", "Семейное")], id: \.0) { mk, ml in
@@ -1112,7 +1167,7 @@ struct LiveTvEpgSheetView: View {
                             if let pn = pNow {
                                 Text("● \(pfTvLocalHm(pn.start_ts, fallback: pn.start))–\(pfTvLocalHm(pn.stop_ts, fallback: pn.stop)) · \(pn.title ?? "")")
                                     .font(.system(size: 12))
-                                    .foregroundStyle(Color(hexString: "#FBBF24"))
+                                    .foregroundStyle(PfColors.accent)
                                     .lineLimit(1)
                             }
                         }
@@ -1123,10 +1178,10 @@ struct LiveTvEpgSheetView: View {
                         } label: {
                             Text("Смотреть")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.black)
+                                .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(Color(hexString: "#FBBF24"), in: RoundedRectangle(cornerRadius: 10))
+                                .background(PfColors.accent, in: RoundedRectangle(cornerRadius: 10))
                         }
                     }
                     .padding(14)
@@ -1156,7 +1211,7 @@ struct LiveTvEpgSheetView: View {
                     }
                 } else if vm.liveTvEpgLoading && days.isEmpty {
                     Spacer()
-                    ProgressView().tint(Color(hexString: "#FBBF24"))
+                    ProgressView().tint(PfColors.accent)
                     Spacer()
                 } else {
                     if !days.isEmpty {
@@ -1176,8 +1231,8 @@ struct LiveTvEpgSheetView: View {
                                         }
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 7)
-                                        .background(selectedDayIdx == idx ? Color(hexString: "#FBBF24").opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selectedDayIdx == idx ? Color(hexString: "#FBBF24") : Color.white.opacity(0.12), lineWidth: 1))
+                                        .background(selectedDayIdx == idx ? PfColors.accent.opacity(0.24) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selectedDayIdx == idx ? PfColors.accent : Color.white.opacity(0.12), lineWidth: 1))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -1222,15 +1277,15 @@ struct LiveTvEpgSheetView: View {
                                                     .multilineTextAlignment(.leading)
                                                     .lineLimit(2)
                                             }
-                                            let bTxt: String = (pr.is_live ?? false) ? "● В ЭФИРЕ · Смотреть" : ((pr.has_archive ?? false) ? "↻ Смотреть из архива" : ((pr.is_past ?? false) ? "Архив недоступен" : "\(pfTvLocalHm(pr.start_ts, fallback: pr.start))–\(pfTvLocalHm(pr.stop_ts, fallback: pr.stop))"))
+                                            let bTxt: String = (pr.is_live ?? false) ? "В ЭФИРЕ · Смотреть" : ((pr.has_archive ?? false) ? "Смотреть из архива" : ((pr.is_past ?? false) ? "Архив недоступен" : "\(pfTvLocalHm(pr.start_ts, fallback: pr.start))–\(pfTvLocalHm(pr.stop_ts, fallback: pr.stop))"))
                                             Text(bTxt)
                                                 .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle((pr.is_live ?? false) ? Color(hexString: "#FBBF24") : ((pr.has_archive ?? false) ? Color(hexString: "#93C5FD") : PfColors.textSecondary))
+                                                .foregroundStyle((pr.is_live ?? false) ? PfColors.accent : ((pr.has_archive ?? false) ? Color(hexString: "#93C5FD") : PfColors.textSecondary))
                                         }
                                         Spacer(minLength: 0)
                                     }
                                     .padding(10)
-                                    .background((pr.is_live ?? false) ? Color(hexString: "#FBBF24").opacity(0.12) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+                                    .background((pr.is_live ?? false) ? PfColors.accent.opacity(0.16) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(!playable)
@@ -1413,8 +1468,24 @@ private struct ContinueCard: View {
                         .lineLimit(1)
                         .frame(width: 206, alignment: .leading)
 
-                    if let sub = entry.subtitle, !sub.isEmpty {
-                        Text(sub)
+                    let displaySub: String = {
+                        let raw = (entry.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let low = raw.lowercased()
+                        if item.type == "movie" {
+                            if low == "серия 1" || low.hasPrefix("серия 1 ") {
+                                return item.typeDisplay
+                            }
+                            if low.hasPrefix("серия 1 · ") {
+                                return String(raw.dropFirst("серия 1 · ".count))
+                            }
+                            if low.hasPrefix("серия ") {
+                                return item.typeDisplay
+                            }
+                        }
+                        return raw
+                    }()
+                    if !displaySub.isEmpty {
+                        Text(displaySub)
                             .font(.system(size: 11))
                             .foregroundStyle(PfColors.textSecondary)
                             .lineLimit(1)
@@ -1716,12 +1787,59 @@ struct SearchView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 16)
                                 ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: 10) {
                                         ForEach(vm.searchTrendingPeople) { pr in
                                             let pname = pr.name ?? ""
-                                            FilterChip(title: pname, active: false) {
+                                            let prole = (pr.role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                            Button {
                                                 if !pname.isEmpty { vm.openPersonCredits(pname, role: "cast") }
+                                            } label: {
+                                                HStack(spacing: 9) {
+                                                    ZStack {
+                                                        Circle()
+                                                            .fill(PfColors.accent.opacity(0.18))
+                                                            .frame(width: 40, height: 40)
+                                                        if let photoRaw = pr.photo, !photoRaw.isEmpty,
+                                                           let pUrl = vm.api.resolveImageUrl(photoRaw, width: 160) {
+                                                            AsyncImage(url: pUrl) { phase in
+                                                                if case .success(let img) = phase {
+                                                                    img.resizable().scaledToFill()
+                                                                } else {
+                                                                    Image(systemName: "person.fill")
+                                                                        .font(.system(size: 16))
+                                                                        .foregroundStyle(.white.opacity(0.75))
+                                                                }
+                                                            }
+                                                            .frame(width: 40, height: 40)
+                                                            .clipShape(Circle())
+                                                        } else {
+                                                            Image(systemName: "person.fill")
+                                                                .font(.system(size: 16))
+                                                                .foregroundStyle(.white.opacity(0.75))
+                                                        }
+                                                    }
+                                                    .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 1))
+
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(pname)
+                                                            .font(.system(size: 12.5, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        if !prole.isEmpty {
+                                                            Text(prole)
+                                                                .font(.system(size: 10.5))
+                                                                .foregroundStyle(PfColors.textSecondary)
+                                                                .lineLimit(1)
+                                                        }
+                                                    }
+                                                }
+                                                .padding(.leading, 6)
+                                                .padding(.trailing, 12)
+                                                .padding(.vertical, 6)
+                                                .background(.ultraThinMaterial, in: Capsule())
+                                                .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
                                             }
+                                            .buttonStyle(.plain)
                                         }
                                     }
                                     .padding(.horizontal, 16)
@@ -1905,7 +2023,7 @@ struct DownloadsView: View {
                     VStack(spacing: 12) {
                         HStack {
                             Image(systemName: vm.offline.isUnmetered ? "wifi" : "antenna.radiowaves.left.and.right")
-                                .foregroundStyle(vm.offline.isUnmetered ? Color.green : Color.orange)
+                                .foregroundStyle(vm.offline.isUnmetered ? Color.green : PfColors.accent)
                             Text(vm.offline.isUnmetered ? "Безлимитная сеть / Wi-Fi" : "Мобильная сеть (ограничено)")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
@@ -2277,6 +2395,22 @@ struct DetailView: View {
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(PfColors.textSecondary)
                             }
+                        } else if let encodedUid = item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                                  let shareUrl = URL(string: "https://kino.gamepander.ru/watch/\(encodedUid)") {
+                            ShareLink(item: shareUrl) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("Поделиться")
+                                        .font(.system(size: 13, weight: .bold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Color.white.opacity(0.11)))
+                                .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -2314,7 +2448,7 @@ struct DetailView: View {
                                             BadgeText(text: item.yearText, color: Color.white.opacity(0.5))
                                         }
                                         if item.numericRating > 0.0 {
-                                            BadgeText(text: "★ \(item.ratingText)", color: .orange)
+                                            BadgeText(text: "★ \(item.ratingText)", color: PfColors.accent)
                                         }
                                         if !vm.detailFastDubBadge.isEmpty {
                                             BadgeText(text: "RU · \(vm.detailFastDubBadge)", color: .green)
@@ -2361,12 +2495,13 @@ struct DetailView: View {
                                                 Button {
                                                     vm.updateItemListEntry(item, score: sc)
                                                 } label: {
-                                                    Label("★ \(sc)", systemImage: curListSc == sc ? "checkmark" : "star")
+                                                    Label("\(sc) / 10", systemImage: curListSc == sc ? "checkmark" : "star.fill")
                                                 }
                                             }
                                         } label: {
                                             FilterChip(
-                                                title: curListSc > 0 ? "★ \(curListSc) / 10" : "Оценить ★",
+                                                title: curListSc > 0 ? "\(curListSc) / 10" : "Оценить",
+                                                icon: "star.fill",
                                                 active: curListSc > 0
                                             ) {}
                                             .allowsHitTesting(false)
@@ -2382,8 +2517,8 @@ struct DetailView: View {
                                 let curTags = vm.detailExtras?.user_reaction?.tags ?? vm.detailListEntry?.reaction_tags ?? []
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
-                                        ForEach([("love", "🔥 Превосходно"), ("like", "👍 Нравится"), ("dislike", "👎 Не моё")], id: \.0) { rk, rl in
-                                            FilterChip(title: rl, active: curReact == rk) {
+                                        ForEach([("love", "Превосходно", "flame.fill"), ("like", "Нравится", "hand.thumbsup.fill"), ("dislike", "Не моё", "hand.thumbsdown.fill")], id: \.0) { rk, rl, ri in
+                                            FilterChip(title: rl, icon: ri, active: curReact == rk) {
                                                 vm.reactToTitle(item, reaction: curReact == rk ? "" : rk, tags: curTags)
                                             }
                                         }
@@ -2483,11 +2618,13 @@ struct DetailView: View {
                                         GlassPillButton(title: "Трейлер", icon: "film.fill") {
                                             vm.playTrailer(item)
                                         }
-                                        GlassPillButton(title: "На ТВ", icon: "tv") {
-                                            vm.sendToTv(item)
+                                        if !vm.detailUnreleased {
+                                            GlassPillButton(title: "На ТВ", icon: "tv") {
+                                                vm.sendToTv(item)
+                                            }
                                         }
                                         if vm.gpuOnline {
-                                            FilterChip(title: vm.rx9070AutoEnabled ? "⚡ PanderVision 4K: Вкл" : "PanderVision: Выкл", active: vm.rx9070AutoEnabled) {
+                                            FilterChip(title: vm.rx9070AutoEnabled ? "PanderVision 4K: Вкл" : "PanderVision: Выкл", icon: "bolt.fill", active: vm.rx9070AutoEnabled) {
                                                 vm.setRx9070Auto(!vm.rx9070AutoEnabled)
                                             }
                                         }
@@ -2522,7 +2659,7 @@ struct DetailView: View {
                                     if (item.local_id ?? "").isEmpty {
                                         let hasHdAlert = vm.hdAlerts.contains(item.stableUid)
                                         GlassPillButton(
-                                            title: hasHdAlert ? "Жду HD ✓" : "Уведомить о HD",
+                                            title: hasHdAlert ? "Жду HD" : "Уведомить о HD",
                                             icon: hasHdAlert ? "bell.fill" : "bell",
                                             primary: hasHdAlert
                                         ) {
@@ -2637,9 +2774,9 @@ struct DetailView: View {
                     if vm.detailUnreleased {
                         LiquidGlassCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("⏳ Тайтл ещё не вышел")
+                                Label("Тайтл ещё не вышел", systemImage: "hourglass")
                                     .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(Color(red: 0.99, green: 0.90, blue: 0.54))
+                                    .foregroundStyle(PfColors.accent)
                                 Text(vm.detailUnreleasedReason.isEmpty ? "Релиз ожидается позже. Нажмите «Уведомить о HD», чтобы получить уведомление сразу после выхода." : vm.detailUnreleasedReason)
                                     .font(.system(size: 13))
                                     .foregroundStyle(PfColors.textSecondary)
@@ -2651,7 +2788,8 @@ struct DetailView: View {
                         studiosAndEpisodesCardView
                     }
 
-                    // Opened Torrent Pack Files
+                    // Opened Torrent Pack Files & Torrents List Card (hidden when unreleased)
+                    if !vm.detailUnreleased {
                     if let pack = vm.detailPack, !pack.files.isEmpty {
                         packSectionView(pack)
                     }
@@ -2740,19 +2878,19 @@ struct DetailView: View {
                                                     }
                                                     let codecHay = "\(rel.title) \(rel.quality ?? "") \((rel.voices ?? []).joined(separator: " "))"
                                                     if codecHay.range(of: "\\b(dv|dolby\\s*vision|dovi|hdr10\\+?|hlg)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "HDR/DV · PanderVision", color: .orange)
+                                                        BadgeText(text: "HDR/DV · PanderVision", color: PfColors.accent)
                                                     } else if codecHay.range(of: "\\b(10[\\s._-]?bit|hi10p?|hevc|x265|h\\.?265)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "HEVC · PanderVision", color: .orange)
+                                                        BadgeText(text: "HEVC · PanderVision", color: PfColors.accent)
                                                     } else if codecHay.range(of: "\\b(ac3|eac3|ddp|dts|truehd|atmos)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-                                                        BadgeText(text: "AC3/DTS · PanderVision", color: .orange)
+                                                        BadgeText(text: "AC3/DTS · PanderVision", color: PfColors.accent)
                                                     }
                                                     if let er = rel.ep_range_label, !er.isEmpty {
                                                         let nextEp = vm.detailNextUnwatchedEp ?? 0
                                                         let isNext = nextEp > 0 && (rel.ep_range?.count ?? 0) == 2 && nextEp >= (rel.ep_range?[0] ?? 0) && nextEp <= (rel.ep_range?[1] ?? 0)
-                                                        BadgeText(text: isNext ? "▶ \(er)" : er, color: isNext ? .green : Color.purple)
+                                                        BadgeText(text: isNext ? "След. \(er)" : er, color: isNext ? .green : Color.purple)
                                                     }
                                                     if let s = rel.seeders {
-                                                        BadgeText(text: "▲ \(s)", color: s > 5 ? .green : .orange)
+                                                        BadgeText(text: "Сиды: \(s)", color: s > 5 ? .green : PfColors.accent)
                                                     }
                                                     if let sz = rel.size, sz > 0 {
                                                         Text(formatBytesShort(sz))
@@ -2769,7 +2907,7 @@ struct DetailView: View {
                                                 if (rel.audio_preview?.isEmpty == false) || (rel.subs_preview?.isEmpty == false) {
                                                     HStack(spacing: 6) {
                                                         if let ap = rel.audio_preview, !ap.isEmpty {
-                                                            BadgeText(text: "♫ \(ap.prefix(3).joined(separator: " · "))", color: PfColors.accent)
+                                                            BadgeText(text: ap.prefix(3).joined(separator: " · "), color: PfColors.accent)
                                                         }
                                                         if let sp = rel.subs_preview, !sp.isEmpty {
                                                             BadgeText(text: "CC \(sp.prefix(2).joined(separator: ", "))", color: .mint)
@@ -2832,6 +2970,7 @@ struct DetailView: View {
                         .padding(14)
                     }
                     .padding(.horizontal, 16)
+                    }
 
                     charactersAndGallerySection
 
@@ -2893,7 +3032,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     if !vm.detailSelectedEmbedStudio.isEmpty {
-                        Text("🌐 \(vm.detailSelectedEmbedStudio)")
+                        Label(vm.detailSelectedEmbedStudio, systemImage: "globe")
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(.white)
                     } else if !vm.detailSelectedStudioVoice.isEmpty {
@@ -2938,7 +3077,7 @@ struct DetailView: View {
                         HStack(spacing: 6) {
                             ForEach(Array(voicesPool.enumerated()), id: \.offset) { _, v in
                                 let isAct = vm.detailSelectedEmbedStudio.isEmpty && vm.detailSelectedStudioVoice.isEmpty && ((ani != nil) && ((v.alias == ani?.alias && !(v.alias ?? "").isEmpty) || (v.name == ani?.name)))
-                                FilterChip(title: "⚡ \((v.name ?? "Озвучка")) (\(v.episodes.count))", active: isAct) {
+                                FilterChip(title: "\((v.name ?? "Озвучка")) (\(v.episodes.count))", icon: "bolt.fill", active: isAct) {
                                     vm.selectAnimeVoice(v)
                                 }
                             }
@@ -2956,7 +3095,7 @@ struct DetailView: View {
 
                 if !embedStudios.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("🌐 Сторонние плееры (Kodik · \(embedStudios.count) озвучек / субтитров):")
+                        Label("Сторонние плееры (Kodik · \(embedStudios.count) озвучек / субтитров):", systemImage: "globe")
                             .font(.system(size: 12))
                             .foregroundStyle(PfColors.textSecondary)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -2964,7 +3103,7 @@ struct DetailView: View {
                                 ForEach(Array(embedStudios.enumerated()), id: \.offset) { _, st in
                                     let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
                                     let isAct = vm.detailSelectedEmbedStudio.caseInsensitiveCompare(stName) == .orderedSame
-                                    FilterChip(title: "🎬 \(stName)", active: isAct) {
+                                    FilterChip(title: stName, icon: "film", active: isAct) {
                                         vm.selectEmbedStudio(stName)
                                     }
                                 }
@@ -3389,8 +3528,8 @@ struct DetailView: View {
                     .padding(9)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 HStack(spacing: 8) {
-                    FilterChip(title: revSpoiler ? "✓ Спойлер" : "Спойлер", active: revSpoiler) { revSpoiler.toggle() }
-                    FilterChip(title: revScore > 0 ? "★ \(revScore)" : "Оценка: —", active: revScore > 0) {
+                    FilterChip(title: "Спойлер", icon: revSpoiler ? "checkmark" : "eye.slash", active: revSpoiler) { revSpoiler.toggle() }
+                    FilterChip(title: revScore > 0 ? "\(revScore)" : "Оценка", icon: "star.fill", active: revScore > 0) {
                         revScore = revScore >= 10 ? 0 : (revScore + 1)
                     }
                     Spacer()
@@ -3432,7 +3571,7 @@ struct DetailView: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(isSp ? .yellow : .white.opacity(0.88))
                                 .onTapGesture { if isSp { revealedSpoilerIds.insert(rv.id) } }
-                            FilterChip(title: "👍 Полезно (\(rv.helpful_count ?? 0))", active: rv.helpful_by_me ?? false) {
+                            FilterChip(title: "Полезно (\(rv.helpful_count ?? 0))", icon: "hand.thumbsup.fill", active: rv.helpful_by_me ?? false) {
                                 vm.toggleReviewHelpful(uid: item.stableUid, id: rv.id)
                             }
                         }
@@ -3473,17 +3612,24 @@ struct DetailView: View {
 
 struct FilterChip: View {
     let title: String
+    var icon: String? = nil
     let active: Bool
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08)))
-                .overlay(Capsule().stroke(active ? Color.white.opacity(0.4) : PfColors.glassBorder, lineWidth: 0.8))
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08)))
+            .overlay(Capsule().stroke(active ? Color.white.opacity(0.4) : PfColors.glassBorder, lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
@@ -3537,9 +3683,9 @@ struct EmbedPlayerView: View {
 
     private var aiLabel: String {
         switch aiMode {
-        case "anime4k": return "✨ Яркий"
-        case "kino": return "✨ Кино+"
-        default: return "✨ Картинка"
+        case "anime4k": return "Anime4K"
+        case "kino": return "Кино+"
+        default: return "Картинка"
         }
     }
 
@@ -3585,7 +3731,7 @@ struct EmbedPlayerView: View {
                         default: aiMode = "off"
                         }
                     } label: {
-                        Text(aiLabel)
+                        Label(aiLabel, systemImage: "wand.and.stars")
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -3741,9 +3887,11 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
             self.onProgress = onProgress
             self.onEnded = onEnded
             self.allowedHosts = [
-                "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc",
+                "kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc", "kodik.online",
                 "aniqit.com", "aniboom.one", "sovetromantica.com", "sibnet.ru",
-                "vk.com", "vkvideo.ru", "kino.gamepander.ru", serverHost
+                "vk.com", "vkvideo.ru", "rutube.ru", "youtube.com", "youtu.be",
+                "collaps.org", "collaps.cc", "alloha.tv", "vibix.org",
+                "kino.gamepander.ru", serverHost
             ]
         }
 
@@ -3769,6 +3917,7 @@ private struct EmbedWebRepresentable: UIViewRepresentable {
             }
             if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame?.isMainFrame == true {
                 let ok = allowedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
+                    || ["collaps", "alloha", "vibix", "kodik"].contains { host.contains($0) }
                 decisionHandler(ok ? .allow : .cancel)
                 return
             }
@@ -3794,9 +3943,13 @@ private struct RemoteControlSheet: View {
                                 if let sub = rs.subtitle, !sub.isEmpty {
                                     Text(sub).font(.system(size: 13)).foregroundStyle(PfColors.textSecondary)
                                 }
-                                Text("\((rs.paused == true) ? "⏸ Пауза" : "▶ Играет") · \(formatSecondsClock(rs.position_sec ?? 0)) / \(formatSecondsClock(rs.duration_sec ?? 0))")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(PfColors.accent)
+                                HStack(spacing: 5) {
+                                    Image(systemName: (rs.paused == true) ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 11))
+                                    Text("\((rs.paused == true) ? "Пауза" : "Играет") · \(formatSecondsClock(rs.position_sec ?? 0)) / \(formatSecondsClock(rs.duration_sec ?? 0))")
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(PfColors.accent)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
@@ -3875,8 +4028,8 @@ private struct RouletteAndSwipeSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
-                        FilterChip(title: "🎲 Умная рулетка", active: tab == "roulette") { tab = "roulette" }
-                        FilterChip(title: "🔥 Swipe Match", active: tab == "swipe") { tab = "swipe" }
+                        FilterChip(title: "Умная рулетка", icon: "dice.fill", active: tab == "roulette") { tab = "roulette" }
+                        FilterChip(title: "Swipe Match", icon: "flame.fill", active: tab == "swipe") { tab = "swipe" }
                     }
                     if tab == "roulette" {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -3891,7 +4044,7 @@ private struct RouletteAndSwipeSheet: View {
                         }
                         HStack(spacing: 6) {
                             ForEach([0.0, 7.0, 8.0], id: \.self) { mr in
-                                FilterChip(title: mr > 0 ? "★ \(Int(mr))+" : "Любой ★", active: rMinRate == mr) { rMinRate = mr }
+                                FilterChip(title: mr > 0 ? "\(Int(mr))+" : "Любой", icon: "star.fill", active: rMinRate == mr) { rMinRate = mr }
                             }
                         }
                         TextField("Жанр (необязательно)", text: $rGenre)
@@ -3930,7 +4083,7 @@ private struct RouletteAndSwipeSheet: View {
                                 .font(.headline)
                                 .foregroundStyle(.white)
                             if let match = sw.matches?.last {
-                                GlassPillButton(title: "🎉 Матч: \(match.displayTitle) — Открыть", icon: "play.fill") {
+                                GlassPillButton(title: "Матч: \(match.displayTitle) — Открыть", icon: "sparkles", primary: true) {
                                     dismiss()
                                     vm.openDetail(match)
                                 }
@@ -3940,10 +4093,10 @@ private struct RouletteAndSwipeSheet: View {
                                     .font(.title3.bold())
                                     .foregroundStyle(.white)
                                 HStack(spacing: 12) {
-                                    GlassPillButton(title: "✕ Пропуск", icon: "xmark") {
+                                    GlassPillButton(title: "Пропуск", icon: "xmark") {
                                         vm.voteSwipe(code: sw.code ?? "", item: cur, like: false)
                                     }
-                                    GlassPillButton(title: "♥ Хочу", icon: "heart.fill") {
+                                    GlassPillButton(title: "Хочу", icon: "heart.fill", primary: true) {
                                         vm.voteSwipe(code: sw.code ?? "", item: cur, like: true)
                                     }
                                     IconCircleButton(icon: "arrow.clockwise") {

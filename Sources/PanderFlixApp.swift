@@ -15,6 +15,9 @@ struct PanderFlixApp: App {
             RootContentView()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    vm.handleIncomingUrl(url)
+                }
         }
     }
 }

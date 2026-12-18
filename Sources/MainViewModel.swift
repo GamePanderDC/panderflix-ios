@@ -149,7 +149,12 @@ final class MainViewModel: ObservableObject {
     @Published var subFontSize: Double = 17.0
     @Published var subBgAlpha: Double = 0.55
     @Published var subColorHex: String = "#FFFFFF"
+    @Published var ambientLightMode: String = "vivid"
+    @Published var showRemainingTime: Bool = false
+    @Published var audioBoostEnabled: Bool = false
     @Published var onlineGpuUpgrading: Bool = false
+    var pendingDeepLinkUid: String? = nil
+    var pendingDeepLinkStartSec: Double? = nil
     @Published var availableIosUpdate: AppIosUpdateInfo? = nil
     @Published var homeCategoryHideWatched: Bool = false
     @Published var homeCategoryMood: String = ""
@@ -211,6 +216,9 @@ final class MainViewModel: ObservableObject {
         self.subFontSize = store.subFontSize
         self.subBgAlpha = store.subBgAlpha
         self.subColorHex = store.subColorHex
+        self.ambientLightMode = store.ambientLightMode
+        self.showRemainingTime = store.showRemainingTime
+        self.audioBoostEnabled = store.audioBoostEnabled
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
 
@@ -717,16 +725,23 @@ final class MainViewModel: ObservableObject {
                 }
             }
 
-            // 4. Fast sources lookup (AniLiberty + Kodik Embed for anime, movies, series)
+            // 4. Fast sources lookup (AniLiberty + Kodik Embed) followed by Torrents unless unreleased
             if (item.local_id ?? "").isEmpty {
                 Task {
+                    var isUnreleasedTitle = false
                     do {
                         let fast = try await api.fetchSources(item, mode: "fast")
                         guard activeDetailItem?.stableUid == targetUid else { return }
                         detailLoadingFast = false
-                        detailUnreleased = fast.unreleased == true
+                        isUnreleasedTitle = fast.unreleased == true
+                        detailUnreleased = isUnreleasedTitle
                         detailUnreleasedReason = fast.unreleased_reason ?? ""
                         detailFastDubBadge = fast.fast_dub_badge ?? ""
+                        if isUnreleasedTitle {
+                            detailLoadingTorrents = false
+                            detailTorrents = []
+                            return
+                        }
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
                         detailEmbedPack = fast.embed_players
@@ -775,26 +790,46 @@ final class MainViewModel: ObservableObject {
                             detailLoadingFast = false
                         }
                     }
-                }
-            }
 
-            // 5. Torrents lookup (non-blocking)
-            Task {
-                detailLoadingTorrents = true
-                do {
-                    let allSrc = try await api.fetchSources(item, mode: "torrents")
-                    guard activeDetailItem?.stableUid == targetUid else { return }
-                    detailLoadingTorrents = false
-                    detailTorrents = allSrc.torrents ?? []
-                    detailNextUnwatchedEp = allSrc.next_unwatched_ep
-                    if detailAni == nil, let a = allSrc.aniliberty {
-                        detailAni = a
+                    // 5. Torrents lookup (skipped when unreleased)
+                    guard !isUnreleasedTitle, activeDetailItem?.stableUid == targetUid, !detailUnreleased else {
+                        if activeDetailItem?.stableUid == targetUid {
+                            detailLoadingTorrents = false
+                        }
+                        return
                     }
-                } catch {
-                    if activeDetailItem?.stableUid == targetUid {
+                    detailLoadingTorrents = true
+                    do {
+                        let allSrc = try await api.fetchSources(item, mode: "torrents")
+                        guard activeDetailItem?.stableUid == targetUid, !detailUnreleased else { return }
                         detailLoadingTorrents = false
-                        if item.type != "anime" || detailAni == nil {
-                            showToast("Не удалось загрузить раздачи: \(error.localizedDescription)")
+                        detailTorrents = allSrc.torrents ?? []
+                        detailNextUnwatchedEp = allSrc.next_unwatched_ep
+                        if detailAni == nil, let a = allSrc.aniliberty {
+                            detailAni = a
+                        }
+                    } catch {
+                        if activeDetailItem?.stableUid == targetUid {
+                            detailLoadingTorrents = false
+                            if item.type != "anime" || detailAni == nil {
+                                showToast("Не удалось загрузить раздачи: \(error.localizedDescription)")
+                            }
+                        }
+                    }
+                }
+            } else if item.type != "anime" {
+                // Local non-anime item: still allow optional torrents lookup
+                Task {
+                    detailLoadingTorrents = true
+                    do {
+                        let allSrc = try await api.fetchSources(item, mode: "torrents")
+                        guard activeDetailItem?.stableUid == targetUid, !detailUnreleased else { return }
+                        detailLoadingTorrents = false
+                        detailTorrents = allSrc.torrents ?? []
+                        detailNextUnwatchedEp = allSrc.next_unwatched_ep
+                    } catch {
+                        if activeDetailItem?.stableUid == targetUid {
+                            detailLoadingTorrents = false
                         }
                     }
                 }
@@ -962,11 +997,138 @@ final class MainViewModel: ObservableObject {
         }
         aiUpscaleMode = next
         store.aiUpscaleMode = next
-        switch next {
-        case "anime4k": showToast("✨ 4K AI: Anime4K (линии и чёткость)")
-        case "kino": showToast("✨ 4K AI: Кино+ (CAS детализация)")
-        default: showToast("4K AI: Выкл")
+        showToast("Улучшение картинки: \(pfHumanizeAiMode(next))")
+    }
+
+    func setAmbientLightMode(_ mode: String) {
+        let clean = ["vivid", "soft", "off"].contains(mode) ? mode : "vivid"
+        ambientLightMode = clean
+        store.ambientLightMode = clean
+        let label = clean == "vivid" ? "Яркий" : (clean == "soft" ? "Мягкий" : "Выкл")
+        showToast("Ambient Light: \(label)")
+    }
+
+    func toggleShowRemainingTime() {
+        showRemainingTime.toggle()
+        store.showRemainingTime = showRemainingTime
+    }
+
+    func toggleAudioBoost() {
+        audioBoostEnabled.toggle()
+        store.audioBoostEnabled = audioBoostEnabled
+        showToast(audioBoostEnabled ? "Усиление диалогов: Вкл" : "Усиление диалогов: Выкл")
+    }
+
+    func manualMarkShikiEpisode(item: CatalogItem, episodeNum: Int) {
+        let shikiId = item.shikiIdText.isEmpty ? detailResolvedShikiId : item.shikiIdText
+        guard !shikiId.isEmpty, episodeNum > 0 else { return }
+        let markKey = "\(shikiId):\(episodeNum)"
+        shikiMarkedKeys.insert(markKey)
+        markEpisodeWatched(item, epNum: episodeNum, watched: true)
+        Task {
+            await api.markShikiEpisode(shikiId: shikiId, episode: episodeNum, title: item.displayTitle)
+            showToast("Отмечено на Shikimori: серия \(episodeNum)")
         }
+    }
+
+    func handleIncomingUrl(_ url: URL) {
+        var uid = ""
+        var startSec: Double? = nil
+
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if let tVal = comps.queryItems?.first(where: { $0.name == "t" })?.value,
+               let sec = Double(tVal), sec > 0 {
+                startSec = sec
+            }
+            if url.scheme?.lowercased() == "panderflix" {
+                let host = (url.host ?? "").lowercased()
+                let pathParts = url.pathComponents.filter { $0 != "/" }
+                if host == "watch", let first = pathParts.first {
+                    uid = first
+                } else if pathParts.count >= 2 && pathParts[0].lowercased() == "watch" {
+                    uid = pathParts[1]
+                }
+            } else {
+                let pathParts = url.pathComponents.filter { $0 != "/" }
+                if let idx = pathParts.firstIndex(where: { $0.lowercased() == "watch" }), idx + 1 < pathParts.count {
+                    uid = pathParts[idx + 1]
+                } else if let frag = comps.fragment, !frag.isEmpty {
+                    let cleanFrag = frag.hasPrefix("/") ? String(frag.dropFirst()) : frag
+                    let fragParts = cleanFrag.split(separator: "?", maxSplits: 1).map(String.init)
+                    if fragParts[0].lowercased().hasPrefix("watch/") {
+                        uid = String(fragParts[0].dropFirst("watch/".count))
+                    }
+                    if fragParts.count > 1, startSec == nil {
+                        for kv in fragParts[1].split(separator: "&") {
+                            let pair = kv.split(separator: "=", maxSplits: 1).map(String.init)
+                            if pair.count == 2 && pair[0] == "t", let sec = Double(pair[1]), sec > 0 {
+                                startSec = sec
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        uid = (uid.removingPercentEncoding ?? uid).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !uid.isEmpty else { return }
+
+        pendingDeepLinkUid = uid
+        pendingDeepLinkStartSec = startSec
+
+        let pools: [CatalogItem] = homeSections.flatMap(\.items)
+            + localItems
+            + favorites
+            + continueItems.compactMap(\.item)
+            + homeDiscoverItems
+            + homeCategoryItems
+            + searchResults
+
+        if let found = pools.first(where: { $0.stableUid == uid || $0.uid == uid || $0.id == uid }) {
+            openDetail(found)
+            return
+        }
+
+        let synthetic = synthesizeCatalogItem(fromUid: uid)
+        openDetail(synthetic)
+        Task {
+            if let remote = await api.fetchTitleByUid(uid: uid),
+               activeDetailItem?.stableUid == synthetic.stableUid {
+                activeDetailItem = remote
+            }
+        }
+    }
+
+    private func synthesizeCatalogItem(fromUid uid: String) -> CatalogItem {
+        let parts = uid.split(separator: ":").map(String.init)
+        if uid.hasPrefix("local:"), parts.count >= 2 {
+            let lid = String(uid.dropFirst("local:".count))
+            return CatalogItem(uid: uid, id: lid, type: "movie", title: "Загрузка…", local_id: lid)
+        }
+        if uid.hasPrefix("shiki:"), parts.count >= 2 {
+            let sid = parts[1]
+            return CatalogItem(uid: uid, id: uid, type: "anime", title: "Аниме #\(sid)", shiki_id: FlexString(sid))
+        }
+        if uid.hasPrefix("tmdb:"), parts.count >= 3 {
+            let kind = parts[1].lowercased()
+            let tid = parts[2]
+            let mappedType = (kind == "tv" || kind == "series") ? "series" : "movie"
+            return CatalogItem(uid: uid, id: uid, type: mappedType, title: mappedType == "series" ? "Сериал" : "Фильм", tmdb_id: FlexString(tid))
+        }
+        if uid.hasPrefix("imdb:"), parts.count >= 2 {
+            return CatalogItem(uid: uid, id: uid, type: "movie", title: "Тайтл", imdb_id: parts[1])
+        }
+        return CatalogItem(uid: uid, id: uid, type: "movie", title: uid)
+    }
+
+    private func consumeDeepLinkStartSec(for item: CatalogItem, fallback: Double) -> Double {
+        if fallback > 0.0 { return fallback }
+        if pendingDeepLinkUid == item.stableUid, let t = pendingDeepLinkStartSec, t > 0.0 {
+            pendingDeepLinkUid = nil
+            pendingDeepLinkStartSec = nil
+            return t
+        }
+        return fallback
     }
 
     func detectIsAnime(_ item: CatalogItem, studio: String = "", provider: String = "") -> Bool {
@@ -1043,12 +1205,14 @@ final class MainViewModel: ObservableObject {
 
     func quickPlaySmart(_ item: CatalogItem) {
         if startingPlay { return }
+        let matchesDetail = (activeDetailItem?.stableUid == item.stableUid)
+        let dlStart = consumeDeepLinkStartSec(for: item, fallback: 0.0)
         let savedSrc = titleSources[item.stableUid]
         if let lid = item.local_id, !lid.isEmpty, savedSrc?.mode == "local" {
-            if let first = detailLocalEpisodes.first {
-                playLocalItem(item, playId: first.id, subtitle: "Серия \(first.IndexNumber ?? 1)", episodeNum: first.IndexNumber ?? 1, allEpisodes: detailLocalEpisodes, epIndex: 0)
+            if matchesDetail, item.type != "movie", let first = detailLocalEpisodes.first {
+                playLocalItem(item, playId: first.id, subtitle: "Серия \(first.IndexNumber ?? 1)", episodeNum: first.IndexNumber ?? 1, allEpisodes: detailLocalEpisodes, epIndex: 0, resumeSec: dlStart)
             } else {
-                playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
+                playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil, resumeSec: dlStart)
             }
             return
         }
@@ -1064,33 +1228,33 @@ final class MainViewModel: ObservableObject {
                     }
                 case "local":
                     if let lid = item.local_id, !lid.isEmpty {
-                        playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
+                        playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil, resumeSec: dlStart)
                         return
                     }
                 case "embed":
-                    let pack = qp.embed_players ?? detailEmbedPack
-                    if let p = pack { detailEmbedPack = p }
+                    let pack = qp.embed_players ?? (matchesDetail ? detailEmbedPack : nil)
+                    if matchesDetail, let p = pack { detailEmbedPack = p }
                     let stName = (qp.studio?.isEmpty == false ? qp.studio! : nil) ?? pack?.studios?.first?.team ?? pack?.studios?.first?.player ?? "Kodik"
                     let eps = pack?.studio_episodes?[stName] ?? pack?.episodes ?? []
                     if let resolved = qp.resolved_stream, !eps.isEmpty {
                         let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
-                        launchResolvedEmbedStream(item: item, studio: stName, epIndex: idx, episodes: eps, resolved: resolved, pack: pack, resumeSec: 0.0)
+                        launchResolvedEmbedStream(item: item, studio: stName, epIndex: idx, episodes: eps, resolved: resolved, pack: pack, resumeSec: dlStart)
                         return
                     } else if !eps.isEmpty {
                         let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
-                        playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps)
+                        playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps, resumeSec: dlStart)
                         return
                     }
                 case "aniliberty":
                     if let ani = qp.aniliberty, !ani.episodes.isEmpty {
-                        detailAni = ani
+                        if matchesDetail { detailAni = ani }
                         let idx = min(max(0, qp.ep_index ?? 0), ani.episodes.count - 1)
-                        playAniLiberty(item, src: ani, index: idx)
+                        playAniLiberty(item, src: ani, index: idx, resumeSec: dlStart)
                         return
                     }
                 case "torrent":
                     if let h = qp.hash, !h.isEmpty, let f = qp.file {
-                        await startTorrentPlayback(item: item, hash: h, files: qp.files ?? [f], file: f, quality: defaultTranscodeProfile, torrentMeta: qp.release)
+                        await startTorrentPlayback(item: item, hash: h, files: qp.files ?? [f], file: f, seekSec: dlStart, quality: defaultTranscodeProfile, torrentMeta: qp.release)
                         return
                     }
                 default:
@@ -1098,17 +1262,21 @@ final class MainViewModel: ObservableObject {
                 }
             }
             startingPlay = false
+            guard activeDetailItem?.stableUid == item.stableUid else {
+                openDetail(item)
+                return
+            }
             if savedSrc?.mode == "embed", let pack = detailEmbedPack, let studios = pack.studios, !studios.isEmpty {
                 let stName = (savedSrc?.studio?.isEmpty == false ? savedSrc!.studio! : nil) ?? studios.first?.team ?? "Kodik"
                 let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
                 if !eps.isEmpty {
-                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps, resumeSec: dlStart)
                     return
                 }
             }
             if let ani = detailAni, !ani.episodes.isEmpty {
                 let idx = ani.episodes.firstIndex(where: { !isEpisodeWatched(item, epNum: $0.ordinal) }) ?? 0
-                playAniLiberty(item, src: ani, index: idx)
+                playAniLiberty(item, src: ani, index: idx, resumeSec: dlStart)
                 return
             }
             if !detailTorrents.isEmpty {
@@ -1119,7 +1287,7 @@ final class MainViewModel: ObservableObject {
                 let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
                 let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
                 if !eps.isEmpty {
-                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps)
+                    playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps, resumeSec: dlStart)
                     return
                 }
             }
@@ -1457,7 +1625,7 @@ final class MainViewModel: ObservableObject {
             if !isSelf, let txt = m.text, !txt.isEmpty {
                 partyChatUnreadCount += 1
                 partyMiniChatMessages = Array((partyMiniChatMessages + [m]).suffix(3))
-                showToast("💬 \(senderName): \(txt)")
+                showToast("\(senderName): \(txt)")
             }
         }
     }
@@ -1747,11 +1915,13 @@ final class MainViewModel: ObservableObject {
     }
 
     func downloadEmbedEpisode(_ item: CatalogItem, studio: String, ep: EmbedEpisodeInfo, index: Int, rx9070_4k: Bool = false) {
-        let ord = ep.ordinal ?? (index + 1)
+        let isMovie = (item.type == "movie")
+        let ord = isMovie ? 0 : (ep.ordinal ?? (index + 1))
         let isAni = detectIsAnime(item, studio: studio)
         let q = rx9070_4k ? store.onlineGpuQuality(isAnime: isAni) : ""
         let dlId = "emb:\(item.stableUid):\(ep.id):\(studio):\(rx9070_4k ? "gpu4k" : "raw")"
-        let subLbl = (item.type == "movie" ? studio : "Серия \(ord) · \(studio)") + (rx9070_4k ? " · 4K" : "")
+        let baseSub = isMovie ? (studio.isEmpty ? item.typeDisplay : studio) : "Серия \(ord) · \(studio)"
+        let subLbl = baseSub + (rx9070_4k ? " · 4K" : "")
         showToast("Поиск потока для загрузки…")
         Task {
             do {
@@ -1789,11 +1959,12 @@ final class MainViewModel: ObservableObject {
 
     func downloadEmbedBatch(_ item: CatalogItem, studio: String, episodes: [EmbedEpisodeInfo], maxCount: Int = 0, rx9070_4k: Bool = false) {
         guard !episodes.isEmpty else { return }
-        let unwatched = episodes.filter { !isEpisodeWatched(item, epNum: $0.ordinal ?? 0) }
+        let isMovie = (item.type == "movie")
+        let unwatched = isMovie ? episodes : episodes.filter { !isEpisodeWatched(item, epNum: $0.ordinal ?? 0) }
         let chosen = maxCount > 0 ? Array((unwatched.isEmpty ? episodes : unwatched).prefix(maxCount)) : episodes
         let isAni = detectIsAnime(item, studio: studio)
         let q = rx9070_4k ? store.onlineGpuQuality(isAnime: isAni) : ""
-        showToast("Очередь загрузки: \(chosen.count) сер.")
+        showToast(isMovie ? "Очередь загрузки…" : "Очередь загрузки: \(chosen.count) сер.")
         Task {
             var count = 0
             for (i, ep) in chosen.enumerated() {
@@ -1804,9 +1975,10 @@ final class MainViewModel: ObservableObject {
                         ?? resolved.streams?.values.first
                         ?? ""
                     if resolved.ok == true, (resolved.stream_type == "hls" || resolved.stream_type == "raw"), !direct.isEmpty {
-                        let ord = ep.ordinal ?? (i + 1)
+                        let ord = isMovie ? 0 : (ep.ordinal ?? (i + 1))
                         let dlId = "emb:\(item.stableUid):\(ep.id):\(studio):\(rx9070_4k ? "gpu4k" : "raw")"
-                        let subLbl = (item.type == "movie" ? studio : "Серия \(ord) · \(studio)") + (rx9070_4k ? " · 4K" : "")
+                        let baseSub = isMovie ? (studio.isEmpty ? item.typeDisplay : studio) : "Серия \(ord) · \(studio)"
+                        let subLbl = baseSub + (rx9070_4k ? " · 4K" : "")
                         if offline.enqueue(
                             id: dlId, groupKey: item.stableUid, uid: item.stableUid,
                             title: item.displayTitle, subtitle: subLbl, type: item.type ?? "movie",
@@ -1816,7 +1988,7 @@ final class MainViewModel: ObservableObject {
                     }
                 }
             }
-            if count > 0 { showToast("Поставлено в загрузку: \(count) сер.") }
+            if count > 0 { showToast(isMovie ? "Поставлено в загрузку" : "Поставлено в загрузку: \(count) сер.") }
         }
     }
 
@@ -1844,6 +2016,9 @@ final class MainViewModel: ObservableObject {
         audioIdx: Int? = nil,
         resumeSec: Double = 0.0
     ) {
+        let effResume = consumeDeepLinkStartSec(for: parentItem, fallback: resumeSec)
+        let isMovie = (parentItem.type == "movie")
+        let safeSub = (isMovie && subtitle.lowercased().hasPrefix("серия")) ? parentItem.typeDisplay : subtitle
         startingPlay = true
         Task {
             do {
@@ -1869,10 +2044,10 @@ final class MainViewModel: ObservableObject {
                     mode: "local",
                     streamUrl: url,
                     title: parentItem.displayTitle,
-                    subtitle: subtitle,
-                    episodeNum: episodeNum,
+                    subtitle: safeSub,
+                    episodeNum: isMovie ? nil : episodeNum,
                     durationSec: dur,
-                    resumePosSec: resumeSec,
+                    resumePosSec: effResume,
                     seekOffsetSec: 0.0,
                     sessionId: "",
                     audioIndex: 0,
@@ -1925,6 +2100,8 @@ final class MainViewModel: ObservableObject {
         episodesOverride: [EmbedEpisodeInfo]? = nil,
         resumeSec: Double = 0.0
     ) {
+        let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
+        let isMovie = (item.type == "movie")
         let pack = detailEmbedPack ?? playerLaunch?.embedPackSnapshot
         let eps = episodesOverride
             ?? pack?.studio_episodes?[studio]
@@ -1932,7 +2109,8 @@ final class MainViewModel: ObservableObject {
             ?? []
         guard index >= 0 && index < eps.count else { return }
         let ep = eps[index]
-        let epNum = ep.ordinal ?? (index + 1)
+        let epNum: Int? = isMovie ? nil : (ep.ordinal ?? (index + 1))
+        let baseSub = isMovie ? (studio.isEmpty ? item.typeDisplay : studio) : "Серия \(epNum ?? 1) · \(studio)"
         startingPlay = true
         Task {
             do {
@@ -1940,7 +2118,7 @@ final class MainViewModel: ObservableObject {
                 if resolved.ok == true && (resolved.stream_type == "hls" || resolved.stream_type == "raw") &&
                     (!(resolved.url ?? "").isEmpty || !(resolved.streams ?? [:]).isEmpty) {
                     startingPlay = false
-                    launchResolvedEmbedStream(item: item, studio: studio, epIndex: index, episodes: eps, resolved: resolved, pack: pack, resumeSec: resumeSec)
+                    launchResolvedEmbedStream(item: item, studio: studio, epIndex: index, episodes: eps, resolved: resolved, pack: pack, resumeSec: effResume)
                     return
                 }
                 if let directUrl = ep.embed_url, !directUrl.isEmpty {
@@ -1950,10 +2128,10 @@ final class MainViewModel: ObservableObject {
                         mode: "embed",
                         streamUrl: directUrl,
                         title: item.displayTitle,
-                        subtitle: (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)",
+                        subtitle: baseSub,
                         episodeNum: epNum,
                         durationSec: resolved.duration ?? 0.0,
-                        resumePosSec: resumeSec,
+                        resumePosSec: effResume,
                         seekOffsetSec: 0.0,
                         sessionId: "",
                         audioIndex: 0,
@@ -1985,8 +2163,8 @@ final class MainViewModel: ObservableObject {
                         embedPackSnapshot: pack,
                         isAnimeContent: detectIsAnime(item, studio: studio, provider: resolved.provider ?? "")
                     )
-                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: resolved.duration ?? 0.0)
-                    activePlaybackPosSec = resumeSec
+                    saveEmbedContinueProgress(launch: launch, posSec: effResume, durSec: resolved.duration ?? 0.0)
+                    activePlaybackPosSec = effResume
                     playerLaunch = launch
                     return
                 }
@@ -1996,11 +2174,12 @@ final class MainViewModel: ObservableObject {
                 let eUrl = best?.embed_url ?? ""
                 let direct = best?.direct_streams?.values.first ?? ""
                 let stLabel = (best?.team?.isEmpty == false) ? (best?.team ?? studio) : studio
+                let resolvedSub = isMovie ? (stLabel.isEmpty ? item.typeDisplay : stLabel) : "Серия \(epNum ?? 1) · \(stLabel)"
                 if !eUrl.isEmpty {
                     if let res2 = try? await resolveEmbedCached(embedUrl: eUrl, epId: ep.id, team: stLabel),
                        res2.ok == true && (res2.stream_type == "hls" || res2.stream_type == "raw") &&
                        (!(res2.url ?? "").isEmpty || !(res2.streams ?? [:]).isEmpty) {
-                        launchResolvedEmbedStream(item: item, studio: stLabel, epIndex: index, episodes: eps, resolved: res2, pack: pack, resumeSec: resumeSec)
+                        launchResolvedEmbedStream(item: item, studio: stLabel, epIndex: index, episodes: eps, resolved: res2, pack: pack, resumeSec: effResume)
                         return
                     }
                     let launch = PlayerLaunch(
@@ -2008,10 +2187,10 @@ final class MainViewModel: ObservableObject {
                         mode: "embed",
                         streamUrl: eUrl,
                         title: item.displayTitle,
-                        subtitle: "Серия \(epNum) · \(stLabel)",
+                        subtitle: resolvedSub,
                         episodeNum: epNum,
                         durationSec: 0.0,
-                        resumePosSec: resumeSec,
+                        resumePosSec: effResume,
                         seekOffsetSec: 0.0,
                         sessionId: "",
                         audioIndex: 0,
@@ -2043,8 +2222,8 @@ final class MainViewModel: ObservableObject {
                         embedPackSnapshot: pack,
                         isAnimeContent: detectIsAnime(item, studio: stLabel)
                     )
-                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
-                    activePlaybackPosSec = resumeSec
+                    saveEmbedContinueProgress(launch: launch, posSec: effResume, durSec: 0.0)
+                    activePlaybackPosSec = effResume
                     playerLaunch = launch
                 } else if !direct.isEmpty {
                     let abs = api.resolveUrl(direct)
@@ -2054,10 +2233,10 @@ final class MainViewModel: ObservableObject {
                         mode: "hls",
                         streamUrl: abs,
                         title: item.displayTitle,
-                        subtitle: "Серия \(epNum) · \(stLabel)",
+                        subtitle: resolvedSub,
                         episodeNum: epNum,
                         durationSec: 0.0,
-                        resumePosSec: resumeSec,
+                        resumePosSec: effResume,
                         seekOffsetSec: 0.0,
                         sessionId: "",
                         audioIndex: 0,
@@ -2091,8 +2270,8 @@ final class MainViewModel: ObservableObject {
                         gpuQuality: store.onlineGpuQuality(isAnime: isAni),
                         isAnimeContent: isAni
                     )
-                    saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: 0.0)
-                    activePlaybackPosSec = resumeSec
+                    saveEmbedContinueProgress(launch: launch, posSec: effResume, durSec: 0.0)
+                    activePlaybackPosSec = effResume
                     playerLaunch = launch
                 } else {
                     showToast(res.error ?? "Сторонний плеер для серии не найден")
@@ -2132,8 +2311,9 @@ final class MainViewModel: ObservableObject {
         pack: EmbedPlayerPack?,
         resumeSec: Double
     ) {
+        let isMovie = (item.type == "movie")
         let ep = (epIndex >= 0 && epIndex < episodes.count) ? episodes[epIndex] : nil
-        let epNum = ep?.ordinal ?? (epIndex + 1)
+        let epNum: Int? = isMovie ? nil : (ep?.ordinal ?? (epIndex + 1))
         let rawUrl = (resolved.url?.isEmpty == false ? resolved.url! : nil)
             ?? resolved.streams?["1080p"]
             ?? resolved.streams?["720p"]
@@ -2148,7 +2328,7 @@ final class MainViewModel: ObservableObject {
             AudioTrackInfo(index: idx, audio_index: idx, codec: nil, language: nil, lang: nil, title: nm, label: nm, channels: 2)
         }
         let gpuQ = store.onlineGpuQuality(isAnime: isAni)
-        let subText = (item.type == "movie") ? studio : "Серия \(epNum) · \(studio)"
+        let subText = isMovie ? (studio.isEmpty ? item.typeDisplay : studio) : "Серия \(epNum ?? 1) · \(studio)"
         let launch = PlayerLaunch(
             item: item,
             mode: "hls",
@@ -2263,7 +2443,7 @@ final class MainViewModel: ObservableObject {
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("PanderVision 4K активен (\(cur.gpuQuality))")
+                showToast("PanderVision активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
                 if !silentIfOffline {
@@ -2332,15 +2512,22 @@ final class MainViewModel: ObservableObject {
 
     func saveEmbedContinueProgress(launch: PlayerLaunch, posSec: Double, durSec: Double) {
         guard launch.mode == "embed" || (launch.mode == "hls" && !launch.embedStudio.isEmpty) else { return }
+        let existing = continueItems.first(where: { $0.uid == launch.item.stableUid })
+        let effDur = durSec > 0.0 ? durSec : (launch.durationSec > 0.0 ? launch.durationSec : (existing?.duration ?? 0.0))
+        if posSec <= 0.0 && effDur <= 0.0 { return }
+        let isMovie = (launch.item.type == "movie")
+        let safeSub = (isMovie && launch.subtitle.lowercased().hasPrefix("серия"))
+            ? (launch.embedStudio.isEmpty ? launch.item.typeDisplay : launch.embedStudio)
+            : launch.subtitle
         let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
         Task {
             await api.saveContinueWatching(
                 item: launch.item,
                 mode: "embed",
-                subtitle: launch.subtitle,
-                episodeNum: launch.episodeNum,
+                subtitle: safeSub,
+                episodeNum: isMovie ? nil : launch.episodeNum,
                 position: max(0.0, posSec),
-                duration: max(0.0, durSec),
+                duration: max(0.0, effDur),
                 embedEpId: epId,
                 embedStudio: launch.embedStudio,
                 embedIndex: launch.embedIndex,
@@ -2354,6 +2541,7 @@ final class MainViewModel: ObservableObject {
 
     func playAniLiberty(_ item: CatalogItem, src: AniLibertySource, index: Int, quality: String? = nil, resumeSec: Double = 0.0) {
         guard index >= 0 && index < src.episodes.count else { return }
+        let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
         let ep = src.episodes[index]
         let q = quality ?? aniQuality
         let url = ep.streams[q] ?? ep.streams["1080p"] ?? ep.streams["720p"] ?? ep.streams.values.first ?? ""
@@ -2363,7 +2551,8 @@ final class MainViewModel: ObservableObject {
         }
         let activeQ = ep.streams.first(where: { $0.value == url })?.key ?? q
         let epTitle = (ep.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let subText = "Серия \(ep.ordinal)" + (epTitle.isEmpty || epTitle.lowercased().contains("серия") ? "" : " · \(epTitle)")
+        let isMovie = (item.type == "movie")
+        let subText = isMovie ? (epTitle.isEmpty ? item.typeDisplay : epTitle) : ("Серия \(ep.ordinal)" + (epTitle.isEmpty || epTitle.lowercased().contains("серия") ? "" : " · \(epTitle)"))
         let gpuQ = store.onlineGpuQuality(isAnime: true)
         let launch = PlayerLaunch(
             item: item,
@@ -2371,9 +2560,9 @@ final class MainViewModel: ObservableObject {
             streamUrl: url,
             title: item.displayTitle,
             subtitle: subText,
-            episodeNum: ep.ordinal,
+            episodeNum: isMovie ? nil : ep.ordinal,
             durationSec: 0.0,
-            resumePosSec: resumeSec,
+            resumePosSec: effResume,
             seekOffsetSec: 0.0,
             sessionId: "",
             audioIndex: 0,
@@ -2404,10 +2593,10 @@ final class MainViewModel: ObservableObject {
             gpuQuality: gpuQ,
             isAnimeContent: true
         )
-        activePlaybackPosSec = resumeSec
+        activePlaybackPosSec = effResume
         playerLaunch = launch
         if rx9070AutoEnabled && gpuOnline {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, silentIfOffline: true)
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: effResume, silentIfOffline: true)
         }
     }
 
@@ -2443,11 +2632,13 @@ final class MainViewModel: ObservableObject {
             effOrigSub = preferOrigSub
         }
         do {
+            let isMovie = (item.type == "movie")
+            let effSeek = consumeDeepLinkStartSec(for: item, fallback: seekSec)
             let st = try await api.startTorrentStream(
                 hash: hash,
                 fileId: file.id,
                 audioIndex: resolvedAudio,
-                seekSec: seekSec,
+                seekSec: effSeek,
                 quality: quality,
                 preferVoice: effVoice,
                 preferOrigSub: effOrigSub,
@@ -2473,11 +2664,11 @@ final class MainViewModel: ObservableObject {
                 mode: "torrent",
                 streamUrl: api.resolveUrl(st.url),
                 title: item.displayTitle,
-                subtitle: file.episode != nil ? "Серия \(file.episode!)" : file.name,
-                episodeNum: file.episode,
+                subtitle: (!isMovie && file.episode != nil) ? "Серия \(file.episode!)" : file.name,
+                episodeNum: isMovie ? nil : file.episode,
                 durationSec: st.duration ?? 0.0,
-                resumePosSec: seekSec,
-                seekOffsetSec: st.seek_offset ?? seekSec,
+                resumePosSec: effSeek,
+                seekOffsetSec: st.seek_offset ?? effSeek,
                 sessionId: st.session_id ?? "",
                 audioIndex: st.audio_index ?? 0,
                 subIndex: subIdx,
@@ -2554,6 +2745,7 @@ final class MainViewModel: ObservableObject {
 
     func resumeContinue(_ cw: ContinueWatchingEntry) {
         let it = cw.item ?? CatalogItem(uid: cw.uid, id: cw.uid, type: "movie", title: cw.resolvedTitle)
+        let isMovie = (it.type == "movie")
         let cwDone = cw.isEpisodeFinished
         let posSec = cwDone ? 0.0 : max(0.0, cw.resolvedPos)
         let pb = cw.playback
@@ -2567,7 +2759,7 @@ final class MainViewModel: ObservableObject {
                         startingPlay = false
                         let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
                         var idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
-                        if cwDone, idx + 1 < ani.episodes.count { idx += 1 }
+                        if cwDone && !isMovie, idx + 1 < ani.episodes.count { idx += 1 }
                         playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                         return
                     }
@@ -2580,7 +2772,7 @@ final class MainViewModel: ObservableObject {
                             let byEpId = (pb?.embed_ep_id ?? 0) > 0 ? eps.firstIndex(where: { $0.id == pb?.embed_ep_id }) : nil
                             let byNum = cw.episode_num.flatMap { epN in eps.firstIndex(where: { $0.ordinal == epN }) }
                             var idx = byEpId ?? byNum ?? min(max(0, pb?.embed_index ?? 0), eps.count - 1)
-                            if cwDone, idx + 1 < eps.count { idx += 1 }
+                            if cwDone && !isMovie, idx + 1 < eps.count { idx += 1 }
                             playEmbedEpisode(it, studio: studio, index: idx, episodesOverride: eps, resumeSec: posSec)
                             return
                         }
@@ -2588,7 +2780,7 @@ final class MainViewModel: ObservableObject {
                 }
                 if let eUrl = pb?.embed_url, !eUrl.isEmpty {
                     let studio = pb?.embed_studio ?? "Kodik"
-                    let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: cw.episode_num ?? 1, name: nil, season: nil, embed_url: eUrl)]
+                    let fallbackEps = [EmbedEpisodeInfo(id: pb?.embed_ep_id ?? 0, number: nil, ordinal: isMovie ? nil : (cw.episode_num ?? 1), name: nil, season: nil, embed_url: eUrl)]
                     if let resolved = try? await api.resolveEmbedStream(embedUrl: eUrl, epId: pb?.embed_ep_id ?? 0, team: studio),
                        resolved.ok == true && (resolved.stream_type == "hls" || resolved.stream_type == "raw") {
                         startingPlay = false
@@ -2596,14 +2788,18 @@ final class MainViewModel: ObservableObject {
                         return
                     }
                     startingPlay = false
+                    let rawSub = (cw.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let safeSub = isMovie
+                        ? (rawSub.isEmpty || rawSub.lowercased().hasPrefix("серия") ? (studio.isEmpty ? it.typeDisplay : studio) : rawSub)
+                        : (rawSub.isEmpty ? "Серия \(cw.episode_num ?? 1)" : rawSub)
                     playerLaunch = PlayerLaunch(
                         item: it,
                         mode: "embed",
                         streamUrl: eUrl,
                         title: it.displayTitle,
-                        subtitle: cw.subtitle ?? "Серия \(cw.episode_num ?? 1)",
-                        episodeNum: cw.episode_num,
-                        durationSec: 0.0,
+                        subtitle: safeSub,
+                        episodeNum: isMovie ? nil : cw.episode_num,
+                        durationSec: cw.duration ?? 0.0,
                         resumePosSec: posSec,
                         seekOffsetSec: 0.0,
                         sessionId: "",
@@ -2649,7 +2845,7 @@ final class MainViewModel: ObservableObject {
                     startingPlay = false
                     let byEpNum = cw.episode_num.flatMap { epN in ani.episodes.firstIndex(where: { $0.ordinal == epN }) }
                     var idx = byEpNum ?? min(max(0, pb?.ani_index ?? 0), ani.episodes.count - 1)
-                    if cwDone, idx + 1 < ani.episodes.count { idx += 1 }
+                    if cwDone && !isMovie, idx + 1 < ani.episodes.count { idx += 1 }
                     playAniLiberty(it, src: ani, index: idx, quality: pb?.ani_quality, resumeSec: posSec)
                 } else {
                     startingPlay = false
@@ -2668,19 +2864,26 @@ final class MainViewModel: ObservableObject {
             }
             startingPlay = true
             Task {
-                if it.type != "movie", let eps = try? await api.fetchLocalEpisodes(seriesId: locId), !eps.isEmpty {
-                    let epIdx = cw.episode_num.flatMap { n in eps.firstIndex(where: { $0.IndexNumber == n }) } ?? 0
+                if !isMovie, let eps = try? await api.fetchLocalEpisodes(seriesId: locId), !eps.isEmpty {
+                    var epIdx = cw.episode_num.flatMap { n in eps.firstIndex(where: { $0.IndexNumber == n }) } ?? 0
+                    if cwDone && (epIdx + 1) < eps.count {
+                        epIdx += 1
+                    }
                     let target = eps[epIdx]
-                    let epSub = (cw.subtitle ?? "").isEmpty ? "Серия \(target.IndexNumber ?? (epIdx + 1))" : cw.subtitle!
-                    playLocalItem(it, playId: target.id, subtitle: epSub, episodeNum: target.IndexNumber, allEpisodes: eps, epIndex: epIdx, resumeSec: posSec)
+                    let targetNum = target.IndexNumber ?? (epIdx + 1)
+                    let defaultSub = (target.ParentIndexNumber != nil ? "S\(target.ParentIndexNumber!)E\(targetNum)" : "Серия \(targetNum)") + ((target.Name?.isEmpty == false) ? " · \(target.Name!)" : "")
+                    let epSub = (!cwDone && !(cw.subtitle ?? "").isEmpty) ? cw.subtitle! : defaultSub
+                    playLocalItem(it, playId: target.id, subtitle: epSub, episodeNum: targetNum, allEpisodes: eps, epIndex: epIdx, resumeSec: posSec)
                 } else {
-                    playLocalItem(it, playId: locId, subtitle: cw.subtitle ?? it.typeDisplay, episodeNum: cw.episode_num, resumeSec: posSec)
+                    let rawSub = (cw.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let safeSub = (rawSub.isEmpty || rawSub.lowercased().hasPrefix("серия")) ? it.typeDisplay : rawSub
+                    playLocalItem(it, playId: locId, subtitle: safeSub, episodeNum: nil, resumeSec: posSec)
                 }
             }
             return
         }
 
-        // Torrent mode: fast hash+fileId or cold magnet/dl fallback
+        // Torrent mode: fast hash+fileId or cold magnet/dl fallback (advances next episode on cwDone and preserves full file list)
         let savedHash = cw.resolvedTorrentHash
         let savedFileId = cw.resolvedTorrentFileId
         let savedName = !(pb?.tor_file_name ?? "").isEmpty ? pb!.tor_file_name! : (cw.subtitle ?? it.displayTitle)
@@ -2695,8 +2898,39 @@ final class MainViewModel: ObservableObject {
 
         startingPlay = true
         Task {
+            // If episode finished on a multi-episode torrent, try opening the torrent pack first so we can advance to the next episode with full file list
+            if cwDone && !isMovie, let meta = relMeta,
+               (!(meta.magnet_url ?? "").isEmpty || !(meta.download_url ?? "").isEmpty),
+               let pack = try? await api.openTorrent(release: meta, item: it), !pack.files.isEmpty {
+                var targetIdx = savedFileId.flatMap { id in pack.files.firstIndex(where: { $0.id == id }) }
+                    ?? pack.files.firstIndex(where: { $0.name == savedName })
+                    ?? cw.episode_num.flatMap { epN in pack.files.firstIndex(where: { $0.episode == epN }) }
+                    ?? 0
+                if (targetIdx + 1) < pack.files.count {
+                    targetIdx += 1
+                }
+                await startTorrentPlayback(item: it, hash: pack.hash, files: pack.files, file: pack.files[targetIdx], audioIdx: pb?.tor_audio_index ?? -1, seekSec: 0.0, torrentMeta: meta)
+                return
+            }
+
             if !savedHash.isEmpty, let fid = savedFileId {
-                let quickFile = TorrentFileEntry(id: fid, name: savedName, path: nil, size: 0, season: nil, episode: cw.episode_num)
+                var knownFiles: [TorrentFileEntry] = []
+                if detailPack?.hash == savedHash, let df = detailPack?.files, !df.isEmpty {
+                    knownFiles = df
+                } else if let meta = relMeta, (!(meta.magnet_url ?? "").isEmpty || !(meta.download_url ?? "").isEmpty),
+                          let pack = try? await api.openTorrent(release: meta, item: it), !pack.files.isEmpty {
+                    knownFiles = pack.files
+                }
+                if cwDone && !isMovie && !knownFiles.isEmpty {
+                    var idx = knownFiles.firstIndex(where: { $0.id == fid })
+                        ?? cw.episode_num.flatMap { epN in knownFiles.firstIndex(where: { $0.episode == epN }) }
+                        ?? 0
+                    if (idx + 1) < knownFiles.count { idx += 1 }
+                    await startTorrentPlayback(item: it, hash: savedHash, files: knownFiles, file: knownFiles[idx], audioIdx: pb?.tor_audio_index ?? -1, seekSec: 0.0, torrentMeta: relMeta)
+                    return
+                }
+                let quickFile = knownFiles.first(where: { $0.id == fid })
+                    ?? TorrentFileEntry(id: fid, name: savedName, path: nil, size: 0, season: nil, episode: isMovie ? nil : cw.episode_num)
                 if let st = try? await api.startTorrentStream(
                     hash: savedHash,
                     fileId: fid,
@@ -2708,13 +2942,17 @@ final class MainViewModel: ObservableObject {
                     fps60: rx9070Fps60
                 ) {
                     startingPlay = false
+                    let rawSub = (cw.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let safeSub = (isMovie && rawSub.lowercased().hasPrefix("серия"))
+                        ? quickFile.name
+                        : (rawSub.isEmpty ? quickFile.name : rawSub)
                     playerLaunch = PlayerLaunch(
                         item: it,
                         mode: "torrent",
                         streamUrl: api.resolveUrl(st.url),
                         title: it.displayTitle,
-                        subtitle: (cw.subtitle ?? "").isEmpty ? quickFile.name : cw.subtitle!,
-                        episodeNum: cw.episode_num,
+                        subtitle: safeSub,
+                        episodeNum: isMovie ? nil : cw.episode_num,
                         durationSec: st.duration ?? 0.0,
                         resumePosSec: posSec,
                         seekOffsetSec: st.seek_offset ?? posSec,
@@ -2727,7 +2965,7 @@ final class MainViewModel: ObservableObject {
                         aniIndex: 0,
                         aniQuality: "1080p",
                         torrentHash: savedHash,
-                        torrentFiles: [quickFile],
+                        torrentFiles: knownFiles.isEmpty ? [quickFile] : knownFiles,
                         torrentFileId: fid,
                         torrentFileName: quickFile.name,
                         torrentMeta: relMeta,
@@ -2749,11 +2987,14 @@ final class MainViewModel: ObservableObject {
 
             if let meta = relMeta, (!(meta.magnet_url ?? "").isEmpty || !(meta.download_url ?? "").isEmpty),
                let pack = try? await api.openTorrent(release: meta, item: it), !pack.files.isEmpty {
-                let target = savedFileId.flatMap { id in pack.files.first(where: { $0.id == id }) }
-                    ?? pack.files.first(where: { $0.name == savedName })
-                    ?? cw.episode_num.flatMap { epN in pack.files.first(where: { $0.episode == epN }) }
-                    ?? pack.files[0]
-                await startTorrentPlayback(item: it, hash: pack.hash, files: pack.files, file: target, audioIdx: pb?.tor_audio_index ?? -1, seekSec: posSec, torrentMeta: meta)
+                var targetIdx = savedFileId.flatMap { id in pack.files.firstIndex(where: { $0.id == id }) }
+                    ?? pack.files.firstIndex(where: { $0.name == savedName })
+                    ?? cw.episode_num.flatMap { epN in pack.files.firstIndex(where: { $0.episode == epN }) }
+                    ?? 0
+                if cwDone && !isMovie && (targetIdx + 1) < pack.files.count {
+                    targetIdx += 1
+                }
+                await startTorrentPlayback(item: it, hash: pack.hash, files: pack.files, file: pack.files[targetIdx], audioIdx: pb?.tor_audio_index ?? -1, seekSec: posSec, torrentMeta: meta)
                 return
             }
 
@@ -2768,17 +3009,22 @@ final class MainViewModel: ObservableObject {
             offline.updateResumePos(launch.offlineId, pos: pos, dur: dur)
             return
         }
-        if launch.mode == "local" || launch.mode == "trailer" || launch.tvChannel != nil || (launch.item.uid ?? "").lowercased().hasPrefix("tv:") || launch.item.type == "tv" {
+        if launch.mode == "trailer" || launch.tvChannel != nil || (launch.item.uid ?? "").lowercased().hasPrefix("tv:") || launch.item.type == "tv" {
             return
         }
+        let isMovie = (launch.item.type == "movie")
+        let safeSub = (isMovie && launch.subtitle.lowercased().hasPrefix("серия"))
+            ? (launch.embedStudio.isEmpty ? launch.item.typeDisplay : launch.embedStudio)
+            : launch.subtitle
+        let effEpNum: Int? = isMovie ? nil : launch.episodeNum
         let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
         let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
         Task {
             await api.saveContinueWatching(
                 item: launch.item,
                 mode: saveMode,
-                subtitle: launch.subtitle,
-                episodeNum: launch.episodeNum,
+                subtitle: safeSub,
+                episodeNum: effEpNum,
                 position: pos,
                 duration: dur,
                 torrentHash: launch.torrentHash,
@@ -2802,14 +3048,17 @@ final class MainViewModel: ObservableObject {
                     await api.markShikiEpisode(shikiId: shikiId, episode: epNum, title: launch.item.displayTitle)
                 }
             }
-            if let epNum = launch.episodeNum, dur > 30, (pos / dur) >= 0.80, !isEpisodeWatched(launch.item, epNum: epNum) {
+            if !isMovie, let epNum = launch.episodeNum, dur > 30, (pos / dur) >= 0.80, !isEpisodeWatched(launch.item, epNum: epNum) {
                 markEpisodeWatched(launch.item, epNum: epNum, watched: true)
             }
         }
     }
 
     func onPlaybackEnded(_ launch: PlayerLaunch) {
-        if let epNum = launch.episodeNum {
+        if launch.tvChannel != nil || launch.mode == "trailer" || launch.item.type == "tv" {
+            return
+        }
+        if launch.item.type != "movie", let epNum = launch.episodeNum {
             markEpisodeWatched(launch.item, epNum: epNum, watched: true)
         }
         if smartAutoDeleteWatched && launch.mode == "offline" && !launch.offlineId.isEmpty {
@@ -3220,12 +3469,16 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    private func fmtTvHm(_ ts: Int64?, fallback: String?) -> String {
-        guard let ts = ts, ts > 0 else { return fallback ?? "" }
+    private static let tvHmFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "ru_RU")
         df.dateFormat = "HH:mm"
-        return df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+        return df
+    }()
+
+    private func fmtTvHm(_ ts: Int64?, fallback: String?) -> String {
+        guard let ts = ts, ts > 0 else { return fallback ?? "" }
+        return Self.tvHmFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }
 
     func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0) {

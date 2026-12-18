@@ -2,7 +2,7 @@ import Foundation
 import Network
 import UserNotifications
 
-private struct BgDownloadMeta {
+private struct BgDownloadMeta: Sendable {
     let dlId: String
     let dst: URL
     let subUrl: String?
@@ -46,6 +46,16 @@ private final class BgTransferRegistry: @unchecked Sendable {
         lastProgTsById[m.dlId] = nowTs
         return m
     }
+
+    func shouldPublishProgress(dlId: String, minInterval: TimeInterval = 1.2) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let nowTs = Date().timeIntervalSince1970
+        let prev = lastProgTsById[dlId] ?? 0.0
+        guard (nowTs - prev) >= minInterval else { return false }
+        lastProgTsById[dlId] = nowTs
+        return true
+    }
 }
 
 @MainActor
@@ -71,12 +81,18 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
-    private var rootDir: URL {
+    nonisolated private static func offlineRootDir() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let dir = docs.appendingPathComponent("PanderFlixOffline", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+
+    nonisolated private static func safeFileName(for id: String) -> String {
+        id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".mp4"
+    }
+
+    private var rootDir: URL { Self.offlineRootDir() }
 
     private var indexUrl: URL { rootDir.appendingPathComponent("index.json") }
 
@@ -149,7 +165,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
             notifAsked = true
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
-        let safeName = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".mp4"
+        let safeName = Self.safeFileName(for: id)
         let waitWifi = api.store.wifiOnlyDownloads && !isUnmetered
         let item = OfflineDownloadItem(
             id: id,
@@ -317,6 +333,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
                     subtitle: spec.subtitle
                 )
                 let dlTask = bgSession.downloadTask(with: req)
+                dlTask.taskDescription = id
                 bgRegistry.set(dlTask.taskIdentifier, meta: meta)
                 bgDownloadTasks[id] = dlTask
                 dlTask.resume()
@@ -358,6 +375,20 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         }
     }
 
+    private func completeReconciledBackgroundDownload(dlId: String) {
+        bgDownloadTasks[dlId] = nil
+        guard let cur = entries.first(where: { $0.id == dlId }) else { return }
+        let meta = BgDownloadMeta(
+            dlId: dlId,
+            dst: fileUrl(cur.localFileName),
+            subUrl: nil,
+            fileName: cur.localFileName,
+            title: cur.title,
+            subtitle: cur.subtitle
+        )
+        completeBackgroundDownload(meta: meta)
+    }
+
     nonisolated func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -365,11 +396,18 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let meta = bgRegistry.shouldPublishProgress(taskId: downloadTask.taskIdentifier) else { return }
+        let targetId: String
+        if let meta = bgRegistry.shouldPublishProgress(taskId: downloadTask.taskIdentifier) {
+            targetId = meta.dlId
+        } else if let descId = downloadTask.taskDescription, !descId.isEmpty, bgRegistry.shouldPublishProgress(dlId: descId) {
+            targetId = descId
+        } else {
+            return
+        }
         let frac = totalBytesExpectedToWrite > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))) : 0.25
         let pct = Int(frac * 100)
         Task { @MainActor [weak self] in
-            self?.update(meta.dlId, persistNow: false) {
+            self?.update(targetId, persistNow: false) {
                 $0.status = "DOWNLOADING"
                 $0.stage = "Скачивание в фоне (\(pct)%)"
                 $0.progress = 0.45 + 0.55 * frac
@@ -378,17 +416,40 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
     }
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let meta = bgRegistry.get(downloadTask.taskIdentifier) else { return }
-        do {
-            try? FileManager.default.removeItem(at: meta.dst)
-            try FileManager.default.moveItem(at: location, to: meta.dst)
+        let meta = bgRegistry.get(downloadTask.taskIdentifier)
+        let resolvedId = meta?.dlId ?? downloadTask.taskDescription ?? ""
+        guard !resolvedId.isEmpty else {
+            try? FileManager.default.removeItem(at: location)
+            return
+        }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: location)
+            let code = http.statusCode
             Task { @MainActor [weak self] in
-                self?.completeBackgroundDownload(meta: meta)
+                self?.bgDownloadTasks[resolvedId] = nil
+                self?.update(resolvedId) {
+                    $0.status = "FAILED"
+                    $0.stage = "Ошибка HTTP \(code)"
+                    $0.error = "Сервер вернул HTTP \(code)"
+                }
+            }
+            return
+        }
+        let dstUrl = meta?.dst ?? Self.offlineRootDir().appendingPathComponent(Self.safeFileName(for: resolvedId))
+        do {
+            try? FileManager.default.removeItem(at: dstUrl)
+            try FileManager.default.moveItem(at: location, to: dstUrl)
+            Task { @MainActor [weak self] in
+                if let meta {
+                    self?.completeBackgroundDownload(meta: meta)
+                } else {
+                    self?.completeReconciledBackgroundDownload(dlId: resolvedId)
+                }
             }
         } catch {
             Task { @MainActor [weak self] in
-                self?.bgDownloadTasks[meta.dlId] = nil
-                self?.update(meta.dlId) {
+                self?.bgDownloadTasks[resolvedId] = nil
+                self?.update(resolvedId) {
                     $0.status = "FAILED"
                     $0.stage = "Ошибка сохранения"
                     $0.error = error.localizedDescription
@@ -398,12 +459,15 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let meta = bgRegistry.remove(task.taskIdentifier), let error else { return }
+        let removedMeta = bgRegistry.remove(task.taskIdentifier)
+        guard let error else { return }
+        let resolvedId = removedMeta?.dlId ?? task.taskDescription ?? ""
+        guard !resolvedId.isEmpty else { return }
         let nsErr = error as NSError
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
         Task { @MainActor [weak self] in
-            self?.bgDownloadTasks[meta.dlId] = nil
-            self?.update(meta.dlId) {
+            self?.bgDownloadTasks[resolvedId] = nil
+            self?.update(resolvedId) {
                 $0.status = "FAILED"
                 $0.stage = "Ошибка сети"
                 $0.error = error.localizedDescription

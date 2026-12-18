@@ -147,7 +147,7 @@ struct PosterCardView: View {
             case "watching", "rewatching": col = Color(red: 0.04, green: 0.52, blue: 1.0)
             case "completed": col = Color(red: 0.09, green: 0.64, blue: 0.29)
             case "planned": col = Color(red: 0.49, green: 0.23, blue: 0.93)
-            case "on_hold": col = Color(red: 0.85, green: 0.47, blue: 0.02)
+            case "on_hold": col = Color(red: 0.22, green: 0.64, blue: 1.0)
             case "dropped": col = Color(red: 0.86, green: 0.15, blue: 0.15)
             default: col = Color(red: 0.04, green: 0.52, blue: 1.0)
             }

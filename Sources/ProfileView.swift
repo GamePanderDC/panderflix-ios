@@ -61,6 +61,7 @@ struct ProfileView: View {
                     .frame(height: 260)
                 } else {
                     profileHeaderCard
+                    inviteReferralCard
                     statsStrip
                     profileSubTabStrip
                     if vm.profileSubTab == "lists" {
@@ -229,8 +230,8 @@ struct ProfileView: View {
                                 }
                             }
                             GlassPillButton(
-                                title: (links?.telegram?.linked == true) ? "Telegram ✓" : "Привязать Telegram",
-                                icon: "bell.fill"
+                                title: (links?.telegram?.linked == true) ? "Telegram" : "Привязать Telegram",
+                                icon: (links?.telegram?.linked == true) ? "checkmark.circle.fill" : "bell.fill"
                             ) {
                                 vm.loadTelegramStatus()
                                 showTelegramSheet = true
@@ -245,6 +246,60 @@ struct ProfileView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private var inviteReferralCard: some View {
+        let refUser = ((vm.profileData?.profile?.username?.isEmpty == false ? vm.profileData?.profile?.username : nil) ?? vm.username)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !refUser.isEmpty,
+           let encodedRef = refUser.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let refUrl = URL(string: "https://kino.gamepander.ru/register?ref=\(encodedRef)") {
+            let invitedCnt = vm.profileData?.profile?.invited_count ?? vm.profileData?.invited_count ?? 0
+            LiquidGlassCard(cornerRadius: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.badge.plus.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(PfColors.accent)
+                        Text("Пригласить друзей")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        if invitedCnt > 0 {
+                            BadgeText(text: "Приглашено: \(invitedCnt)", color: PfColors.accent)
+                        }
+                    }
+                    Text(refUrl.absoluteString)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(PfColors.textSecondary)
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        ShareLink(item: refUrl) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("Поделиться")
+                                    .font(.system(size: 13.5, weight: .bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(PfColors.accent.opacity(0.85)))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        GlassPillButton(title: "Копировать", icon: "doc.on.doc") {
+                            UIPasteboard.general.string = refUrl.absoluteString
+                            vm.showToast("Ссылка-приглашение скопирована")
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .padding(.horizontal, 16)
+        }
     }
 
     @ViewBuilder
@@ -373,7 +428,7 @@ struct ProfileView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(cat.displayTitle).font(.system(size: 14, weight: .bold)).foregroundStyle(.white).lineLimit(1)
                                 HStack(spacing: 6) {
-                                    if let sc = pItem.score, sc > 0 { BadgeText(text: "★ \(sc)", color: .orange) }
+                                    if let sc = pItem.score, sc > 0 { BadgeText(text: "★ \(sc)", color: PfColors.accent) }
                                     Text(cat.typeDisplay).font(.system(size: 11)).foregroundStyle(PfColors.textSecondary)
                                 }
                             }
@@ -773,7 +828,7 @@ struct ProfileView: View {
                                             BadgeText(text: badge.shortLabel, color: PfColors.accent)
                                         }
                                         if let sc = pItem.score, sc > 0 {
-                                            BadgeText(text: "★ \(sc)", color: .orange)
+                                            BadgeText(text: "★ \(sc)", color: PfColors.accent)
                                         }
                                         let epTotR = Int(pItem.episodes_total?.value ?? "") ?? 0
                                         let epCurR = epTotR > 0 ? min(pItem.episodes ?? 0, epTotR) : (pItem.episodes ?? 0)

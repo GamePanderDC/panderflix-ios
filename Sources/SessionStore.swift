@@ -164,4 +164,25 @@ final class SessionStore {
         }
         set { d.set(newValue.isEmpty ? "#FFFFFF" : newValue, forKey: "pf_sub_color") }
     }
+
+    var ambientLightMode: String {
+        get {
+            let v = d.string(forKey: "pf_ambient_mode") ?? "vivid"
+            return ["vivid", "soft", "off"].contains(v) ? v : "vivid"
+        }
+        set {
+            let clean = ["vivid", "soft", "off"].contains(newValue) ? newValue : "vivid"
+            d.set(clean, forKey: "pf_ambient_mode")
+        }
+    }
+
+    var showRemainingTime: Bool {
+        get { d.bool(forKey: "pf_show_remaining") }
+        set { d.set(newValue, forKey: "pf_show_remaining") }
+    }
+
+    var audioBoostEnabled: Bool {
+        get { d.bool(forKey: "pf_audio_boost") }
+        set { d.set(newValue, forKey: "pf_audio_boost") }
+    }
 }

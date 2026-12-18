@@ -8,7 +8,9 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue?
     private let pipelineState: MTLRenderPipelineState?
     private var textureCache: CVMetalTextureCache?
+    private var lastCvTexture: CVMetalTexture?
     private var lastTexture: MTLTexture?
+    private var frameCounter: Int = 0
 
     private weak var observedItem: AVPlayerItem?
     private var videoOutput: AVPlayerItemVideoOutput?
@@ -179,6 +181,8 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         if let prev = observedItem, let out = videoOutput {
             prev.remove(out)
         }
+        lastCvTexture = nil
+        lastTexture = nil
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
         }
@@ -190,8 +194,10 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
             prev.remove(out)
         }
         observedItem = item
+        lastCvTexture = nil
         lastTexture = nil
         lastFrameSize = .zero
+        frameCounter = 0
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
         }
@@ -237,8 +243,14 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
                     &cvTex
                 )
                 if status == kCVReturnSuccess, let cvTex, let tex = CVMetalTextureGetTexture(cvTex) {
+                    lastCvTexture = cvTex
                     lastTexture = tex
                     lastFrameSize = CGSize(width: w, height: h)
+                    frameCounter += 1
+                    if frameCounter >= 120 {
+                        frameCounter = 0
+                        CVMetalTextureCacheFlush(cache, 0)
+                    }
                 }
             }
         }

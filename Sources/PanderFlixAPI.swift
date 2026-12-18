@@ -12,31 +12,42 @@ final class PanderFlixAPI {
 
     let store: SessionStore
     private let session: URLSession
-    private let decoder: JSONDecoder
+    private let sessionLock = NSLock()
+    private var _userSession: UserSession
 
-    private(set) var userSession: UserSession
+    var userSession: UserSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _userSession
+    }
+
+    private func setUserSession(_ s: UserSession) {
+        sessionLock.lock()
+        _userSession = s
+        sessionLock.unlock()
+    }
 
     init(store: SessionStore) {
         self.store = store
-        self.userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4.1"
+        self._userSession = store.loadSession()
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.0"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
         cfg.urlCache = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
         self.session = URLSession(configuration: cfg)
         self.appVersion = ver
-        self.decoder = JSONDecoder()
     }
     private let appVersion: String
 
     func authHeaders() -> [String: String] {
+        let cur = userSession
         var hdrs: [String: String] = [
             "Authorization": "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"\(appVersion)\""
         ]
-        if !userSession.accessToken.isEmpty {
-            hdrs["X-Emby-Token"] = userSession.accessToken
-            hdrs["Authorization"] = "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"\(appVersion)\", Token=\"\(userSession.accessToken)\""
+        if !cur.accessToken.isEmpty {
+            hdrs["X-Emby-Token"] = cur.accessToken
+            hdrs["Authorization"] = "MediaBrowser Client=\"PanderFlix iOS\", Device=\"iPhone\", DeviceId=\"\(store.deviceId)\", Version=\"\(appVersion)\", Token=\"\(cur.accessToken)\""
         }
         return hdrs
     }
@@ -49,8 +60,10 @@ final class PanderFlixAPI {
     func updateServerUrl(_ raw: String) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !clean.isEmpty {
-            userSession.serverUrl = clean
-            store.saveSession(userSession)
+            var cur = userSession
+            cur.serverUrl = clean
+            setUserSession(cur)
+            store.saveSession(cur)
         }
     }
 
@@ -236,13 +249,14 @@ final class PanderFlixAPI {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, resp) = try await session.data(for: req)
+        let dec = JSONDecoder()
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-            if let errObj = try? decoder.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
+            if let errObj = try? dec.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
                 throw PanderFlixError(message: msg)
             }
             throw PanderFlixError(message: "HTTP \(http.statusCode)")
         }
-        return try decoder.decode(T.self, from: data)
+        return try dec.decode(T.self, from: data)
     }
 
     private func requestEncodable<B: Encodable, T: Decodable>(_ path: String, body: B) async throws -> T {
@@ -255,13 +269,14 @@ final class PanderFlixAPI {
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
         let (data, resp) = try await session.data(for: req)
+        let dec = JSONDecoder()
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-            if let errObj = try? decoder.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
+            if let errObj = try? dec.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
                 throw PanderFlixError(message: msg)
             }
             throw PanderFlixError(message: "HTTP \(http.statusCode)")
         }
-        return try decoder.decode(T.self, from: data)
+        return try dec.decode(T.self, from: data)
     }
 
     func fetchText(_ rawUrl: String) async throws -> String {
@@ -285,7 +300,7 @@ final class PanderFlixAPI {
             throw PanderFlixError(message: "Не удалось получить токен PanderFlix")
         }
         let s = UserSession(serverUrl: userSession.serverUrl, accessToken: tok, userId: uid, username: auth.User?.Name ?? username, deviceId: store.deviceId)
-        userSession = s
+        setUserSession(s)
         store.saveSession(s)
         return s
     }
@@ -300,7 +315,7 @@ final class PanderFlixAPI {
     }
 
     func logout() {
-        userSession = UserSession(serverUrl: userSession.serverUrl, accessToken: "", userId: "", username: "", deviceId: store.deviceId)
+        setUserSession(UserSession(serverUrl: userSession.serverUrl, accessToken: "", userId: "", username: "", deviceId: store.deviceId))
         store.clearSession()
     }
 
@@ -1099,5 +1114,15 @@ final class PanderFlixAPI {
         if let e = epg { body["live_tv_epg"] = e }
         if let f = toggleFavId, !f.isEmpty { body["toggle_fav_id"] = f }
         return try await request("/pf-cinema/api/tv/settings", method: "POST", jsonBody: body)
+    }
+
+    func fetchTitleByUid(uid: String) async -> CatalogItem? {
+        struct Res: Decodable {
+            let ok: Bool?
+            let item: CatalogItem?
+        }
+        guard !uid.isEmpty else { return nil }
+        let res: Res? = try? await request("/pf-cinema/api/item?uid=\(enc(uid))")
+        return res?.item
     }
 }
