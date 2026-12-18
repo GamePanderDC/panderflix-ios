@@ -30,7 +30,7 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self._userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.0"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.1"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180

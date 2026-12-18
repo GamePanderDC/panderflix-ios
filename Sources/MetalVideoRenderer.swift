@@ -18,6 +18,8 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
     var aiMode: String = "off" // "off" | "anime4k" | "kino"
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var lastFrameSize: CGSize = .zero
+    var onAmbientColors: ((UIColor, UIColor, UIColor, UIColor) -> Void)?
+    private var ambientFrameCounter: Int = 0
 
     private struct ShaderUniforms {
         var mode: Int32
@@ -158,11 +160,12 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
 
         super.init(frame: frameRect, device: dev)
         self.colorPixelFormat = .bgra8Unorm
-        self.clearColor = MTLClearColorMake(0, 0, 0, 1)
+        self.clearColor = MTLClearColorMake(0, 0, 0, 0)
         self.framebufferOnly = true
         self.preferredFramesPerSecond = 60
-        self.isOpaque = true
-        self.backgroundColor = .black
+        self.isOpaque = false
+        self.layer.isOpaque = false
+        self.backgroundColor = .clear
         self.delegate = self
 
         if let dev {
@@ -251,6 +254,11 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
                         frameCounter = 0
                         CVMetalTextureCacheFlush(cache, 0)
                     }
+                    ambientFrameCounter += 1
+                    if ambientFrameCounter >= 20, let cb = onAmbientColors {
+                        ambientFrameCounter = 0
+                        sampleAmbientQuadrants(pb: pb, width: w, height: h, callback: cb)
+                    }
                 }
             }
         }
@@ -296,5 +304,70 @@ final class MetalEnhancerView: MTKView, MTKViewDelegate {
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
+    }
+
+    private func sampleAmbientQuadrants(
+        pb: CVPixelBuffer,
+        width: Int,
+        height: Int,
+        callback: @escaping (UIColor, UIColor, UIColor, UIColor) -> Void
+    ) {
+        guard width >= 16, height >= 16,
+              CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else {
+            return
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        guard bpr >= width * 4 else { return }
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+
+        func avgColor(x0: Int, x1: Int, y0: Int, y1: Int) -> UIColor {
+            let xs = [x0, (x0 + x1) / 2, x1]
+            let ys = [y0, (y0 + y1) / 2, y1]
+            var sr: CGFloat = 0
+            var sg: CGFloat = 0
+            var sb: CGFloat = 0
+            var cnt: CGFloat = 0
+            for yy in ys {
+                let cy = max(0, min(height - 1, yy))
+                let rowOff = cy * bpr
+                for xx in xs {
+                    let cx = max(0, min(width - 1, xx))
+                    let off = rowOff + cx * 4
+                    sb += CGFloat(ptr[off]) / 255.0
+                    sg += CGFloat(ptr[off + 1]) / 255.0
+                    sr += CGFloat(ptr[off + 2]) / 255.0
+                    cnt += 1
+                }
+            }
+            guard cnt > 0 else { return .clear }
+            let r = sr / cnt
+            let g = sg / cnt
+            let b = sb / cnt
+            let mx = max(r, max(g, b))
+            let mn = min(r, min(g, b))
+            let mid = (mx + mn) * 0.5
+            let satBoost: CGFloat = 1.45
+            let lift: CGFloat = 0.06
+            let nr = min(1.0, max(0.0, mid + (r - mid) * satBoost + lift))
+            let ng = min(1.0, max(0.0, mid + (g - mid) * satBoost + lift))
+            let nb = min(1.0, max(0.0, mid + (b - mid) * satBoost + lift))
+            return UIColor(red: nr, green: ng, blue: nb, alpha: 1.0)
+        }
+
+        let lx0 = width / 10, lx1 = (width * 4) / 10
+        let rx0 = (width * 6) / 10, rx1 = (width * 9) / 10
+        let ty0 = height / 10, ty1 = (height * 4) / 10
+        let by0 = (height * 6) / 10, by1 = (height * 9) / 10
+
+        let cTL = avgColor(x0: lx0, x1: lx1, y0: ty0, y1: ty1)
+        let cTR = avgColor(x0: rx0, x1: rx1, y0: ty0, y1: ty1)
+        let cBL = avgColor(x0: lx0, x1: lx1, y0: by0, y1: by1)
+        let cBR = avgColor(x0: rx0, x1: rx1, y0: by0, y1: by1)
+        DispatchQueue.main.async {
+            callback(cTL, cTR, cBL, cBR)
+        }
     }
 }
