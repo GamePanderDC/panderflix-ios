@@ -14,13 +14,9 @@ final class PlayerHostUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         metalView?.frame = bounds
-        if let mv = metalView, !mv.isHidden, mv.isPaused {
-            mv.setNeedsDisplay()
-        }
     }
 
     deinit {
-        metalView?.onAmbientColors = nil
         metalView?.attach(to: nil)
         metalView?.isPaused = true
     }
@@ -30,9 +26,7 @@ final class PlayerHostUIView: UIView {
         videoGravity: AVLayerVideoGravity,
         aiMode: String,
         pipActive: Bool,
-        isPlaying: Bool,
-        ambientActive: Bool,
-        onAmbientColors: ((UIColor, UIColor, UIColor, UIColor) -> Void)?
+        isPlaying: Bool
     ) {
         let useMetal = (aiMode != "off") && !pipActive && !player.isExternalPlaybackActive
         guard let mv = metalView else { return }
@@ -43,12 +37,10 @@ final class PlayerHostUIView: UIView {
             }
             mv.videoGravity = videoGravity
             mv.aiMode = aiMode
-            mv.onAmbientColors = ambientActive ? onAmbientColors : nil
             mv.attach(to: player.currentItem)
             mv.isHidden = false
             mv.isPaused = !isPlaying
         } else {
-            mv.onAmbientColors = nil
             mv.attach(to: nil)
             mv.isHidden = true
             mv.isPaused = true
@@ -202,14 +194,10 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
     let pipHolder: PipControllerHolder
     let aiMode: String
     let isPlaying: Bool
-    let ambientActive: Bool
-    let onAmbientColors: (UIColor, UIColor, UIColor, UIColor) -> Void
 
     func makeUIView(context: Context) -> PlayerHostUIView {
         let view = PlayerHostUIView()
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.playerLayer.backgroundColor = UIColor.clear.cgColor
+        view.backgroundColor = .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = videoGravity
         pipHolder.attach(to: view.playerLayer)
@@ -218,9 +206,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
             videoGravity: videoGravity,
             aiMode: aiMode,
             pipActive: pipHolder.isActive,
-            isPlaying: isPlaying,
-            ambientActive: ambientActive,
-            onAmbientColors: onAmbientColors
+            isPlaying: isPlaying
         )
         return view
     }
@@ -238,9 +224,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
             videoGravity: videoGravity,
             aiMode: aiMode,
             pipActive: pipHolder.isActive,
-            isPlaying: isPlaying,
-            ambientActive: ambientActive,
-            onAmbientColors: onAmbientColors
+            isPlaying: isPlaying
         )
     }
 }
@@ -320,11 +304,6 @@ struct PlayerView: View {
     @State private var scrubTargetSec: Double = 0.0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var videoAspect: CGFloat = 16.0 / 9.0
-    @State private var ambientTL: Color? = nil
-    @State private var ambientTR: Color? = nil
-    @State private var ambientBL: Color? = nil
-    @State private var ambientBR: Color? = nil
-    @State private var ambientTick: Int = 0
 
     // Gesture & Feedback state
     @State private var rate2xActive: Bool = false
@@ -441,15 +420,7 @@ struct PlayerView: View {
                     videoGravity: videoGravity,
                     pipHolder: pipHolder,
                     aiMode: vm.resolvedAiMode(for: launch),
-                    isPlaying: isPlaying,
-                    ambientActive: vm.ambientLightMode != "off",
-                    onAmbientColors: { tl, tr, bl, br in
-                        ambientTL = Color(tl)
-                        ambientTR = Color(tr)
-                        ambientBL = Color(bl)
-                        ambientBR = Color(br)
-                        ambientTick &+= 1
-                    }
+                    isPlaying: isPlaying
                 )
                 .frame(width: stageSize.width, height: stageSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: useVividFrame ? 16 : 0, style: .continuous))
@@ -459,7 +430,6 @@ struct PlayerView: View {
                 )
                 .shadow(color: .black.opacity(useVividFrame ? 0.60 : 0.0), radius: useVividFrame ? 24 : 0, x: 0, y: 10)
                 .ignoresSafeArea(edges: isFillZoom ? .all : [])
-                .animation(.easeInOut(duration: 0.25), value: useVividFrame)
 
                 // Subtitles Layer
                 if !currentCueList.isEmpty {
@@ -696,31 +666,20 @@ struct PlayerView: View {
             .background(
                 ZStack {
                     Color.black
-                    if vm.ambientLightMode != "off" {
-                        let ambOpacity: Double = (vm.ambientLightMode == "vivid") ? 0.85 : 0.36
-                        let glowR = max(fullScreenW, fullScreenH) * 0.78
-                        if let cTL = ambientTL, let cTR = ambientTR, let cBL = ambientBL, let cBR = ambientBR {
-                            ZStack {
-                                RadialGradient(colors: [cTL, .clear], center: .topLeading, startRadius: 8, endRadius: glowR)
-                                RadialGradient(colors: [cTR, .clear], center: .topTrailing, startRadius: 8, endRadius: glowR)
-                                RadialGradient(colors: [cBL, .clear], center: .bottomLeading, startRadius: 8, endRadius: glowR)
-                                RadialGradient(colors: [cBR, .clear], center: .bottomTrailing, startRadius: 8, endRadius: glowR)
+                    if vm.ambientLightMode != "off", let haloUrl {
+                        AsyncImage(url: haloUrl) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
                             }
-                            .opacity(ambOpacity)
-                            .animation(.easeInOut(duration: 0.45), value: ambientTick)
-                        } else if let haloUrl {
-                            AsyncImage(url: haloUrl) { phase in
-                                if case .success(let img) = phase {
-                                    img.resizable().scaledToFill()
-                                }
-                            }
-                            .scaleEffect(1.18)
-                            .saturation(1.65)
-                            .blur(radius: 54)
-                            .opacity(vm.ambientLightMode == "vivid" ? 0.54 : 0.25)
                         }
+                        .frame(width: fullScreenW, height: fullScreenH)
+                        .scaleEffect(1.14)
+                        .saturation(1.85)
+                        .blur(radius: 44)
+                        .opacity(vm.ambientLightMode == "vivid" ? 0.62 : 0.28)
                     }
                 }
+                .frame(width: fullScreenW, height: fullScreenH)
                 .clipped()
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -1419,8 +1378,7 @@ struct PlayerView: View {
                         .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
                 }
             }
-            .frame(maxWidth: isLandscape ? max(220, availWidth * 0.62) : max(160, availWidth * 0.54), alignment: .trailing)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: isLandscape ? max(220, availWidth * 0.62) : max(160, availWidth * 0.54), maxHeight: 42, alignment: .trailing)
         }
     }
 
@@ -1582,10 +1540,6 @@ struct PlayerView: View {
         showBufferingBanner = false
         stallDates.removeAll()
         parsedCues = []
-        ambientTL = nil
-        ambientTR = nil
-        ambientBL = nil
-        ambientBR = nil
         videoAspect = 16.0 / 9.0
         Task { await vm.loadSkipSegments(for: current) }
         if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
@@ -2184,7 +2138,18 @@ struct PlayerView: View {
                     case "seek_rel": if let v = cmd.value { seekRelative(by: v) }
                     case "next_ep": if hasNextEpisode { playNextEpisode() }
                     case "prev_ep": playPrevEpisode()
-                    case "volume": if let v = cmd.value { player.volume = Float(min(max(v, 0.0), 1.0)) }
+                    case "volume_rel":
+                        if let v = cmd.value {
+                            player.volume = Float(min(max(Double(player.volume) + v, 0.0), 1.0))
+                        }
+                    case "volume":
+                        if let v = cmd.value {
+                            if v < 0 {
+                                player.volume = Float(min(max(Double(player.volume) + v, 0.0), 1.0))
+                            } else {
+                                player.volume = Float(min(max(v, 0.0), 1.0))
+                            }
+                        }
                     case "stop": vm.closePlayer()
                     default: break
                     }

@@ -3984,12 +3984,16 @@ private struct RemoteControlSheet: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
-                        FilterChip(title: "Звук 50%", active: (vm.remoteState?.volume ?? 1.0) <= 0.65) {
-                            vm.sendRemoteCommand("volume", value: 0.5)
+                    HStack(spacing: 10) {
+                        GlassPillButton(title: "-10%", icon: "speaker.minus.fill") {
+                            vm.sendRemoteCommand("volume_rel", value: -0.10)
                         }
-                        FilterChip(title: "100%", active: (vm.remoteState?.volume ?? 1.0) > 0.65) {
-                            vm.sendRemoteCommand("volume", value: 1.0)
+                        Text("Звук \(Int(round(min(max(vm.remoteState?.volume ?? 1.0, 0.0), 1.0) * 100)))%")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 82)
+                        GlassPillButton(title: "+10%", icon: "speaker.plus.fill") {
+                            vm.sendRemoteCommand("volume_rel", value: 0.10)
                         }
                     }
                     Spacer()
