@@ -137,6 +137,14 @@ struct MovieBattleSheet: View {
             HStack(spacing: 8) {
                 ForEach(sources) { src in
                     let active = (selectedSourceId == src.id)
+                    let pillGrad = LinearGradient(
+                        colors: active
+                            ? [PfColors.accent, Color(hexString: "#6366F1")]
+                            : [Color.white.opacity(0.10), Color.white.opacity(0.08)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    let pillStroke: Color = active ? Color.white.opacity(0.55) : PfColors.glassBorder
                     Button {
                         guard selectedSourceId != src.id || errorMessage != nil else { return }
                         triggerHaptic(.light)
@@ -153,27 +161,8 @@ struct MovieBattleSheet: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7.5)
-                        .background(
-                            Capsule().fill(
-                                active
-                                    ? LinearGradient(
-                                        colors: [PfColors.accent, Color(hexString: "#6366F1")],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                    : LinearGradient(
-                                        colors: [Color.white.opacity(0.10), Color.white.opacity(0.08)],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                            )
-                        )
-                        .overlay(
-                            Capsule().stroke(
-                                active ? Color.white.opacity(0.55) : PfColors.glassBorder,
-                                lineWidth: 1
-                            )
-                        )
+                        .background(Capsule().fill(pillGrad))
+                        .overlay(Capsule().stroke(pillStroke, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -206,7 +195,7 @@ struct MovieBattleSheet: View {
                             .foregroundStyle(isFinalRound ? Color(hexString: "#FBBF24") : PfColors.accent)
                         Text(roundTitle)
                             .font(.system(size: 15, weight: .heavy))
-                            .foregroundStyle(isFinalRound ? Color(hexString: "#FDE047") : .white)
+                            .foregroundStyle(isFinalRound ? Color(hexString: "#FDE047") : Color.white)
                     }
                     Spacer()
                     Text(roundMatchSubtitle)
@@ -246,6 +235,17 @@ struct MovieBattleSheet: View {
     private func roundStepBadge(title: String, step: Int, isGold: Bool = false) -> some View {
         let isActive = (roundStageIndex == step)
         let isDone = (roundStageIndex > step)
+        let fgColor: Color = isActive
+            ? (isGold ? Color(hexString: "#FEF08A") : Color.white)
+            : (isDone ? Color.white.opacity(0.72) : Color.white.opacity(0.45))
+        let bgColor: Color = isActive
+            ? (isGold ? Color(hexString: "#F59E0B").opacity(0.28) : PfColors.accent.opacity(0.28))
+            : Color.white.opacity(0.06)
+        let borderColor: Color = isActive
+            ? (isGold ? Color(hexString: "#FBBF24").opacity(0.85) : PfColors.accent.opacity(0.85))
+            : Color.white.opacity(0.12)
+        let borderWidth: CGFloat = isActive ? 1.1 : 0.7
+
         HStack(spacing: 3) {
             if isDone {
                 Image(systemName: "checkmark")
@@ -257,28 +257,11 @@ struct MovieBattleSheet: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-        .foregroundStyle(
-            isActive
-                ? (isGold ? Color(hexString: "#FEF08A") : Color.white)
-                : (isDone ? Color.white.opacity(0.72) : Color.white.opacity(0.45))
-        )
+        .foregroundStyle(fgColor)
         .padding(.horizontal, 9)
         .padding(.vertical, 4.5)
-        .background(
-            Capsule().fill(
-                isActive
-                    ? (isGold ? Color(hexString: "#F59E0B").opacity(0.28) : PfColors.accent.opacity(0.28))
-                    : Color.white.opacity(0.06)
-            )
-        )
-        .overlay(
-            Capsule().stroke(
-                isActive
-                    ? (isGold ? Color(hexString: "#FBBF24").opacity(0.85) : PfColors.accent.opacity(0.85))
-                    : Color.white.opacity(0.12),
-                lineWidth: isActive ? 1.1 : 0.7
-            )
-        )
+        .background(Capsule().fill(bgColor))
+        .overlay(Capsule().stroke(borderColor, lineWidth: borderWidth))
     }
 
     // MARK: - Duel Arena (2 Liquid Glass Cards + VS Badge)
@@ -317,19 +300,15 @@ struct MovieBattleSheet: View {
                 .frame(maxWidth: 580)
 
                 // Centered floating VS badge
+                let vsColors: [Color] = isFinalRound
+                    ? [Color(hexString: "#FBBF24"), Color(hexString: "#EA580C")]
+                    : [Color(hexString: "#0284C7"), Color(hexString: "#7C3AED")]
+                let vsGlow: Color = (isFinalRound ? Color(hexString: "#F59E0B") : PfColors.accent).opacity(0.55)
                 ZStack {
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: isFinalRound
-                                    ? [Color(hexString: "#FBBF24"), Color(hexString: "#EA580C")]
-                                    : [Color(hexString: "#0284C7"), Color(hexString: "#7C3AED")],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .fill(LinearGradient(colors: vsColors, startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 44, height: 44)
-                        .shadow(color: (isFinalRound ? Color(hexString: "#F59E0B") : PfColors.accent).opacity(0.55), radius: 12, y: 2)
+                        .shadow(color: vsGlow, radius: 12, y: 2)
                     Circle()
                         .stroke(Color.white.opacity(0.75), lineWidth: 1.5)
                         .frame(width: 44, height: 44)
@@ -743,7 +722,33 @@ private struct BattleContenderCard: View {
     let isFinal: Bool
     let onTap: () -> Void
 
+    private var pillFill: Color {
+        if !isSelected { return Color.white.opacity(0.09) }
+        return isFinal ? Color(hexString: "#F59E0B").opacity(0.85) : PfColors.accent.opacity(0.85)
+    }
+
+    private var cardStroke: Color {
+        if !isSelected { return PfColors.glassBorder }
+        return isFinal ? Color(hexString: "#FDE047") : PfColors.accent
+    }
+
+    private var cardShadowColor: Color {
+        if !isSelected { return Color.black.opacity(0.28) }
+        let base = isFinal ? Color(hexString: "#F59E0B") : PfColors.accent
+        return base.opacity(0.45)
+    }
+
+    private var cardScale: CGFloat {
+        if isSelected { return 1.03 }
+        if isDimmed { return 0.95 }
+        return 1.0
+    }
+
     var body: some View {
+        let meta = [item.yearText, item.typeDisplay]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+
         Button(action: onTap) {
             VStack(spacing: 0) {
                 ZStack(alignment: .topTrailing) {
@@ -784,9 +789,6 @@ private struct BattleContenderCard: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
 
-                    let meta = [item.yearText, item.typeDisplay]
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " · ")
                     Text(meta.isEmpty ? "Каталог" : meta)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(PfColors.textSecondary)
@@ -802,13 +804,7 @@ private struct BattleContenderCard: View {
                     .foregroundStyle(isSelected ? Color.white : PfColors.accent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(
-                        Capsule().fill(
-                            isSelected
-                                ? (isFinal ? Color(hexString: "#F59E0B").opacity(0.85) : PfColors.accent.opacity(0.85))
-                                : Color.white.opacity(0.09)
-                        )
-                    )
+                    .background(Capsule().fill(pillFill))
                     .overlay(
                         Capsule().stroke(
                             isSelected ? Color.white.opacity(0.55) : Color.white.opacity(0.16),
@@ -824,21 +820,10 @@ private struct BattleContenderCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(
-                        isSelected
-                            ? (isFinal ? Color(hexString: "#FDE047") : PfColors.accent)
-                            : PfColors.glassBorder,
-                        lineWidth: isSelected ? 2 : 1
-                    )
+                    .stroke(cardStroke, lineWidth: isSelected ? 2 : 1)
             )
-            .shadow(
-                color: isSelected
-                    ? (isFinal ? Color(hexString: "#F59E0B") : PfColors.accent).opacity(0.45)
-                    : Color.black.opacity(0.28),
-                radius: isSelected ? 16 : 8,
-                y: 4
-            )
-            .scaleEffect(isSelected ? 1.03 : (isDimmed ? 0.95 : 1.0))
+            .shadow(color: cardShadowColor, radius: isSelected ? 16 : 8, y: 4)
+            .scaleEffect(cardScale)
             .opacity(isDimmed ? 0.56 : 1.0)
         }
         .buttonStyle(.plain)
