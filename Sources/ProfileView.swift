@@ -62,6 +62,7 @@ struct ProfileView: View {
                 } else {
                     profileHeaderCard
                     inviteReferralCard
+                    communitySocialCard
                     statsStrip
                     profileSubTabStrip
                     if vm.profileSubTab == "lists" {
@@ -300,6 +301,88 @@ struct ProfileView: View {
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    private struct CommunityLinkItem: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+        let tint: Color
+        let urlString: String
+    }
+
+    private var communityLinks: [CommunityLinkItem] {
+        [
+            CommunityLinkItem(id: "tg_channel", title: "Telegram-канал", icon: "paperplane.fill", tint: Color(hexString: "#2AABEE"), urlString: "https://t.me/panderflix_kino"),
+            CommunityLinkItem(id: "tg_bot", title: "Telegram-бот", icon: "paperplane.circle.fill", tint: Color(hexString: "#38BDF8"), urlString: "https://t.me/panderflix_bot"),
+            CommunityLinkItem(id: "discord", title: "Discord 4K", icon: "gamecontroller.fill", tint: Color(hexString: "#5865F2"), urlString: "https://discord.gg/gT5V2Edd5V"),
+            CommunityLinkItem(id: "vk", title: "ВКонтакте", icon: "person.3.fill", tint: Color(hexString: "#0077FF"), urlString: "https://vk.com/panderflix"),
+            CommunityLinkItem(id: "youtube", title: "YouTube", icon: "play.rectangle.fill", tint: Color(hexString: "#FF3B30"), urlString: "https://www.youtube.com/@PanderFlix"),
+            CommunityLinkItem(id: "instagram", title: "Instagram", icon: "camera.fill", tint: Color(hexString: "#E1306C"), urlString: "https://www.instagram.com/panderflix/"),
+            CommunityLinkItem(id: "tiktok", title: "TikTok", icon: "music.note", tint: Color(hexString: "#2DD4BF"), urlString: "https://www.tiktok.com/@panderflix"),
+            CommunityLinkItem(id: "x", title: "X", icon: "at", tint: Color(hexString: "#E5E7EB"), urlString: "https://x.com/PanderFlix"),
+            CommunityLinkItem(id: "pinterest", title: "Pinterest", icon: "pin.fill", tint: Color(hexString: "#E60023"), urlString: "https://www.pinterest.com/panderflix/"),
+        ]
+    }
+
+    @ViewBuilder
+    private var communitySocialCard: some View {
+        let cols = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+        ]
+        LiquidGlassCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "megaphone.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(PfColors.accent)
+                    Text("Сообщество PanderFlix")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("Официально")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+
+                LazyVGrid(columns: cols, spacing: 8) {
+                    ForEach(communityLinks) { link in
+                        if let dest = URL(string: link.urlString) {
+                            Link(destination: dest) {
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(link.tint.opacity(0.22))
+                                            .frame(width: 32, height: 32)
+                                        Image(systemName: link.icon)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(link.tint)
+                                    }
+                                    Text(link.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .padding(.horizontal, 4)
+                                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(link.tint.opacity(0.32), lineWidth: 0.9)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder

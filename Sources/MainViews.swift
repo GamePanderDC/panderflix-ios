@@ -345,6 +345,7 @@ struct HomeView: View {
     @State private var showRemoteSheet = false
     @State private var showFunSheet = false
     @State private var showConciergeSheet = false
+    @State private var showBattleSheet = false
     @State private var showTvCfgSheet = false
     @State private var updateBannerDismissed = false
     @State private var tvM3uDraft = ""
@@ -357,10 +358,10 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 // Header
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PanderFlix")
-                            .font(.system(size: 23, weight: .heavy))
+                            .font(.system(size: 21.5, weight: .heavy))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -368,26 +369,27 @@ struct HomeView: View {
                             vm.selectTab(.profile)
                         } label: {
                             Text(vm.username.isEmpty ? "Онлайн-кинотеатр" : "Профиль: \(vm.username) ›")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(PfColors.accent)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .minimumScaleFactor(0.82)
                         }
                         .buttonStyle(.plain)
                     }
                     .layoutPriority(1)
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
 
                     if vm.rollingRandom {
                         ProgressView()
                             .tint(PfColors.accent)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .background(.ultraThinMaterial, in: Circle())
                     } else {
-                        IconCircleButton(icon: "wand.and.stars", size: 34) { showConciergeSheet = true }
-                        IconCircleButton(icon: "dice.fill", size: 34) { showFunSheet = true }
+                        IconCircleButton(icon: "trophy.fill", size: 32) { showBattleSheet = true }
+                        IconCircleButton(icon: "wand.and.stars", size: 32) { showConciergeSheet = true }
+                        IconCircleButton(icon: "dice.fill", size: 32) { showFunSheet = true }
                     }
-                    IconCircleButton(icon: "person.2.fill", size: 34) { showPartySheet = true }
+                    IconCircleButton(icon: "person.2.fill", size: 32) { showPartySheet = true }
                     Menu {
                         Button {
                             vm.refreshRemoteState()
@@ -408,9 +410,9 @@ struct HomeView: View {
                         }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
@@ -634,7 +636,8 @@ struct HomeView: View {
                 // CineVerse v2.6.0: Interactive 3-Step "Киноподбор" Banner
                 HomeKinopodborBanner(
                     onStartQuiz: { showConciergeSheet = true },
-                    onOpenCurated: { vm.switchHomeCategory(tab: "curated") }
+                    onOpenCurated: { vm.switchHomeCategory(tab: "curated") },
+                    onOpenBattle: { showBattleSheet = true }
                 )
 
                 // CineVerse v2.6.0: "Вселенные и студии" Colorful Vector Cards
@@ -1188,6 +1191,11 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showConciergeSheet) {
             KinopodborConciergeSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showBattleSheet) {
+            MovieBattleSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }

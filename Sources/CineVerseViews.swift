@@ -604,6 +604,7 @@ struct HomeGenresShelf: View {
 struct HomeKinopodborBanner: View {
     let onStartQuiz: () -> Void
     let onOpenCurated: () -> Void
+    var onOpenBattle: (() -> Void)? = nil
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -655,9 +656,14 @@ struct HomeKinopodborBanner: View {
                     .foregroundStyle(.white.opacity(0.80))
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    GlassPillButton(title: "Пройти Киноподбор", icon: "sparkles", primary: true, action: onStartQuiz)
-                    GlassPillButton(title: "Все подборки", icon: "square.grid.2x2.fill", action: onOpenCurated)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        GlassPillButton(title: "Пройти Киноподбор", icon: "sparkles", primary: true, action: onStartQuiz)
+                        if let onOpenBattle {
+                            GlassPillButton(title: "Кино-Турнир", icon: "trophy.fill", activeTint: Color(hexString: "#F59E0B"), action: onOpenBattle)
+                        }
+                        GlassPillButton(title: "Все подборки", icon: "square.grid.2x2.fill", action: onOpenCurated)
+                    }
                 }
             }
             .padding(14)
@@ -693,6 +699,15 @@ struct CuratedCollectionsView: View {
     ]
 
     private func sfIcon(for col: CuratedCollection) -> String {
+        switch col.id {
+        case "theme_winter_cozy": return "snowflake"
+        case "theme_cyberpunk_noir": return "cpu.fill"
+        case "theme_cozy_ghibli": return "leaf.fill"
+        case "theme_one_room": return "door.left.hand.closed"
+        case "theme_dark_academia": return "book.closed.fill"
+        case "theme_road_movie": return "car.fill"
+        default: break
+        }
         switch (col.icon ?? "").lowercased() {
         case "trophy": return "trophy.fill"
         case "palette": return "paintpalette.fill"
@@ -713,6 +728,13 @@ struct CuratedCollectionsView: View {
         case "moon_stars": return "moon.stars.fill"
         case "globe": return "globe"
         case "snowflake": return "snowflake"
+        case "cpu", "cyber", "cyberpunk", "chip": return "cpu.fill"
+        case "leaf", "nature", "ghibli", "cozy": return "leaf.fill"
+        case "door", "room", "lock", "chamber": return "door.left.hand.closed"
+        case "book", "books", "academia", "graduation": return "book.closed.fill"
+        case "car", "road", "compass", "map": return "car.fill"
+        case "cup", "coffee", "mug": return "cup.and.saucer.fill"
+        case "game", "gamepad": return "gamecontroller.fill"
         default:
             if col.id.hasPrefix("cartoons_") { return "paintpalette.fill" }
             if col.id.hasPrefix("holiday_") { return "snowflake" }

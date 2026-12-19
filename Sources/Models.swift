@@ -1642,7 +1642,8 @@ struct CuratedCollection: Codable, Identifiable, Hashable, Sendable {
             return c
         }
         if id.hasPrefix("cartoons_") || id == "ru_cartoons" { return "kids" }
-        if id.hasPrefix("holiday_") || ["ghibli", "a1_hits", "mappa_hits", "short_anime"].contains(id) { return "anime_hol" }
+        if id.hasPrefix("holiday_") || ["ghibli", "a1_hits", "mappa_hits", "short_anime", "theme_cozy_ghibli", "theme_winter_cozy"].contains(id) { return "anime_hol" }
+        if ["theme_cyberpunk_noir", "theme_one_room", "theme_dark_academia", "theme_road_movie"].contains(id) { return "mood" }
         if id == "top_series" || id == "ru_series" { return "series" }
         return "top"
     }
