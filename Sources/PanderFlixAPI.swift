@@ -30,7 +30,7 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self._userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.2"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.0"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
@@ -1114,6 +1114,11 @@ final class PanderFlixAPI {
         if let e = epg { body["live_tv_epg"] = e }
         if let f = toggleFavId, !f.isEmpty { body["toggle_fav_id"] = f }
         return try await request("/pf-cinema/api/tv/settings", method: "POST", jsonBody: body)
+    }
+
+    func fetchCuratedCollections() async throws -> [CuratedCollection] {
+        let res: CuratedCollectionsResponse = try await request("/pf-cinema/api/collections/curated")
+        return res.collections ?? []
     }
 
     func fetchTitleByUid(uid: String) async -> CatalogItem? {

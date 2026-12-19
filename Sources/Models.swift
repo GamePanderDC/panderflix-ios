@@ -1629,6 +1629,102 @@ struct LiveTvChannelsResponse: Codable, Sendable {
     var custom_epg: String?
 }
 
+struct CuratedCollection: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var subtitle: String?
+    var icon: String?
+    var cat: String?
+    var items: [CatalogItem]?
+
+    var resolvedCategory: String {
+        if let c = cat?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
+            return c
+        }
+        if id.hasPrefix("cartoons_") || id == "ru_cartoons" { return "kids" }
+        if id.hasPrefix("holiday_") || ["ghibli", "a1_hits", "mappa_hits", "short_anime"].contains(id) { return "anime_hol" }
+        if id == "top_series" || id == "ru_series" { return "series" }
+        return "top"
+    }
+
+    var supportsDeepCatalog: Bool {
+        id.hasPrefix("theme_") || id.hasPrefix("cartoons_") || id.hasPrefix("ru_") || id.hasPrefix("holiday_")
+    }
+}
+
+struct CuratedCollectionsResponse: Codable, Sendable {
+    var ok: Bool?
+    var error: String?
+    var collections: [CuratedCollection]?
+}
+
+struct ConciergePick: Identifiable, Hashable, Sendable {
+    var id: String { item.stableUid }
+    var item: CatalogItem
+    var matchPercent: Int
+    var reason: String
+}
+
+func pfExtractSeasonNumber(explicitSeason: Int?, name: String?) -> Int {
+    if let s = explicitSeason, s > 0 { return s }
+    if let raw = name, !raw.isEmpty {
+        if let r = raw.range(of: "(?:Сезон|Season|S)\\s*0*(\\d{1,3})", options: [.regularExpression, .caseInsensitive]) {
+            let digits = String(raw[r]).filter(\.isNumber)
+            if let n = Int(digits), n > 0 { return n }
+        }
+    }
+    return 1
+}
+
+func pfCleanSeasonEpisodeTitle(_ raw: String?, ordinal: Int, multiSeason: Bool) -> String {
+    var s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return "Серия \(ordinal)" }
+    if multiSeason {
+        s = s.replacingOccurrences(
+            of: "^(?:Сезон|Season)\\s*\\d+\\s*[·•:\\-–—]\\s*",
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return s.isEmpty ? "Серия \(ordinal)" : s
+}
+
+func pfSortEmbedEpisodesAscending(_ episodes: [EmbedEpisodeInfo]) -> [EmbedEpisodeInfo] {
+    episodes.enumerated().sorted { a, b in
+        let sa = pfExtractSeasonNumber(explicitSeason: a.element.season, name: a.element.name)
+        let sb = pfExtractSeasonNumber(explicitSeason: b.element.season, name: b.element.name)
+        if sa != sb { return sa < sb }
+        let oa = a.element.ordinal ?? (a.offset + 1)
+        let ob = b.element.ordinal ?? (b.offset + 1)
+        if oa != ob { return oa < ob }
+        return a.offset < b.offset
+    }.map(\.element)
+}
+
+func pfSortLocalEpisodesAscending(_ episodes: [JellyfinItem]) -> [JellyfinItem] {
+    episodes.enumerated().sorted { a, b in
+        let sa = pfExtractSeasonNumber(explicitSeason: a.element.ParentIndexNumber, name: a.element.Name)
+        let sb = pfExtractSeasonNumber(explicitSeason: b.element.ParentIndexNumber, name: b.element.Name)
+        if sa != sb { return sa < sb }
+        let oa = a.element.IndexNumber ?? (a.offset + 1)
+        let ob = b.element.IndexNumber ?? (b.offset + 1)
+        if oa != ob { return oa < ob }
+        return a.offset < b.offset
+    }.map(\.element)
+}
+
+func pfSortTorrentFilesAscending(_ files: [TorrentFileEntry]) -> [TorrentFileEntry] {
+    files.enumerated().sorted { a, b in
+        let sa = pfExtractSeasonNumber(explicitSeason: a.element.season, name: a.element.name)
+        let sb = pfExtractSeasonNumber(explicitSeason: b.element.season, name: b.element.name)
+        if sa != sb { return sa < sb }
+        let oa = a.element.episode ?? Int.max
+        let ob = b.element.episode ?? Int.max
+        if oa != ob { return oa < ob }
+        return a.offset < b.offset
+    }.map(\.element)
+}
+
 extension Color {
     init(hexString: String) {
         let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)

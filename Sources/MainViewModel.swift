@@ -180,6 +180,17 @@ final class MainViewModel: ObservableObject {
     @Published var liveTvLoading: Bool = false
     @Published var liveTvEpgSheet: LiveTvEpgResponse? = nil
     @Published var liveTvEpgLoading: Bool = false
+    @Published var curatedCollections: [CuratedCollection] = []
+    @Published var curatedLoading: Bool = false
+    @Published var curatedError: String? = nil
+    @Published var curatedSelectedCat: String = "all"
+    @Published var homeCollectionTitle: String = ""
+    @Published var homeCollectionSubtitle: String = ""
+    @Published var homeCollectionReturnTab: String = "all"
+    @Published var conciergePicks: [ConciergePick] = []
+    @Published var conciergeLoading: Bool = false
+    private var conciergeSeenUids = Set<String>()
+    private var lastLiveTvFetchAt: Date = .distantPast
     @Published var titleReviews: [TitleReviewItem] = []
     @Published var titleReviewsLoading: Bool = false
     @Published var partyChatUnreadCount: Int = 0
@@ -440,6 +451,13 @@ final class MainViewModel: ObservableObject {
         favorites = []
         localItems = []
         localLoaded = false
+        curatedCollections = []
+        conciergePicks = []
+        conciergeSeenUids = []
+        liveTvChannels = []
+        homeCollectionTitle = ""
+        homeCollectionSubtitle = ""
+        homeCategoryTab = "all"
         activeDetailItem = nil
         playerLaunch = nil
     }
@@ -512,6 +530,13 @@ final class MainViewModel: ObservableObject {
         offline.resumeAllWifiWaiting()
         if availableIosUpdate == nil {
             Task { await checkIosUpdate() }
+        }
+        // Quietly hydrate Live TV shelf ("Сейчас в эфире") and curated collections without blocking Home
+        if liveTvChannels.isEmpty || Date().timeIntervalSince(lastLiveTvFetchAt) > 150 {
+            Task { await loadLiveTvQuietly() }
+        }
+        if curatedCollections.isEmpty && !curatedLoading {
+            Task { await loadCuratedCollections(force: false) }
         }
     }
 
@@ -695,7 +720,7 @@ final class MainViewModel: ObservableObject {
                 Task {
                     if let eps = try? await api.fetchLocalEpisodes(seriesId: lid),
                        activeDetailItem?.stableUid == targetUid {
-                        detailLocalEpisodes = eps
+                        detailLocalEpisodes = pfSortLocalEpisodesAscending(eps)
                     }
                 }
             }
@@ -744,7 +769,8 @@ final class MainViewModel: ObservableObject {
                         }
                         let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
                         detailAnimeVoices = voicesPool
-                        detailEmbedPack = fast.embed_players
+                        let normalizedPack = normalizeEmbedPackAscending(fast.embed_players)
+                        detailEmbedPack = normalizedPack
                         let savedSrc = titleSources[targetUid]
                         let dv = ((savedSrc?.mode == "aniliberty" && !(savedSrc?.voice ?? "").isEmpty) ? savedSrc!.voice! : defaultVoice)
                             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -755,7 +781,7 @@ final class MainViewModel: ObservableObject {
                         detailAni = pickedVoice
                         if savedSrc?.mode == "embed", let st = savedSrc?.studio, !st.isEmpty {
                             detailSelectedEmbedStudio = st
-                        } else if pickedVoice == nil, let firstSt = fast.embed_players?.studios?.first {
+                        } else if pickedVoice == nil, let firstSt = normalizedPack?.studios?.first {
                             let sName = (firstSt.team?.isEmpty == false ? firstSt.team! : (firstSt.player ?? "Kodik"))
                             detailSelectedEmbedStudio = sName
                         }
@@ -774,7 +800,7 @@ final class MainViewModel: ObservableObject {
                                 else if let fq = firstQuals.first { aniQuality = fq }
                             }
                         }
-                        if let pack = fast.embed_players {
+                        if let pack = normalizedPack {
                             let prefSt = !detailSelectedEmbedStudio.isEmpty ? detailSelectedEmbedStudio :
                                 (pack.studios?.first(where: { ($0.team ?? $0.player ?? "").lowercased().contains("collaps") })?.team
                                  ?? pack.studios?.first?.team
@@ -837,16 +863,31 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func switchHomeCategory(tab: String, genre: String = "") {
+    func switchHomeCategory(tab: String, genre: String = "", preserveCollectionHeader: Bool = false) {
         homeCategoryTab = tab
         homeCategoryGenre = genre
         homeCategoryPage = 1
+        if !preserveCollectionHeader {
+            homeCollectionTitle = ""
+            homeCollectionSubtitle = ""
+            homeCollectionReturnTab = "all"
+        }
         homeCatalogTask?.cancel()
         if tab == "all" {
             homeCategoryItems = []
             homeCategoryGenres = []
             homeCategoryHasMore = false
             homeCategoryLoading = false
+            return
+        }
+        if tab == "curated" {
+            homeCategoryItems = []
+            homeCategoryGenres = []
+            homeCategoryHasMore = false
+            homeCategoryLoading = false
+            if curatedCollections.isEmpty && !curatedLoading {
+                Task { await loadCuratedCollections(force: false) }
+            }
             return
         }
         if tab == "calendar" {
@@ -890,6 +931,31 @@ final class MainViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    func openCollectionTab(tab: String, genre: String = "", title: String, subtitle: String = "", returnTo: String? = nil) {
+        homeCollectionReturnTab = returnTo ?? (homeCategoryTab == "curated" ? "curated" : "all")
+        homeCollectionTitle = title
+        homeCollectionSubtitle = subtitle
+        homeCategoryMood = ""
+        homeCategoryCountry = ""
+        selectedTab = .home
+        switchHomeCategory(tab: tab, genre: genre, preserveCollectionHeader: true)
+    }
+
+    func normalizeEmbedPackAscending(_ pack: EmbedPlayerPack?) -> EmbedPlayerPack? {
+        guard var p = pack else { return nil }
+        if let eps = p.episodes, !eps.isEmpty {
+            p.episodes = pfSortEmbedEpisodesAscending(eps)
+        }
+        if let se = p.studio_episodes, !se.isEmpty {
+            var sortedMap: [String: [EmbedEpisodeInfo]] = [:]
+            for (k, arr) in se {
+                sortedMap[k] = pfSortEmbedEpisodesAscending(arr)
+            }
+            p.studio_episodes = sortedMap
+        }
+        return p
     }
 
     func loadMoreHomeCategory() {
@@ -1228,22 +1294,49 @@ final class MainViewModel: ObservableObject {
                     }
                 case "local":
                     if let lid = item.local_id, !lid.isEmpty {
+                        if item.type != "movie" {
+                            let eps = matchesDetail && !detailLocalEpisodes.isEmpty
+                                ? detailLocalEpisodes
+                                : pfSortLocalEpisodesAscending((try? await api.fetchLocalEpisodes(seriesId: lid)) ?? [])
+                            if let first = eps.first {
+                                let sNum = pfExtractSeasonNumber(explicitSeason: first.ParentIndexNumber, name: first.Name)
+                                let eNum = first.IndexNumber ?? 1
+                                let sub = "S\(sNum)E\(eNum)" + ((first.Name?.isEmpty == false) ? " · \(first.Name!)" : "")
+                                playLocalItem(item, playId: first.id, subtitle: sub, episodeNum: eNum, allEpisodes: eps, epIndex: 0, resumeSec: dlStart)
+                                return
+                            }
+                        }
                         playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil, resumeSec: dlStart)
                         return
                     }
                 case "embed":
-                    let pack = qp.embed_players ?? (matchesDetail ? detailEmbedPack : nil)
-                    if matchesDetail, let p = pack { detailEmbedPack = p }
-                    let stName = (qp.studio?.isEmpty == false ? qp.studio! : nil) ?? pack?.studios?.first?.team ?? pack?.studios?.first?.player ?? "Kodik"
-                    let eps = pack?.studio_episodes?[stName] ?? pack?.episodes ?? []
-                    if let resolved = qp.resolved_stream, !eps.isEmpty {
-                        let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
-                        launchResolvedEmbedStream(item: item, studio: stName, epIndex: idx, episodes: eps, resolved: resolved, pack: pack, resumeSec: dlStart)
-                        return
-                    } else if !eps.isEmpty {
-                        let idx = min(max(0, qp.ep_index ?? 0), eps.count - 1)
-                        playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps, resumeSec: dlStart)
-                        return
+                    let rawPack = qp.embed_players ?? (matchesDetail ? detailEmbedPack : nil)
+                    let sortedPack = normalizeEmbedPackAscending(rawPack)
+                    if matchesDetail, let p = sortedPack { detailEmbedPack = p }
+                    let stName = (qp.studio?.isEmpty == false ? qp.studio! : nil) ?? sortedPack?.studios?.first?.team ?? sortedPack?.studios?.first?.player ?? "Kodik"
+                    let rawEps = rawPack?.studio_episodes?[stName] ?? rawPack?.episodes ?? []
+                    let sortedEps = sortedPack?.studio_episodes?[stName] ?? sortedPack?.episodes ?? pfSortEmbedEpisodesAscending(rawEps)
+                    let reqIdx = qp.ep_index ?? 0
+                    if !sortedEps.isEmpty {
+                        // Default to Season 1 Episode 1 when starting fresh (ep_index == 0 / nil)
+                        if reqIdx <= 0 {
+                            let ep0 = sortedEps[0]
+                            if let resolved = qp.resolved_stream, rawEps.first?.id == ep0.id {
+                                launchResolvedEmbedStream(item: item, studio: stName, epIndex: 0, episodes: sortedEps, resolved: resolved, pack: sortedPack, resumeSec: dlStart)
+                            } else {
+                                playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: sortedEps, resumeSec: dlStart)
+                            }
+                            return
+                        }
+                        let targetId = (reqIdx < rawEps.count) ? rawEps[reqIdx].id : nil
+                        let mappedIdx = targetId.flatMap { tid in sortedEps.firstIndex(where: { $0.id == tid }) } ?? min(max(0, reqIdx), sortedEps.count - 1)
+                        if let resolved = qp.resolved_stream {
+                            launchResolvedEmbedStream(item: item, studio: stName, epIndex: mappedIdx, episodes: sortedEps, resolved: resolved, pack: sortedPack, resumeSec: dlStart)
+                            return
+                        } else {
+                            playEmbedEpisode(item, studio: stName, index: mappedIdx, episodesOverride: sortedEps, resumeSec: dlStart)
+                            return
+                        }
                     }
                 case "aniliberty":
                     if let ani = qp.aniliberty, !ani.episodes.isEmpty {
@@ -1268,7 +1361,7 @@ final class MainViewModel: ObservableObject {
             }
             if savedSrc?.mode == "embed", let pack = detailEmbedPack, let studios = pack.studios, !studios.isEmpty {
                 let stName = (savedSrc?.studio?.isEmpty == false ? savedSrc!.studio! : nil) ?? studios.first?.team ?? "Kodik"
-                let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                let eps = pfSortEmbedEpisodesAscending(pack.studio_episodes?[stName] ?? pack.episodes ?? [])
                 if !eps.isEmpty {
                     playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps, resumeSec: dlStart)
                     return
@@ -1285,7 +1378,7 @@ final class MainViewModel: ObservableObject {
             }
             if let pack = detailEmbedPack, let st0 = pack.studios?.first {
                 let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
-                let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                let eps = pfSortEmbedEpisodesAscending(pack.studio_episodes?[stName] ?? pack.episodes ?? [])
                 if !eps.isEmpty {
                     playEmbedEpisode(item, studio: stName, index: 0, episodesOverride: eps, resumeSec: dlStart)
                     return
@@ -1816,10 +1909,13 @@ final class MainViewModel: ObservableObject {
         let targetEp: Int? = (item.type == "movie") ? nil : (detailNextUnwatchedEp ?? ((watchedEpisodes[item.stableUid]?.max() ?? 0) > 0 ? (watchedEpisodes[item.stableUid]!.max()! + 1) : nil))
         Task {
             do {
-                let pack = try await api.openTorrent(release: release, item: item, targetEpisode: targetEp)
+                var pack = try await api.openTorrent(release: release, item: item, targetEpisode: targetEp)
+                pack.files = pfSortTorrentFilesAscending(pack.files)
                 openingTorrent = false
                 detailPack = pack
-                let recFile = pack.recommended_file_id.flatMap { rid in pack.files.first(where: { $0.id == rid }) }
+                let recFile = (targetEp != nil)
+                    ? pack.recommended_file_id.flatMap { rid in pack.files.first(where: { $0.id == rid }) }
+                    : nil
                 if pack.files.isEmpty {
                     startingPlay = false
                     showToast("Видеофайлы в раздаче не найдены")
@@ -3430,10 +3526,272 @@ final class MainViewModel: ObservableObject {
             liveTvGroups = res.groups ?? []
             liveTvCustomM3u = res.custom_m3u ?? ""
             liveTvCustomEpg = res.custom_epg ?? ""
+            lastLiveTvFetchAt = Date()
         } catch {
             showToast("Не удалось загрузить каналы")
         }
         liveTvLoading = false
+    }
+
+    func loadLiveTvQuietly() async {
+        guard !liveTvLoading else { return }
+        do {
+            let res = try await api.fetchLiveTvChannels(refresh: false)
+            if let chs = res.channels, !chs.isEmpty {
+                liveTvChannels = chs
+                liveTvGroups = res.groups ?? []
+                liveTvCustomM3u = res.custom_m3u ?? ""
+                liveTvCustomEpg = res.custom_epg ?? ""
+                lastLiveTvFetchAt = Date()
+            }
+        } catch {
+            // Silent background refresh for Home Live TV shelf
+        }
+    }
+
+    var homeLiveTvChannels: [LiveTvChannel] {
+        guard !liveTvChannels.isEmpty else { return [] }
+        let scored: [(ch: LiveTvChannel, score: Int, idx: Int)] = liveTvChannels.enumerated().map { idx, ch in
+            var sc = 0
+            if ch.is_favorite == true { sc += 140 }
+            let hasProg = !(ch.program_now?.title ?? "").isEmpty
+            let hasThumb = !(ch.program_now?.thumb ?? "").isEmpty
+            if hasProg { sc += 45 }
+            if hasThumb { sc += 65 }
+            if ch.dvr == true { sc += 12 }
+            let nm = ch.name.lowercased()
+            let grp = (ch.group ?? "").lowercased()
+            if grp.contains("кино") || grp.contains("федерал") || grp.contains("популяр") || grp.contains("развлеч") {
+                sc += 28
+            }
+            if nm.contains("hd") || nm.contains("fhd") { sc += 10 }
+            if nm.range(of: "\\+\\d", options: .regularExpression) != nil { sc -= 28 }
+            if nm.contains("оригинал") || nm.contains("тест") || nm.contains("резерв") { sc -= 20 }
+            return (ch, sc, idx)
+        }.sorted { ($0.score != $1.score) ? ($0.score > $1.score) : ($0.idx < $1.idx) }
+
+        var out: [LiveTvChannel] = []
+        var seenBase = Set<String>()
+        for row in scored {
+            if out.count >= 16 { break }
+            let base = row.ch.name.lowercased()
+                .replacingOccurrences(of: "\\s*(hd|fhd|uhd|4k|\\+\\d+)\\b", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "[^a-zа-яё0-9]+", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !base.isEmpty && seenBase.contains(base) { continue }
+            if !base.isEmpty { seenBase.insert(base) }
+            out.append(row.ch)
+        }
+        return out
+    }
+
+    func loadCuratedCollections(force: Bool = false) async {
+        if curatedLoading { return }
+        if !force && !curatedCollections.isEmpty { return }
+        curatedLoading = true
+        curatedError = nil
+        do {
+            let cols = try await api.fetchCuratedCollections()
+            curatedCollections = cols.filter { !($0.items ?? []).isEmpty }
+        } catch {
+            curatedError = error.localizedDescription
+        }
+        curatedLoading = false
+    }
+
+    func runKinopodborConcierge(company: String, format: String, mood: String, reroll: Bool = false) async {
+        conciergeLoading = true
+        if !reroll {
+            conciergeSeenUids.removeAll()
+        }
+        defer { conciergeLoading = false }
+
+        let targetType: String
+        switch format {
+        case "movie": targetType = "movie"
+        case "series": targetType = "series"
+        case "anime": targetType = "anime"
+        case "cartoon": targetType = "movie"
+        default: targetType = "all"
+        }
+
+        let targetGenre: String
+        let targetMoodParam: String
+        let targetTab: String
+        switch mood {
+        case "cozy":
+            targetGenre = company == "family" ? "Семейный" : (company == "date" ? "Мелодрама" : "Комедия")
+            targetMoodParam = "cozy"
+        case "adrenaline":
+            targetGenre = "Боевик"
+            targetMoodParam = "adrenaline"
+        case "mindbend":
+            targetGenre = "Детектив"
+            targetMoodParam = "mindbend"
+        case "scifi":
+            targetGenre = "Фантастика"
+            targetMoodParam = "scifi"
+        case "laugh":
+            targetGenre = "Комедия"
+            targetMoodParam = "cozy"
+        case "thrill":
+            targetGenre = "Триллер"
+            targetMoodParam = "mindbend"
+        default:
+            targetGenre = ""
+            targetMoodParam = ""
+        }
+
+        if format == "cartoon" || company == "family" {
+            targetTab = format == "cartoon" ? "cartoons_disney" : "theme_family"
+        } else if format == "anime" {
+            targetTab = "anime_top"
+        } else if format == "series" {
+            targetTab = "series"
+        } else if format == "movie" {
+            targetTab = "movies"
+        } else {
+            targetTab = mood == "mindbend" ? "theme_mindfuck" : (mood == "scifi" ? "theme_future_danger" : "movies")
+        }
+
+        let pagePick = reroll ? Int.random(in: 2...4) : 1
+        async let rouletteReq = try? api.rollSmartRoulette(
+            type: targetType,
+            genre: format == "cartoon" ? "Мультфильм" : targetGenre,
+            era: "all",
+            minRating: 6.5,
+            unwatchedOnly: true
+        )
+        async let catReq = try? api.fetchCatalog(
+            tab: targetTab,
+            page: pagePick,
+            genre: (targetTab == "movies" || targetTab == "series") ? targetGenre : "",
+            hideWatched: true,
+            mood: (targetTab == "movies" || targetTab == "series") ? targetMoodParam : ""
+        )
+
+        var pool: [CatalogItem] = []
+        if let rItems = (await rouletteReq)?.items { pool.append(contentsOf: rItems) }
+        if let cItems = (await catReq)?.items { pool.append(contentsOf: cItems) }
+        pool.append(contentsOf: curatedCollections.flatMap { $0.items ?? [] })
+        pool.append(contentsOf: homeSections.flatMap { $0.items })
+
+        let moodKeywords: [String] = {
+            switch mood {
+            case "cozy": return ["комед", "семейн", "мелодрам", "приключ", "повседнев", "романт", "мульт"]
+            case "adrenaline": return ["боевик", "экшен", "приключ", "криминал", "триллер", "военн"]
+            case "mindbend": return ["детектив", "триллер", "мистик", "психолог", "фантаст", "криминал"]
+            case "scifi": return ["фантаст", "киберпанк", "космос", "фэнтези", "приключ"]
+            case "laugh": return ["комед", "мульт", "семейн", "ситком"]
+            case "thrill": return ["ужас", "хоррор", "триллер", "мистик", "детектив"]
+            default: return []
+            }
+        }()
+        let companyKeywords: [String] = {
+            switch company {
+            case "date": return ["романт", "мелодрам", "комед", "драм", "триллер"]
+            case "friends": return ["боевик", "комед", "ужас", "криминал", "фантаст", "триллер"]
+            case "family": return ["семейн", "мульт", "приключ", "фэнтези", "комед"]
+            default: return ["триллер", "драм", "фантаст", "детектив", "аниме"]
+            }
+        }()
+
+        let companyLabel: String = {
+            switch company {
+            case "date": return "Для двоих"
+            case "friends": return "Для компании"
+            case "family": return "Для всей семьи"
+            default: return "Соло-сеанс"
+            }
+        }()
+        let moodLabel: String = {
+            switch mood {
+            case "cozy": return "уютное настроение"
+            case "adrenaline": return "заряд драйва"
+            case "mindbend": return "интрига и загадка"
+            case "scifi": return "фантастический мир"
+            case "laugh": return "отличный юмор"
+            case "thrill": return "напряжённый саспенс"
+            default: return "точный выбор"
+            }
+        }()
+
+        var seen = Set<String>()
+        var scored: [(item: CatalogItem, score: Double, reason: String)] = []
+        for it in pool {
+            let uid = it.stableUid
+            if uid.isEmpty || seen.contains(uid) || it.nonEmptyPoster == nil { continue }
+            seen.insert(uid)
+            if reroll && conciergeSeenUids.contains(uid) { continue }
+
+            let genresLow = (it.genres ?? []).map { $0.lowercased() }.joined(separator: " ")
+            let titleLow = it.displayTitle.lowercased()
+            let isCartoon = genresLow.contains("мульт") || genresLow.contains("анимац") || genresLow.contains("семейн")
+            let isHorror = genresLow.contains("ужас") || genresLow.contains("хоррор")
+
+            if company == "family" && isHorror { continue }
+
+            var sc = 76.0
+            let rating = it.numericRating
+            if rating >= 8.2 { sc += 10.0 }
+            else if rating >= 7.5 { sc += 7.0 }
+            else if rating >= 6.8 { sc += 4.0 }
+
+            // Format fit
+            if format == "cartoon" {
+                if isCartoon { sc += 11.0 } else { sc -= 12.0 }
+            } else if format != "any" {
+                if (it.type ?? "movie") == format { sc += 9.0 } else { sc -= 14.0 }
+            } else {
+                sc += 4.0
+            }
+
+            // Mood & company keyword hits
+            var moodHits = 0
+            for kw in moodKeywords where genresLow.contains(kw) || titleLow.contains(kw) {
+                moodHits += 1
+            }
+            sc += Double(min(moodHits, 3)) * 3.8
+
+            var compHits = 0
+            for kw in companyKeywords where genresLow.contains(kw) {
+                compHits += 1
+            }
+            sc += Double(min(compHits, 2)) * 2.5
+
+            // Unwatched bonus
+            let st = listBadges[uid]?.status ?? ""
+            if st == "completed" {
+                sc -= 15.0
+            } else if st == "planned" {
+                sc += 4.0
+            }
+
+            // Small deterministic jitter for fresh rerolls
+            sc += Double.random(in: 0.0...2.4)
+
+            let reasonStr = "\(companyLabel) · \(moodLabel)"
+            scored.append((it, sc, reasonStr))
+        }
+
+        scored.sort { $0.score > $1.score }
+        let top6 = Array(scored.prefix(6))
+        if top6.isEmpty && reroll {
+            conciergeSeenUids.removeAll()
+            await runKinopodborConcierge(company: company, format: format, mood: mood, reroll: false)
+            return
+        }
+
+        var picks: [ConciergePick] = []
+        for (idx, row) in top6.enumerated() {
+            conciergeSeenUids.insert(row.item.stableUid)
+            let rawPct = Int(row.score.rounded())
+            let ceiling = max(86, 99 - idx * 2)
+            let pct = min(ceiling, max(84, rawPct))
+            picks.append(ConciergePick(item: row.item, matchPercent: pct, reason: row.reason))
+        }
+        picks.sort { $0.matchPercent > $1.matchPercent }
+        conciergePicks = picks
     }
 
     func toggleLiveTvFav(chId: String) {

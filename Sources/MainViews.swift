@@ -344,6 +344,7 @@ struct HomeView: View {
     @State private var showPartySheet = false
     @State private var showRemoteSheet = false
     @State private var showFunSheet = false
+    @State private var showConciergeSheet = false
     @State private var showTvCfgSheet = false
     @State private var updateBannerDismissed = false
     @State private var tvM3uDraft = ""
@@ -379,6 +380,7 @@ struct HomeView: View {
                             .frame(width: 36, height: 36)
                             .background(.ultraThinMaterial, in: Circle())
                     } else {
+                        IconCircleButton(icon: "wand.and.stars") { showConciergeSheet = true }
                         IconCircleButton(icon: "dice.fill") { showFunSheet = true }
                     }
                     IconCircleButton(icon: "dot.radiowaves.left.and.right") {
@@ -472,9 +474,10 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
 
-                // Category Tabs (Всё | Свежие серии | Аниме | Топ Аниме | Фильмы | Сериалы | Смотрю | В планах)
+                // Category Tabs (Всё | Подборки | Аниме | Свежие серии | Топ Аниме | Фильмы | Сериалы | Календарь | ТВ-каналы | Смотрю | В планах)
                 let catTabs: [(String, String)] = [
                     ("all", "Всё"),
+                    ("curated", "Подборки"),
                     ("anime", "Аниме"),
                     ("anime_new", "Свежие серии"),
                     ("anime_top", "Топ Аниме"),
@@ -490,7 +493,8 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(catTabs, id: \.0) { tabKey, title in
-                            FilterChip(title: title, icon: tabKey == "tv_live" ? "tv" : nil, active: vm.homeCategoryTab == tabKey) {
+                            let chipIcon: String? = (tabKey == "tv_live") ? "tv" : (tabKey == "curated" ? "square.grid.2x2.fill" : nil)
+                            FilterChip(title: title, icon: chipIcon, active: vm.homeCategoryTab == tabKey) {
                                 vm.switchHomeCategory(tab: tabKey)
                             }
                         }
@@ -598,6 +602,27 @@ struct HomeView: View {
                     }
                 }
 
+                // CineVerse v2.6.0: Live TV "Сейчас в эфире" Shelf
+                HomeLiveTvShelf(channels: vm.homeLiveTvChannels) {
+                    vm.switchHomeCategory(tab: "tv_live")
+                }
+
+                // CineVerse v2.6.0: Interactive 3-Step "Киноподбор" Banner
+                HomeKinopodborBanner(
+                    onStartQuiz: { showConciergeSheet = true },
+                    onOpenCurated: { vm.switchHomeCategory(tab: "curated") }
+                )
+
+                // CineVerse v2.6.0: "Вселенные и студии" Colorful Vector Cards
+                HomeUniversesShelf { tab, title, subtitle in
+                    vm.openCollectionTab(tab: tab, title: title, subtitle: subtitle, returnTo: "all")
+                }
+
+                // CineVerse v2.6.0: "Популярные жанры" Colorful Vector Cards
+                HomeGenresShelf { genre, title in
+                    vm.openCollectionTab(tab: "movies", genre: genre, title: "Жанр: \(title)", subtitle: "Лучшие фильмы и хиты в жанре «\(title)»", returnTo: "all")
+                }
+
                 // Catalog Sections
                 ForEach(vm.homeSections) { section in
                     if !section.items.isEmpty {
@@ -674,6 +699,8 @@ struct HomeView: View {
                             }
                         }
                     }
+                } else if vm.homeCategoryTab == "curated" {
+                    CuratedCollectionsView()
                 } else if vm.homeCategoryTab == "calendar" {
                     if vm.calendarLoading && vm.calendarData == nil {
                         HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 220)
@@ -983,6 +1010,40 @@ struct HomeView: View {
                         }
                     }
                 } else {
+                    if !vm.homeCollectionTitle.isEmpty {
+                        LiquidGlassCard(cornerRadius: 18) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    vm.switchHomeCategory(tab: vm.homeCollectionReturnTab)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 32, height: 32)
+                                        .background(Color.white.opacity(0.11), in: Circle())
+                                        .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.9))
+                                }
+                                .buttonStyle(.plain)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(vm.homeCollectionTitle)
+                                        .font(.system(size: 17, weight: .heavy))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    if !vm.homeCollectionSubtitle.isEmpty {
+                                        Text(vm.homeCollectionSubtitle)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .padding(12)
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             FilterChip(title: vm.categoryGridWide ? "16:9 Плитка" : "Постеры", active: vm.categoryGridWide) {
@@ -1098,6 +1159,11 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showFunSheet) {
             RouletteAndSwipeSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showConciergeSheet) {
+            KinopodborConciergeSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -2327,6 +2393,8 @@ struct DetailView: View {
     @State private var torrentFilterVoice: String = "all"
     @State private var torrentHideCam: Bool = false
     @State private var packSeasonFilter: String = "all"
+    @State private var selectedEmbedSeason: Int = 1
+    @State private var selectedLocalSeason: Int = 1
     @State private var showMarkUpToAlert: Bool = false
     @State private var markUpToInput: String = ""
     @State private var noteDraft: String = ""
@@ -2712,62 +2780,9 @@ struct DetailView: View {
                         }
                     }
 
-                    // Local Server Series Episodes
+                    // Local Server Series Episodes (with strictly ascending Season 1..N tabs)
                     if !(item.local_id ?? "").isEmpty, !vm.detailLocalEpisodes.isEmpty {
-                        LiquidGlassCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("Серии на сервере (\(vm.detailLocalEpisodes.count))")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    Button {
-                                        for (idx, ep) in vm.detailLocalEpisodes.enumerated() {
-                                            let eNum = ep.IndexNumber ?? (idx + 1)
-                                            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + " · \(ep.Name ?? "")"
-                                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
-                                        }
-                                    } label: {
-                                        Label("Скачать все", systemImage: "arrow.down.circle.fill")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(PfColors.accent)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                ForEach(Array(vm.detailLocalEpisodes.enumerated()), id: \.element.id) { idx, ep in
-                                    let eNum = ep.IndexNumber ?? (idx + 1)
-                                    let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
-                                    let dlId = "loc:\(ep.id)"
-                                    let saved = vm.offline.findCompleted(dlId) != nil
-                                    HStack(spacing: 10) {
-                                        Button {
-                                            vm.playLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: vm.detailLocalEpisodes, epIndex: idx)
-                                        } label: {
-                                            HStack {
-                                                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(PfColors.accent)
-                                                Text(lbl).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                                                Spacer()
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        Button {
-                                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
-                                        } label: {
-                                            Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                                                .font(.system(size: 18))
-                                                .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(10)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .padding(.horizontal, 16)
+                        localEpisodesCardView
                     }
 
                     // Unreleased banner OR Unified Studios & Episodes + Third-Party Players
@@ -3003,7 +3018,114 @@ struct DetailView: View {
                     }
                 }
             }
+            .onChange(of: item.stableUid) { _ in
+                selectedEmbedSeason = 1
+                selectedLocalSeason = 1
+                packSeasonFilter = "all"
+            }
+            .onChange(of: vm.detailSelectedEmbedStudio) { _ in
+                selectedEmbedSeason = 1
+            }
         }
+    }
+
+    private struct IndexedLocalEp: Identifiable {
+        let origIdx: Int
+        let ep: JellyfinItem
+        var id: String { ep.id }
+    }
+
+    private struct IndexedEmbedEp: Identifiable {
+        let origIdx: Int
+        let ep: EmbedEpisodeInfo
+        var id: Int { origIdx }
+    }
+
+    @ViewBuilder
+    private var localEpisodesCardView: some View {
+        let indexedLocal: [IndexedLocalEp] = vm.detailLocalEpisodes.enumerated().map {
+            IndexedLocalEp(origIdx: $0.offset, ep: $0.element)
+        }
+        let localSeasonGroups: [Int: [IndexedLocalEp]] = Dictionary(grouping: indexedLocal) { row in
+            pfExtractSeasonNumber(explicitSeason: row.ep.ParentIndexNumber, name: row.ep.Name)
+        }
+        let localSeasonNums = localSeasonGroups.keys.sorted()
+        let activeLocalSeason = localSeasonNums.contains(selectedLocalSeason) ? selectedLocalSeason : (localSeasonNums.first ?? 1)
+        let visibleLocalRows: [IndexedLocalEp] = localSeasonNums.count > 1
+            ? (localSeasonGroups[activeLocalSeason] ?? [])
+            : indexedLocal
+
+        LiquidGlassCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Серии на сервере (\(vm.detailLocalEpisodes.count))")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button {
+                        for (idx, ep) in vm.detailLocalEpisodes.enumerated() {
+                            let eNum = ep.IndexNumber ?? (idx + 1)
+                            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + " · \(ep.Name ?? "")"
+                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
+                        }
+                    } label: {
+                        Label("Скачать все", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(PfColors.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if localSeasonNums.count > 1 {
+                    SeasonTabsBar(
+                        seasons: localSeasonNums,
+                        selectedSeason: activeLocalSeason,
+                        countForSeason: { sn in (localSeasonGroups[sn] ?? []).count },
+                        isSeasonCompleted: { sn in
+                            let rows = localSeasonGroups[sn] ?? []
+                            return !rows.isEmpty && rows.allSatisfy { row in
+                                vm.isEpisodeWatched(item, epNum: row.ep.IndexNumber ?? (row.origIdx + 1))
+                            }
+                        },
+                        onSelect: { sn in selectedLocalSeason = sn }
+                    )
+                }
+
+                ForEach(visibleLocalRows) { row in
+                    let idx = row.origIdx
+                    let ep = row.ep
+                    let eNum = ep.IndexNumber ?? (idx + 1)
+                    let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+                    let dlId = "loc:\(ep.id)"
+                    let saved = vm.offline.findCompleted(dlId) != nil
+                    HStack(spacing: 10) {
+                        Button {
+                            vm.playLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: vm.detailLocalEpisodes, epIndex: idx)
+                        } label: {
+                            HStack {
+                                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(PfColors.accent)
+                                Text(lbl).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            vm.downloadLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum)
+                        } label: {
+                            Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
+                                .font(.system(size: 18))
+                                .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
@@ -3163,16 +3285,47 @@ struct DetailView: View {
 
     @ViewBuilder
     private func embedEpisodesSection(_ activeEmbedEps: [EmbedEpisodeInfo]) -> some View {
+        let sortedEps = pfSortEmbedEpisodesAscending(activeEmbedEps)
+        let indexedEps: [IndexedEmbedEp] = sortedEps.enumerated().map {
+            IndexedEmbedEp(origIdx: $0.offset, ep: $0.element)
+        }
+        let seasonGroups: [Int: [IndexedEmbedEp]] = Dictionary(grouping: indexedEps) { row in
+            pfExtractSeasonNumber(explicitSeason: row.ep.season, name: row.ep.name)
+        }
+        let seasonNums = seasonGroups.keys.sorted()
+        let multiSeason = (item.type != "movie") && (seasonNums.count > 1)
+        let activeSeason = seasonNums.contains(selectedEmbedSeason) ? selectedEmbedSeason : (seasonNums.first ?? 1)
+        let visibleRows: [IndexedEmbedEp] = multiSeason
+            ? (seasonGroups[activeSeason] ?? [])
+            : indexedEps
+
+        if multiSeason {
+            SeasonTabsBar(
+                seasons: seasonNums,
+                selectedSeason: activeSeason,
+                countForSeason: { sn in (seasonGroups[sn] ?? []).count },
+                isSeasonCompleted: { sn in
+                    let rows = seasonGroups[sn] ?? []
+                    return !rows.isEmpty && rows.allSatisfy { row in
+                        vm.isEpisodeWatched(item, epNum: row.ep.ordinal ?? (row.origIdx + 1))
+                    }
+                },
+                onSelect: { sn in selectedEmbedSeason = sn }
+            )
+        }
+
         let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
         LazyVGrid(columns: epCols, spacing: 8) {
-            ForEach(Array(activeEmbedEps.enumerated()), id: \.offset) { idx, ep in
+            ForEach(visibleRows) { row in
+                let idx = row.origIdx
+                let ep = row.ep
                 let ord = ep.ordinal ?? (idx + 1)
                 let watched = vm.isEpisodeWatched(item, epNum: ord)
                 let lbl = (item.type == "movie")
                     ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
                     : "\(ord)"
                 Button {
-                    vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
+                    vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: sortedEps)
                 } label: {
                     HStack(spacing: 4) {
                         if watched {
@@ -3192,7 +3345,7 @@ struct DetailView: View {
                 .buttonStyle(.plain)
                 .contextMenu {
                     Button {
-                        vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: activeEmbedEps)
+                        vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: sortedEps)
                     } label: {
                         Label("Смотреть", systemImage: "play.fill")
                     }
@@ -3211,23 +3364,23 @@ struct DetailView: View {
                 }
             }
         }
-        if activeEmbedEps.count > 1 {
+        if sortedEps.count > 1 {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     GlassPillButton(title: "След. 5", icon: "arrow.down.circle") {
-                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 5, rx9070_4k: false)
+                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: sortedEps, maxCount: 5, rx9070_4k: false)
                     }
-                    GlassPillButton(title: "Скачать все (\(activeEmbedEps.count))", icon: "arrow.down.circle") {
-                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: false)
+                    GlassPillButton(title: "Скачать все (\(sortedEps.count))", icon: "arrow.down.circle") {
+                        vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: sortedEps, maxCount: 0, rx9070_4k: false)
                     }
                     if vm.gpuOnline {
                         GlassPillButton(title: "Все в 4K", icon: "sparkles.tv", primary: true) {
-                            vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: activeEmbedEps, maxCount: 0, rx9070_4k: true)
+                            vm.downloadEmbedBatch(item, studio: vm.detailSelectedEmbedStudio, episodes: sortedEps, maxCount: 0, rx9070_4k: true)
                         }
                     }
                 }
             }
-        } else if let firstEp = activeEmbedEps.first, item.type == "movie" {
+        } else if let firstEp = sortedEps.first, item.type == "movie" {
             HStack(spacing: 8) {
                 GlassPillButton(title: "Скачать", icon: "arrow.down.circle") {
                     vm.downloadEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, ep: firstEp, index: 0, rx9070_4k: false)
@@ -3357,7 +3510,7 @@ struct DetailView: View {
                         HStack(spacing: 6) {
                             FilterChip(title: "Все", active: packSeasonFilter == "all") { packSeasonFilter = "all" }
                             ForEach(seasons, id: \.self) { sn in
-                                FilterChip(title: "\(sn) сезон", active: packSeasonFilter == String(sn)) { packSeasonFilter = String(sn) }
+                                FilterChip(title: "Сезон \(sn)", active: packSeasonFilter == String(sn)) { packSeasonFilter = String(sn) }
                             }
                         }
                     }
