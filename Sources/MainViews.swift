@@ -357,11 +357,13 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 // Header
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PanderFlix")
-                            .font(.system(size: 25, weight: .heavy))
+                            .font(.system(size: 23, weight: .heavy))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Button {
                             vm.selectTab(.profile)
                         } label: {
@@ -369,27 +371,49 @@ struct HomeView: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(PfColors.accent)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .buttonStyle(.plain)
                     }
-                    Spacer()
+                    .layoutPriority(1)
+                    Spacer(minLength: 6)
 
                     if vm.rollingRandom {
                         ProgressView()
                             .tint(PfColors.accent)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .background(.ultraThinMaterial, in: Circle())
                     } else {
-                        IconCircleButton(icon: "wand.and.stars") { showConciergeSheet = true }
-                        IconCircleButton(icon: "dice.fill") { showFunSheet = true }
+                        IconCircleButton(icon: "wand.and.stars", size: 34) { showConciergeSheet = true }
+                        IconCircleButton(icon: "dice.fill", size: 34) { showFunSheet = true }
                     }
-                    IconCircleButton(icon: "dot.radiowaves.left.and.right") {
-                        vm.refreshRemoteState()
-                        showRemoteSheet = true
+                    IconCircleButton(icon: "person.2.fill", size: 34) { showPartySheet = true }
+                    Menu {
+                        Button {
+                            vm.refreshRemoteState()
+                            showRemoteSheet = true
+                        } label: {
+                            Label("Пульт для ТВ", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                        Button {
+                            showProfileSheet = true
+                        } label: {
+                            Label("Настройки плеера", systemImage: "slider.horizontal.3")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            vm.logout()
+                        } label: {
+                            Label("Выйти из аккаунта", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
-                    IconCircleButton(icon: "person.2.fill") { showPartySheet = true }
-                    IconCircleButton(icon: "slider.horizontal.3") { showProfileSheet = true }
-                    IconCircleButton(icon: "rectangle.portrait.and.arrow.right") { vm.logout() }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -1388,13 +1412,14 @@ struct LiveTvEpgSheetView: View {
 
 struct IconCircleButton: View {
     let icon: String
+    var size: CGFloat = 36
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(.system(size: size <= 34 ? 13.5 : 14.5, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
+                .frame(width: size, height: size)
                 .background(.ultraThinMaterial, in: Circle())
                 .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
         }

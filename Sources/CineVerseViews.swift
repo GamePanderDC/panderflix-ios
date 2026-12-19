@@ -350,10 +350,22 @@ struct HomeUniversesShelf: View {
             accent: Color(hexString: "#67E8F9")
         ),
         UniverseTileSpec(
-            id: "oscar", tag: "ПРЕМИЯ", title: "Оскар", subtitle: "Культовые шедевры",
-            tab: "theme_film_school", icon: "crown.fill", secondaryIcon: "film.fill",
+            id: "oscar", tag: "ПРЕМИЯ", title: "Оскар", subtitle: "Лауреаты кинопремии",
+            tab: "theme_oscar", icon: "crown.fill", secondaryIcon: "film.fill",
             colors: [Color(hexString: "#D97706"), Color(hexString: "#BE123C"), Color(hexString: "#0C1222")],
             accent: Color(hexString: "#FCD34D")
+        ),
+        UniverseTileSpec(
+            id: "games", tag: "ГЕЙМИНГ", title: "По играм", subtitle: "Аркейн, Фоллаут, TLOU",
+            tab: "theme_games_cinema", icon: "gamecontroller.fill", secondaryIcon: "bolt.fill",
+            colors: [Color(hexString: "#DC2626"), Color(hexString: "#7C3AED"), Color(hexString: "#0C1222")],
+            accent: Color(hexString: "#FB7185")
+        ),
+        UniverseTileSpec(
+            id: "space", tag: "КОСМОС", title: "Галактики", subtitle: "Дюна и Интерстеллар",
+            tab: "theme_space_odyssey", icon: "sparkles", secondaryIcon: "moon.stars.fill",
+            colors: [Color(hexString: "#0284C7"), Color(hexString: "#4338CA"), Color(hexString: "#0C1222")],
+            accent: Color(hexString: "#7DD3FC")
         ),
     ]
 
@@ -384,54 +396,63 @@ struct HomeUniversesShelf: View {
                                     endPoint: .bottomTrailing
                                 )
 
-                                // Decorative vector artwork (lightweight native shapes + SF Symbol)
-                                ZStack {
-                                    Circle()
-                                        .stroke(tile.accent.opacity(0.28), lineWidth: 5)
-                                        .frame(width: 92, height: 92)
-                                    Circle()
-                                        .fill(tile.accent.opacity(0.16))
-                                        .frame(width: 62, height: 62)
-                                    Image(systemName: tile.icon)
-                                        .font(.system(size: 38, weight: .semibold))
-                                        .foregroundStyle(
-                                            LinearGradient(
-                                                colors: [.white, tile.accent],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                }
-                                .offset(x: 84, y: 12)
+                                // Decorative vector artwork (right-aligned, never colliding with text)
+                                LinearGradient(
+                                    colors: [Color.black.opacity(0.46), Color.black.opacity(0.18), Color.clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
 
-                                VStack(alignment: .leading, spacing: 0) {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: tile.secondaryIcon)
-                                            .font(.system(size: 8.5, weight: .bold))
-                                        Text(tile.tag)
-                                            .font(.system(size: 9.5, weight: .heavy))
-                                            .kerning(0.6)
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: tile.secondaryIcon)
+                                                .font(.system(size: 8.5, weight: .bold))
+                                            Text(tile.tag)
+                                                .font(.system(size: 9.5, weight: .heavy))
+                                                .kerning(0.6)
+                                        }
+                                        .foregroundStyle(.white.opacity(0.94))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(Color.black.opacity(0.32), in: Capsule())
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.7))
+
+                                        Spacer(minLength: 4)
+
+                                        Text(tile.title)
+                                            .font(.system(size: 15.5, weight: .heavy))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Text(tile.subtitle)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.84))
+                                            .lineLimit(1)
                                     }
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(Color.black.opacity(0.28), in: Capsule())
-                                    .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.7))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Spacer()
-
-                                    Text(tile.title)
-                                        .font(.system(size: 16, weight: .heavy))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Text(tile.subtitle)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(.white.opacity(0.80))
-                                        .lineLimit(1)
+                                    ZStack {
+                                        Circle()
+                                            .fill(tile.accent.opacity(0.20))
+                                            .frame(width: 52, height: 52)
+                                        Circle()
+                                            .stroke(tile.accent.opacity(0.42), lineWidth: 1.5)
+                                            .frame(width: 52, height: 52)
+                                        Image(systemName: tile.icon)
+                                            .font(.system(size: 24, weight: .semibold))
+                                            .foregroundStyle(
+                                                LinearGradient(
+                                                    colors: [.white, tile.accent],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            )
+                                    }
                                 }
-                                .padding(12)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 12)
                             }
-                            .frame(width: 176, height: 112)
+                            .frame(width: 222, height: 112)
                             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 18, style: .continuous)
