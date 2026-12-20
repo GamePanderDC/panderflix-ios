@@ -1565,6 +1565,10 @@ struct PlayerView: View {
             ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let playerItem = AVPlayerItem(asset: asset)
+        playerItem.preferredForwardBufferDuration = 35.0
+        playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        playerItem.preferredPeakBitRate = 0
+        player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: playerItem)
 
         let relSeekSec = current.resumePosSec - current.seekOffsetSec
