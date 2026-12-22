@@ -1162,7 +1162,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(.bottom, 98)
+            .padding(.bottom, 128)
         }
         .refreshable {
             await vm.refreshHome()

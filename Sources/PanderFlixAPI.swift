@@ -30,7 +30,7 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self._userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.7.1"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.7.2"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
@@ -149,16 +149,25 @@ final class PanderFlixAPI {
         durationSec: Double,
         hash: String = "",
         fileId: Int = 1,
-        localItemId: String = ""
+        localItemId: String = "",
+        shikiIdOverride: String = "",
+        alias: String = "",
+        isAnimeOverride: Bool = false
     ) async -> [SkipSegment] {
+        let resolvedType = isAnimeOverride ? "anime" : (item.type ?? "movie")
+        let resolvedShiki = !shikiIdOverride.isEmpty ? shikiIdOverride : item.shikiIdText
         var body: [String: Any] = [
-            "type": item.type ?? "movie",
-            "shiki_id": item.shikiIdText,
+            "type": resolvedType,
+            "shiki_id": resolvedShiki,
             "episode_num": episodeNum ?? 0,
             "duration": durationSec,
             "mode": mode,
             "torrent_file_id": fileId,
+            "title": item.displayTitle,
+            "original_title": item.original_title ?? "",
+            "year": item.yearText,
         ]
+        if !alias.isEmpty { body["alias"] = alias }
         if !hash.isEmpty { body["torrent_hash"] = hash }
         if !localItemId.isEmpty { body["local_item_id"] = localItemId }
         let res: SkipSegmentsResponse? = try? await request("/pf-cinema/api/skip-segments", method: "POST", jsonBody: body)

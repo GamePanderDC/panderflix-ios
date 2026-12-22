@@ -553,20 +553,37 @@ struct SubtitleTrackInfo: Codable, Identifiable, Hashable, Sendable {
         let langCode = formatLanguageName(resolvedLang)
         var chosenTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if chosenTitle.isEmpty, let lbl = label, !lbl.isEmpty, !lbl.hasPrefix("Субтитры ") {
-            chosenTitle = lbl
+            chosenTitle = lbl.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Strip internal numeric stream prefixes like "#801 · "
+        if let range = chosenTitle.range(of: #"^#\d+\s*[·\-:]\s*"#, options: .regularExpression) {
+            chosenTitle.removeSubrange(range)
         }
         if (forced ?? false) && chosenTitle.isEmpty {
             chosenTitle = "Forced"
         }
-        var parts = ["#\(resolvedIndex + 1)"]
-        if !langCode.isEmpty { parts.append(langCode) }
-        if !chosenTitle.isEmpty && chosenTitle.lowercased() != langCode.lowercased() {
+        var parts: [String] = []
+        if !langCode.isEmpty {
+            let lowTitle = chosenTitle.lowercased()
+            let langAlreadyInTitle = lowTitle.contains(langCode.lowercased())
+                || (langCode == "Русский" && (lowTitle.contains("рус") || lowTitle.contains("rus")))
+                || (langCode == "Английский" && (lowTitle.contains("eng") || lowTitle.contains("англ")))
+            if !langAlreadyInTitle {
+                parts.append(langCode)
+            }
+        }
+        if !chosenTitle.isEmpty {
             parts.append(chosenTitle)
         }
-        if langCode.isEmpty && chosenTitle.isEmpty {
-            parts.append("Субтитры")
+        if parts.isEmpty {
+            parts.append("Субтитры #\(resolvedIndex + 1)")
         }
-        if let c = codec, !c.isEmpty { parts.append(c.uppercased()) }
+        if let c = codec?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
+            let up = c.uppercased()
+            if up != "WEBVTT" && up != "VTT" {
+                parts.append(up)
+            }
+        }
         return parts.joined(separator: " · ")
     }
 }

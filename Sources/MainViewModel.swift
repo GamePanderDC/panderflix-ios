@@ -1677,21 +1677,26 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func loadSkipSegments(for launch: PlayerLaunch) async {
+    func loadSkipSegments(for launch: PlayerLaunch, durationOverride: Double? = nil) async {
         if !launch.initialSkipSegments.isEmpty {
             playerSkipSegments = launch.initialSkipSegments
             return
         }
         playerSkipSegments = []
         guard launch.mode != "offline", launch.mode != "embed" else { return }
+        let effDur = (durationOverride ?? 0.0) > 30.0 ? (durationOverride ?? 0.0) : launch.durationSec
+        let shikiOverride = launch.item.shikiIdText.isEmpty ? detailResolvedShikiId : launch.item.shikiIdText
         let segs = await api.fetchSkipSegments(
             item: launch.item,
             mode: launch.mode,
             episodeNum: launch.episodeNum,
-            durationSec: launch.durationSec,
+            durationSec: effDur,
             hash: launch.torrentHash,
             fileId: launch.torrentFileId ?? 1,
-            localItemId: launch.localPlayId.isEmpty ? (launch.item.local_id ?? "") : launch.localPlayId
+            localItemId: launch.localPlayId.isEmpty ? (launch.item.local_id ?? "") : launch.localPlayId,
+            shikiIdOverride: shikiOverride,
+            alias: launch.aniliberty?.alias ?? "",
+            isAnimeOverride: launch.isAnimeContent
         )
         if playerLaunch?.id == launch.id {
             playerSkipSegments = segs
@@ -2523,13 +2528,14 @@ final class MainViewModel: ObservableObject {
                       cur.item.stableUid == baseLaunch.item.stableUid,
                       cur.embedIndex == baseLaunch.embedIndex,
                       cur.aniIndex == baseLaunch.aniIndex else { return }
-                let livePos = activePlaybackPosSec > 2.0 ? activePlaybackPosSec : startSeek
+                let explicitSeek = (resumeOverride != nil)
+                let livePos = explicitSeek ? startSeek : (activePlaybackPosSec > 2.0 ? activePlaybackPosSec : startSeek)
                 let sOff = st.seek_offset ?? startSeek
                 cur.streamUrl = api.resolveUrl(st.url)
                 cur.sessionId = st.session_id ?? ""
                 cur.seekOffsetSec = sOff
-                cur.resumePosSec = max(sOff, livePos)
-                cur.durationSec = max(cur.durationSec, st.duration ?? 0.0)
+                cur.resumePosSec = explicitSeek ? sOff : max(sOff, livePos)
+                cur.durationSec = cur.durationSec > 30.0 ? cur.durationSec : max(cur.durationSec, st.duration ?? 0.0)
                 cur.audioIndex = audIdx
                 if let retSubs = st.subtitle_tracks, !retSubs.isEmpty {
                     cur.subtitleTracks = retSubs

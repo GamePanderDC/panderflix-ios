@@ -357,13 +357,25 @@ struct PlayerView: View {
     @State private var upNextSeconds: Int? = nil
     @State private var upNextDismissed: Bool = false
     @State private var upNextTask: Task<Void, Never>? = nil
+    @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var globalPosSec: Double {
         launch.seekOffsetSec + localPosSec
     }
 
+    private func effectiveDuration(for current: PlayerLaunch) -> Double {
+        if current.durationSec > 30.0 {
+            if current.seekOffsetSec <= 1.0 && itemDurationSec.isFinite && itemDurationSec > 30.0 {
+                return max(current.durationSec, itemDurationSec)
+            }
+            return current.durationSec
+        }
+        let itemDur = (itemDurationSec.isFinite && itemDurationSec > 0.0) ? itemDurationSec : 0.0
+        return max(current.seekOffsetSec + itemDur, 1.0)
+    }
+
     private var totalDurationSec: Double {
-        max(launch.durationSec, launch.seekOffsetSec + itemDurationSec, 1.0)
+        effectiveDuration(for: launch)
     }
 
     private var currentCueList: [SubCue] {
@@ -372,20 +384,22 @@ struct PlayerView: View {
         return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
     }
 
-    private var currentSkipButton: (label: String, target: Double)? {
+    private var currentSkipButton: (key: String, label: String, target: Double)? {
         let t = globalPosSec
         if launch.mode == "aniliberty", let ani = launch.aniliberty,
            launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
             let ep = ani.episodes[launch.aniIndex]
             if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
-                return ("Пропустить заставку", op.stop)
+                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop)
             }
             if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
-                return ("Пропустить эндинг", ed.stop)
+                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop)
             }
         }
         if let seg = vm.playerSkipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
-            return (seg.label ?? "Пропустить", seg.end)
+            let key = "sk:\(seg.type):\(Int(seg.start))"
+            let fallbackLbl = seg.type == "ed" ? "Пропустить эндинг" : (seg.type == "recap" ? "Пропустить повтор" : "Пропустить заставку")
+            return (key, seg.label ?? fallbackLbl, seg.end)
         }
         return nil
     }
@@ -593,50 +607,6 @@ struct PlayerView: View {
                     }
                 }
 
-                // Skip Opening / Ending Button
-                if let skip = currentSkipButton {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
-                                performSeek(to: skip.target)
-                            }
-                            .padding(.trailing, 20)
-                            .padding(.bottom, showHud ? 102 : 28)
-                        }
-                    }
-                }
-
-                // Apple TV+ Up Next Countdown Overlay
-                if let cdSec = upNextSeconds, !upNextDismissed, hasNextEpisode {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Следующая серия через \(cdSec)…")
-                                    .font(.system(size: 13.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                HStack(spacing: 8) {
-                                    GlassPillButton(title: "Смотреть", icon: "forward.end.fill", primary: true) {
-                                        cancelUpNextCountdown(dismissed: true)
-                                        playNextEpisode()
-                                    }
-                                    GlassPillButton(title: "Отмена", icon: "xmark") {
-                                        cancelUpNextCountdown(dismissed: true)
-                                    }
-                                }
-                            }
-                            .padding(14)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 1))
-                            .padding(.trailing, 20)
-                            .padding(.bottom, showHud ? 108 : 28)
-                        }
-                    }
-                }
-
                 // Controls HUD (100% bounded within safe area — zero bottom/edge clipping)
                 if showHud {
                     let hudSidePad: CGFloat = isLandscape ? 14 : 12
@@ -660,6 +630,53 @@ struct PlayerView: View {
                         .allowsHitTesting(false)
                     )
                     .transition(.opacity)
+                }
+
+                // Skip Opening / Ending Button (always ABOVE Controls HUD so it is 100% tappable)
+                if let skip = currentSkipButton {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
+                                autoSkippedSegments.insert(skip.key)
+                                performSeek(to: skip.target, toastIfGpuRestart: skip.label + "…")
+                            }
+                            .padding(.trailing, 18)
+                            .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 28)
+                        }
+                    }
+                    .zIndex(30)
+                }
+
+                // Apple TV+ Up Next Countdown Overlay (always ABOVE Controls HUD)
+                if let cdSec = upNextSeconds, !upNextDismissed, hasNextEpisode {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Следующая серия через \(cdSec)…")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                HStack(spacing: 8) {
+                                    GlassPillButton(title: "Смотреть", icon: "forward.end.fill", primary: true) {
+                                        cancelUpNextCountdown(dismissed: true)
+                                        playNextEpisode()
+                                    }
+                                    GlassPillButton(title: "Отмена", icon: "xmark") {
+                                        cancelUpNextCountdown(dismissed: true)
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 1))
+                            .padding(.trailing, 18)
+                            .padding(.bottom, showHud ? (isLandscape ? 108 : 142) : 28)
+                        }
+                    }
+                    .zIndex(31)
                 }
             }
             .frame(width: safeW, height: safeH)
@@ -703,7 +720,7 @@ struct PlayerView: View {
         .onChange(of: launch.id) { _ in
             if let prev = activeLaunchSnapshot {
                 let prevPos = prev.seekOffsetSec + localPosSec
-                let prevDur = max(prev.durationSec, prev.seekOffsetSec + itemDurationSec)
+                let prevDur = effectiveDuration(for: prev)
                 if prev.tvChannel == nil && prevPos >= 2.0 {
                     vm.saveProgress(prev, pos: prevPos, dur: prevDur)
                 }
@@ -908,41 +925,80 @@ struct PlayerView: View {
         launch.item.shikiIdText.isEmpty ? vm.detailResolvedShikiId : launch.item.shikiIdText
     }
 
-    private func topControlBar(availWidth: CGFloat, isLandscape: Bool) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                if pipHolder.pipController?.isPictureInPictureActive == true {
-                    pipHolder.pipController?.stopPictureInPicture()
-                }
-                saveCurrentProgress()
-                vm.closePlayer()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+    @ViewBuilder
+    private var topCloseAndTitleBlock: some View {
+        Button {
+            if pipHolder.pipController?.isPictureInPictureActive == true {
+                pipHolder.pipController?.stopPictureInPicture()
             }
-            .buttonStyle(.plain)
+            saveCurrentProgress()
+            vm.closePlayer()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(launch.title)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(launch.title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            if !launch.subtitle.isEmpty {
+                Text(launch.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PfColors.textSecondary)
                     .lineLimit(1)
-                if !launch.subtitle.isEmpty {
-                    Text(launch.subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(PfColors.textSecondary)
-                        .lineLimit(1)
-                }
             }
+        }
+        .layoutPriority(1)
+    }
 
-            Spacer(minLength: 6)
+    @ViewBuilder
+    private var topSystemButtons: some View {
+        if pipHolder.isSupported {
+            HudIconPill(icon: "pip.enter", active: pipHolder.isActive) {
+                pipHolder.toggle()
+            }
+        }
+        AirPlayPickerRepresentable()
+            .frame(width: 34, height: 34)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+    }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
+    @ViewBuilder
+    private func topControlBar(availWidth: CGFloat, isLandscape: Bool) -> some View {
+        if isLandscape {
+            HStack(spacing: 10) {
+                topCloseAndTitleBlock
+                Spacer(minLength: 6)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    topToolbarPills(includeSystemButtons: true)
+                }
+                .frame(maxWidth: max(240, availWidth * 0.66), maxHeight: 42, alignment: .trailing)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    topCloseAndTitleBlock
+                    Spacer(minLength: 6)
+                    topSystemButtons
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    topToolbarPills(includeSystemButtons: false)
+                }
+                .frame(maxWidth: .infinity, maxHeight: 38, alignment: .leading)
+            }
+        }
+    }
+
+    private func topToolbarPills(includeSystemButtons: Bool) -> some View {
+        HStack(spacing: 7) {
                     // Episode Switcher or Live TV Zap
                     if hasEpisodes {
                         HudIconPill(icon: "list.bullet.rectangle", label: "Серии") {
@@ -1079,15 +1135,24 @@ struct PlayerView: View {
                                 }
                             }
                         }
-                        Divider()
-                        Button("Задержка -0.5с (\(String(format: "%.1f", subDelaySec - 0.5))с)") {
-                            subDelaySec -= 0.5
-                        }
-                        Button("Сбросить задержку (0с)") {
-                            subDelaySec = 0.0
-                        }
-                        Button("Задержка +0.5с (\(String(format: "%.1f", subDelaySec + 0.5))с)") {
-                            subDelaySec += 0.5
+                        Section("Задержка субтитров (\(String(format: "%+.1f", subDelaySec)) с)") {
+                            Button {
+                                subDelaySec -= 0.5
+                            } label: {
+                                Label("Раньше на 0.5 с", systemImage: "backward.fill")
+                            }
+                            if abs(subDelaySec) > 0.01 {
+                                Button {
+                                    subDelaySec = 0.0
+                                } label: {
+                                    Label("Сбросить (0 с)", systemImage: "arrow.counterclockwise")
+                                }
+                            }
+                            Button {
+                                subDelaySec += 0.5
+                            } label: {
+                                Label("Позже на 0.5 с", systemImage: "forward.fill")
+                            }
                         }
                         Divider()
                         Menu("Вид субтитров (\(Int(vm.subFontSize))pt)") {
@@ -1364,21 +1429,9 @@ struct PlayerView: View {
                         HudIconLabel(icon: "slider.horizontal.3", active: settingsBadgeActive)
                     }
 
-                    // PiP
-                    if pipHolder.isSupported {
-                        HudIconPill(icon: "pip.enter", active: pipHolder.isActive) {
-                            pipHolder.toggle()
-                        }
+                    if includeSystemButtons {
+                        topSystemButtons
                     }
-
-                    // AirPlay Picker
-                    AirPlayPickerRepresentable()
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
-                }
-            }
-            .frame(maxWidth: isLandscape ? max(220, availWidth * 0.62) : max(160, availWidth * 0.54), maxHeight: 42, alignment: .trailing)
         }
     }
 
@@ -1607,6 +1660,10 @@ struct PlayerView: View {
                 }
                 if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     itemDurationSec = dur
+                    if vm.playerSkipSegments.isEmpty && current.initialSkipSegments.isEmpty && skipSegmentsRetriedForLaunch != current.id && dur > 60.0 && current.durationSec <= 30.0 {
+                        skipSegmentsRetriedForLaunch = current.id
+                        Task { await vm.loadSkipSegments(for: current, durationOverride: dur) }
+                    }
                 }
                 if let ps = player.currentItem?.presentationSize, ps.width > 16, ps.height > 16 {
                     let nextVa = max(0.5, min(2.8, ps.width / ps.height))
@@ -1645,12 +1702,12 @@ struct PlayerView: View {
                 }
 
                 // Unified Auto-Skip (AniLiberty + AniSkip / MKV Chapters)
-                if vm.autoSkipEnabled {
+                if vm.autoSkipEnabled && isPlaying && !isScrubbing && !vm.onlineGpuUpgrading && pendingResumeSeekSec <= 1.0 {
                     let g = current.seekOffsetSec + sec
                     var handledAni = false
                     if current.mode == "aniliberty", let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
                         let ep = ani.episodes[current.aniIndex]
-                        if let op = ep.resolvedOpening, g >= op.start && g < op.stop - 1.5 {
+                        if let op = ep.resolvedOpening, g >= op.start + 0.4 && g < op.stop - 2.0 {
                             handledAni = true
                             let key = "op:\(current.aniIndex)"
                             if !autoSkippedSegments.contains(key) {
@@ -1658,7 +1715,7 @@ struct PlayerView: View {
                                 performSeek(to: op.stop)
                                 vm.showToast("Автопропуск заставки")
                             }
-                        } else if let ed = ep.resolvedEnding, g >= ed.start && g < ed.stop - 1.5 {
+                        } else if let ed = ep.resolvedEnding, g >= ed.start + 0.4 && g < ed.stop - 2.0 {
                             handledAni = true
                             let key = "ed:\(current.aniIndex)"
                             if !autoSkippedSegments.contains(key) {
@@ -1668,27 +1725,29 @@ struct PlayerView: View {
                             }
                         }
                     }
-                    if !handledAni, let seg = vm.playerSkipSegments.first(where: { g >= $0.start && g < $0.end - 1.5 }) {
+                    if !handledAni, let seg = vm.playerSkipSegments.first(where: { g >= $0.start + 0.4 && g < $0.end - 2.0 }) {
                         let key = "sk:\(seg.type):\(Int(seg.start))"
                         if !autoSkippedSegments.contains(key) {
                             autoSkippedSegments.insert(key)
                             performSeek(to: seg.end)
-                            vm.showToast("Автопропуск: \(seg.label ?? "сегмент")")
+                            let segLbl = seg.type == "ed" ? "эндинга" : (seg.type == "recap" ? "повтора" : "заставки")
+                            vm.showToast("Автопропуск \(segLbl)")
                         }
                     }
                 }
 
                 // Throttled Continue Watching & Now Playing save every 10s
+                let effDur = effectiveDuration(for: current)
                 if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
                     lastSavedAt = Date()
                     if current.tvChannel == nil {
-                        vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: max(current.durationSec, current.seekOffsetSec + itemDurationSec))
+                        vm.saveProgress(current, pos: current.seekOffsetSec + sec, dur: effDur)
                     }
                     let pUrl = current.item.nonEmptyPoster.flatMap { vm.api.resolveImageUrl($0, item: current.item) }
                     nowPlaying.update(
                         title: current.title,
                         subtitle: current.subtitle,
-                        duration: max(current.durationSec, current.seekOffsetSec + itemDurationSec),
+                        duration: effDur,
                         elapsed: current.seekOffsetSec + sec,
                         rate: player.rate,
                         posterUrl: pUrl,
@@ -1697,7 +1756,6 @@ struct PlayerView: View {
                 }
 
                 // Zero-Wait Next Episode prewarm + Apple TV+ Up Next countdown
-                let effDur = max(current.durationSec, current.seekOffsetSec + itemDurationSec)
                 let rem = effDur - (current.seekOffsetSec + sec)
                 if effDur > 90.0 && rem >= 5.0 && rem <= 85.0 && hasNextEpisode && !nextEpPrewarmed {
                     nextEpPrewarmed = true
@@ -1742,7 +1800,7 @@ struct PlayerView: View {
                     vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
                     return
                 }
-                let effDur = max(current.durationSec, current.seekOffsetSec + itemDurationSec)
+                let effDur = effectiveDuration(for: current)
                 if current.tvChannel == nil && effDur > 10.0 {
                     vm.saveProgress(current, pos: effDur, dur: effDur)
                 }
@@ -1840,18 +1898,27 @@ struct PlayerView: View {
         performSeek(to: target)
     }
 
-    private func performSeek(to targetGlobalSec: Double) {
+    private func performSeek(to targetGlobalSec: Double, toastIfGpuRestart: String? = nil) {
         let clamped = min(max(0.0, targetGlobalSec), max(1.0, totalDurationSec))
         if launch.mode == "torrent" || launch.isOnlineGpu {
             let localTarget = clamped - launch.seekOffsetSec
             let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
                 CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
             } ?? 0.0
-            if localTarget >= 0.0 && localTarget <= bufferedEnd + 4.0 {
+            let playableEnd = max(bufferedEnd, (itemDurationSec.isFinite && itemDurationSec > 0.0) ? itemDurationSec : 0.0)
+            if localTarget >= 0.0 && localTarget <= playableEnd + 4.0 {
                 player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                localPosSec = localTarget
             } else if launch.isOnlineGpu {
+                isBuffering = true
+                if let msg = toastIfGpuRestart, !msg.isEmpty {
+                    vm.showToast(msg)
+                } else {
+                    vm.showToast("Перемотка 4K…")
+                }
                 vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: clamped, silentIfOffline: false)
             } else {
+                isBuffering = true
                 let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
                     ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
                 Task {
@@ -2294,9 +2361,13 @@ private struct HudIconLabel: View {
             Image(systemName: icon)
                 .font(.system(size: 13.5, weight: .semibold))
             if let l = label, !l.isEmpty {
-                Text(l).font(.system(size: 11.5, weight: .bold))
+                Text(l)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(.white)
         .padding(.horizontal, (label?.isEmpty == false) ? 10 : 9)
         .frame(height: 34)
@@ -2447,97 +2518,138 @@ private struct EpisodeSwitcherSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    private var activeScrollId: String? {
+        if launch.mode == "hls" || launch.mode == "embed" {
+            return "ep_\(launch.embedIndex)"
+        } else if launch.mode == "aniliberty" {
+            return "ani_\(launch.aniIndex)"
+        } else if launch.mode == "torrent", let fid = launch.torrentFileId {
+            return "tf_\(fid)"
+        } else if launch.mode == "local" {
+            return "loc_\(launch.localEpIndex)"
+        } else if launch.mode == "offline" {
+            return "off_\(launch.offlineIndex)"
+        }
+        return nil
+    }
+
     var body: some View {
         LiquidGlassBackdrop {
             NavigationStack {
-                List {
-                    if launch.mode == "hls" || launch.mode == "embed" {
-                        ForEach(Array(launch.embedEpisodes.enumerated()), id: \.element.id) { idx, ep in
-                            let ord = ep.ordinal ?? (idx + 1)
-                            let lbl = ((ep.name?.isEmpty == false) && !(ep.name ?? "").lowercased().contains("серия"))
-                                ? "\(ord). \(ep.name!)"
-                                : "Серия \(ord)"
-                            Button {
-                                onSelectEmbedEp(idx)
-                            } label: {
-                                HStack {
-                                    Text(lbl).foregroundStyle(.white)
-                                    Spacer()
-                                    if idx == launch.embedIndex {
-                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                ScrollViewReader { proxy in
+                    List {
+                        if launch.mode == "hls" || launch.mode == "embed" {
+                            ForEach(Array(launch.embedEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                                let ord = ep.ordinal ?? (idx + 1)
+                                let lbl = ((ep.name?.isEmpty == false) && !(ep.name ?? "").lowercased().contains("серия"))
+                                    ? "\(ord). \(ep.name!)"
+                                    : "Серия \(ord)"
+                                let isActive = (idx == launch.embedIndex)
+                                Button {
+                                    onSelectEmbedEp(idx)
+                                } label: {
+                                    HStack {
+                                        Text(lbl)
+                                            .fontWeight(isActive ? .bold : .regular)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                        }
                                     }
                                 }
+                                .id("ep_\(idx)")
+                                .listRowBackground(isActive ? PfColors.accent.opacity(0.18) : Color.white.opacity(0.06))
                             }
-                            .listRowBackground(Color.white.opacity(0.06))
+                        } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
+                            ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
+                                let isActive = (idx == launch.aniIndex)
+                                Button {
+                                    onSelectAni(idx)
+                                } label: {
+                                    HStack {
+                                        Text("Серия \(ep.ordinal)" + ((ep.name ?? "").isEmpty ? "" : " · \(ep.name!)"))
+                                            .fontWeight(isActive ? .bold : .regular)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                        }
+                                    }
+                                }
+                                .id("ani_\(idx)")
+                                .listRowBackground(isActive ? PfColors.accent.opacity(0.18) : Color.white.opacity(0.06))
+                            }
+                        } else if launch.mode == "torrent" {
+                            ForEach(launch.torrentFiles) { f in
+                                let isActive = (f.id == launch.torrentFileId)
+                                Button {
+                                    onSelectTorrentFile(f)
+                                } label: {
+                                    HStack {
+                                        Text(f.episode != nil ? "Серия \(f.episode!) · \(f.name)" : f.name)
+                                            .fontWeight(isActive ? .bold : .regular)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                        }
+                                    }
+                                }
+                                .id("tf_\(f.id)")
+                                .listRowBackground(isActive ? PfColors.accent.opacity(0.18) : Color.white.opacity(0.06))
+                            }
+                        } else if launch.mode == "local" {
+                            ForEach(Array(launch.localEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                                let eNum = ep.IndexNumber ?? (idx + 1)
+                                let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
+                                let isActive = (idx == launch.localEpIndex)
+                                Button {
+                                    onSelectLocalEp(idx)
+                                } label: {
+                                    HStack {
+                                        Text(lbl)
+                                            .fontWeight(isActive ? .bold : .regular)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                        }
+                                    }
+                                }
+                                .id("loc_\(idx)")
+                                .listRowBackground(isActive ? PfColors.accent.opacity(0.18) : Color.white.opacity(0.06))
+                            }
+                        } else if launch.mode == "offline" {
+                            ForEach(Array(launch.offlineGroup.enumerated()), id: \.element.id) { idx, item in
+                                let isActive = (idx == launch.offlineIndex)
+                                Button {
+                                    onSelectOffline(idx)
+                                } label: {
+                                    HStack {
+                                        Text(item.subtitle.isEmpty ? item.title : item.subtitle)
+                                            .fontWeight(isActive ? .bold : .regular)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
+                                        }
+                                    }
+                                }
+                                .id("off_\(idx)")
+                                .listRowBackground(isActive ? PfColors.accent.opacity(0.18) : Color.white.opacity(0.06))
+                            }
                         }
-                    } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
-                        ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
-                            Button {
-                                onSelectAni(idx)
-                            } label: {
-                                HStack {
-                                    Text("Серия \(ep.ordinal)" + ((ep.name ?? "").isEmpty ? "" : " · \(ep.name!)"))
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    if idx == launch.aniIndex {
-                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
-                                    }
-                                }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .onAppear {
+                        if let targetId = activeScrollId {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                proxy.scrollTo(targetId, anchor: .center)
                             }
-                            .listRowBackground(Color.white.opacity(0.06))
-                        }
-                    } else if launch.mode == "torrent" {
-                        ForEach(launch.torrentFiles) { f in
-                            Button {
-                                onSelectTorrentFile(f)
-                            } label: {
-                                HStack {
-                                    Text(f.episode != nil ? "Серия \(f.episode!) · \(f.name)" : f.name)
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    if f.id == launch.torrentFileId {
-                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
-                                    }
-                                }
-                            }
-                            .listRowBackground(Color.white.opacity(0.06))
-                        }
-                    } else if launch.mode == "local" {
-                        ForEach(Array(launch.localEpisodes.enumerated()), id: \.element.id) { idx, ep in
-                            let eNum = ep.IndexNumber ?? (idx + 1)
-                            let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
-                            Button {
-                                onSelectLocalEp(idx)
-                            } label: {
-                                HStack {
-                                    Text(lbl).foregroundStyle(.white)
-                                    Spacer()
-                                    if idx == launch.localEpIndex {
-                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
-                                    }
-                                }
-                            }
-                            .listRowBackground(Color.white.opacity(0.06))
-                        }
-                    } else if launch.mode == "offline" {
-                        ForEach(Array(launch.offlineGroup.enumerated()), id: \.element.id) { idx, item in
-                            Button {
-                                onSelectOffline(idx)
-                            } label: {
-                                HStack {
-                                    Text(item.subtitle.isEmpty ? item.title : item.subtitle)
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    if idx == launch.offlineIndex {
-                                        Image(systemName: "checkmark").foregroundStyle(PfColors.accent)
-                                    }
-                                }
-                            }
-                            .listRowBackground(Color.white.opacity(0.06))
                         }
                     }
                 }
-                .scrollContentBackground(.hidden)
                 .navigationTitle("Выбор серии")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
