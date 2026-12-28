@@ -401,6 +401,8 @@ struct PlayerView: View {
     @State private var streamRetryCount: Int = 0
     @State private var lastStreamIdentity: String = ""
     @State private var stallNudgeTask: Task<Void, Never>? = nil
+    @State private var pendingRemoteSeekTarget: Double? = nil
+    @State private var pendingRemoteSeekTask: Task<Void, Never>? = nil
 
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
@@ -2195,6 +2197,9 @@ struct PlayerView: View {
         timeControlObs = nil
         stallNudgeTask?.cancel()
         stallNudgeTask = nil
+        pendingRemoteSeekTask?.cancel()
+        pendingRemoteSeekTask = nil
+        pendingRemoteSeekTarget = nil
         subPollTask?.cancel()
         subPollTask = nil
     }
@@ -2259,29 +2264,62 @@ struct PlayerView: View {
         scheduleAutoHideHud()
     }
 
+    private func playableLocalEndSec() -> Double {
+        let seekableEnd = (player.currentItem?.seekableTimeRanges.last?.timeRangeValue).map {
+            let s = CMTimeGetSeconds($0.start)
+            let d = CMTimeGetSeconds($0.duration)
+            return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
+        } ?? 0.0
+        let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
+            let s = CMTimeGetSeconds($0.start)
+            let d = CMTimeGetSeconds($0.duration)
+            return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
+        } ?? 0.0
+        let itemDur = (clockHost.clock.itemDurationSec.isFinite && clockHost.clock.itemDurationSec > 0)
+            ? clockHost.clock.itemDurationSec
+            : 0.0
+        return max(seekableEnd, max(bufferedEnd, itemDur))
+    }
+
     private func seekRelative(by delta: Double) {
-        let target = min(totalDurationSec - 0.5, max(0.0, globalPosSec + delta))
+        let base = pendingRemoteSeekTarget ?? globalPosSec
+        let target = min(max(0.0, totalDurationSec - 0.5), max(0.0, base + delta))
+        if launch.mode == "torrent" || launch.isOnlineGpu {
+            let localTarget = target - launch.seekOffsetSec
+            let playableEnd = playableLocalEndSec()
+            let canSeekLocally = localTarget >= 0.0 && (playableEnd > 0.5 ? localTarget <= playableEnd + 2.0 : localTarget <= 2.0)
+            if canSeekLocally && pendingRemoteSeekTarget == nil {
+                performSeek(to: target)
+                return
+            }
+            pendingRemoteSeekTarget = target
+            pendingRemoteSeekTask?.cancel()
+            pendingRemoteSeekTask = Task {
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled else { return }
+                let finalTarget = pendingRemoteSeekTarget ?? target
+                pendingRemoteSeekTarget = nil
+                pendingRemoteSeekTask = nil
+                performSeek(to: finalTarget)
+            }
+            scheduleAutoHideHud()
+            return
+        }
         performSeek(to: target)
     }
 
     private func performSeek(to targetGlobalSec: Double, toastIfGpuRestart: String? = nil) {
+        pendingRemoteSeekTask?.cancel()
+        pendingRemoteSeekTask = nil
+        pendingRemoteSeekTarget = nil
         let clamped = min(max(0.0, targetGlobalSec), max(1.0, totalDurationSec))
+        let fastTol = CMTime(seconds: 0.35, preferredTimescale: 600)
         if launch.mode == "torrent" || launch.isOnlineGpu {
             let localTarget = clamped - launch.seekOffsetSec
-            let seekableEnd = (player.currentItem?.seekableTimeRanges.last?.timeRangeValue).map {
-                let s = CMTimeGetSeconds($0.start)
-                let d = CMTimeGetSeconds($0.duration)
-                return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
-            } ?? 0.0
-            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
-                let s = CMTimeGetSeconds($0.start)
-                let d = CMTimeGetSeconds($0.duration)
-                return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
-            } ?? 0.0
-            let playableEnd = max(seekableEnd, bufferedEnd)
-            let canSeekLocally = localTarget >= 0.0 && (playableEnd > 0.5 ? localTarget <= playableEnd + 4.0 : localTarget <= 2.0)
+            let playableEnd = playableLocalEndSec()
+            let canSeekLocally = localTarget >= 0.0 && (playableEnd > 0.5 ? localTarget <= playableEnd + 2.0 : localTarget <= 2.0)
             if canSeekLocally {
-                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: fastTol, toleranceAfter: fastTol)
                 clockHost.clock.localPosSec = localTarget
             } else if launch.isOnlineGpu {
                 isBuffering = true
@@ -2305,18 +2343,16 @@ struct PlayerView: View {
                 : totalDurationSec
             let tvClamped = min(clamped, max(1.0, maxTv))
             let localTarget = tvClamped - launch.seekOffsetSec
-            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
-                CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
-            } ?? 0.0
-            if localTarget >= 0.0 && localTarget <= bufferedEnd + 4.0 {
-                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            let playableEnd = playableLocalEndSec()
+            if localTarget >= 0.0 && localTarget <= playableEnd + 2.0 {
+                player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: fastTol, toleranceAfter: fastTol)
             } else if tvCh.dvr ?? false {
                 vm.playLiveTvChannel(tvCh, program: launch.tvArchiveProg, seekOffsetSec: tvClamped)
             } else {
                 vm.showToast("Перемотка недоступна на этом канале")
             }
         } else {
-            player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: fastTol, toleranceAfter: fastTol)
         }
         scheduleAutoHideHud()
     }

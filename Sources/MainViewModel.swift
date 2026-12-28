@@ -2725,7 +2725,8 @@ final class MainViewModel: ObservableObject {
         onlineGpuTask?.cancel()
         onlineGpuTask = Task {
             defer { self.onlineGpuTask = nil }
-            let online = await refreshGpuStatus(force: !silentIfOffline)
+            let needsStatusCheck = !baseLaunch.isOnlineGpu && (!gpuOnline || Date().timeIntervalSince(lastGpuCheckAt) >= 60.0)
+            let online = needsStatusCheck ? await refreshGpuStatus(force: !silentIfOffline, timeout: 2.5) : true
             guard !Task.isCancelled else {
                 onlineGpuUpgrading = false
                 return
