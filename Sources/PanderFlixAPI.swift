@@ -626,8 +626,8 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/embed/resolve-stream", method: "POST", jsonBody: body)
     }
 
-    func fetchGpuStatus() async -> GpuStatusResponse {
-        (try? await request("/pf-cinema/api/gpu/status", timeout: 6.0)) ?? GpuStatusResponse(ok: true, online: false)
+    func fetchGpuStatus(timeout: TimeInterval = 6.0) async -> GpuStatusResponse {
+        (try? await request("/pf-cinema/api/gpu/status", timeout: timeout)) ?? GpuStatusResponse(ok: true, online: false)
     }
 
     func startOnlineGpuStream(

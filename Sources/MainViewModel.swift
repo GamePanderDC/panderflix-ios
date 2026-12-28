@@ -473,6 +473,7 @@ final class MainViewModel: ObservableObject {
         let hasActiveServerStream = force
             || playerLaunch?.mode == "torrent"
             || playerLaunch?.isOnlineGpu == true
+            || playerLaunch?.isOnlineGpuWarming == true
             || onlineGpuUpgrading
             || onlineGpuTask != nil
             || torrentStartTask != nil
@@ -1280,11 +1281,11 @@ final class MainViewModel: ObservableObject {
     }
 
     @discardableResult
-    func refreshGpuStatus(force: Bool = false) async -> Bool {
+    func refreshGpuStatus(force: Bool = false, timeout: TimeInterval = 6.0) async -> Bool {
         if !force && Date().timeIntervalSince(lastGpuCheckAt) < 10.0 {
             return gpuOnline
         }
-        let st = await api.fetchGpuStatus()
+        let st = await api.fetchGpuStatus(timeout: timeout)
         lastGpuCheckAt = Date()
         gpuOnline = st.online ?? false
         let g = (st.gpu ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2412,10 +2413,12 @@ final class MainViewModel: ObservableObject {
                 } else if !direct.isEmpty {
                     let abs = api.resolveUrl(direct)
                     let isAni = detectIsAnime(item, studio: stLabel)
+                    let gpuQ = store.onlineGpuQuality(isAnime: isAni)
+                    let preloadGpu = shouldPreloadOnlineGpu(rawUrl: direct)
                     let launch = PlayerLaunch(
                         item: item,
                         mode: "hls",
-                        streamUrl: abs,
+                        streamUrl: preloadGpu ? "" : abs,
                         title: item.displayTitle,
                         subtitle: resolvedSub,
                         episodeNum: epNum,
@@ -2451,12 +2454,17 @@ final class MainViewModel: ObservableObject {
                         embedIndex: index,
                         embedDirectUrl: direct,
                         embedPackSnapshot: pack,
-                        gpuQuality: store.onlineGpuQuality(isAnime: isAni),
+                        isOnlineGpu: false,
+                        isOnlineGpuWarming: preloadGpu,
+                        gpuQuality: gpuQ,
                         isAnimeContent: isAni
                     )
                     saveEmbedContinueProgress(launch: launch, posSec: effResume, durSec: 0.0)
                     activePlaybackPosSec = effResume
                     playerLaunch = launch
+                    if preloadGpu {
+                        startOnlineGpuPreload(for: launch, targetQuality: gpuQ, resumeSec: effResume, audioIndex: 0)
+                    }
                 } else {
                     showToast(res.error ?? "Сторонний плеер для серии не найден")
                 }
@@ -2486,6 +2494,14 @@ final class MainViewModel: ObservableObject {
         return 0
     }
 
+    private func shouldPreloadOnlineGpu(rawUrl: String) -> Bool {
+        guard rx9070AutoEnabled && !rawUrl.isEmpty else { return false }
+        if Date().timeIntervalSince(lastGpuCheckAt) < 30.0 && !gpuOnline {
+            return false
+        }
+        return true
+    }
+
     private func launchResolvedEmbedStream(
         item: CatalogItem,
         studio: String,
@@ -2495,6 +2511,7 @@ final class MainViewModel: ObservableObject {
         pack: EmbedPlayerPack?,
         resumeSec: Double
     ) {
+        stopActiveTranscodeIfNeeded()
         let isMovie = (item.type == "movie")
         let ep = (epIndex >= 0 && epIndex < episodes.count) ? episodes[epIndex] : nil
         let epNum: Int? = isMovie ? nil : (ep?.ordinal ?? (epIndex + 1))
@@ -2512,11 +2529,12 @@ final class MainViewModel: ObservableObject {
             AudioTrackInfo(index: idx, audio_index: idx, codec: nil, language: nil, lang: nil, title: nm, label: nm, channels: 2)
         }
         let gpuQ = store.onlineGpuQuality(isAnime: isAni)
+        let preloadGpu = shouldPreloadOnlineGpu(rawUrl: rawUrl)
         let subText = isMovie ? (studio.isEmpty ? item.typeDisplay : studio) : "Серия \(epNum ?? 1) · \(studio)"
         let launch = PlayerLaunch(
             item: item,
             mode: "hls",
-            streamUrl: absUrl,
+            streamUrl: preloadGpu ? "" : absUrl,
             title: item.displayTitle,
             subtitle: subText,
             episodeNum: epNum,
@@ -2555,6 +2573,7 @@ final class MainViewModel: ObservableObject {
             embedExtSubtitles: resolved.subtitles ?? [],
             embedPackSnapshot: pack,
             isOnlineGpu: false,
+            isOnlineGpuWarming: preloadGpu,
             gpuQuality: gpuQ,
             isAnimeContent: isAni,
             initialSkipSegments: initSkips
@@ -2571,9 +2590,111 @@ final class MainViewModel: ObservableObject {
             let nxt = episodes[epIndex + 1]
             Task { _ = try? await resolveEmbedCached(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: studio) }
         }
-        if rx9070AutoEnabled && !rawUrl.isEmpty {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: nil, audioOverride: initAudIdx, silentIfOffline: true)
+        if preloadGpu {
+            startOnlineGpuPreload(for: launch, targetQuality: gpuQ, resumeSec: resumeSec, audioIndex: initAudIdx)
         }
+    }
+
+    func startOnlineGpuPreload(
+        for baseLaunch: PlayerLaunch,
+        targetQuality: String,
+        resumeSec: Double,
+        audioIndex: Int
+    ) {
+        let rawDirect = baseLaunch.embedDirectUrl.isEmpty ? baseLaunch.streamUrl : baseLaunch.embedDirectUrl
+        guard !rawDirect.isEmpty else {
+            startFallbackRawStream(for: baseLaunch, toast: "PanderVision 4K недоступен — запущен обычный поток")
+            return
+        }
+        onlineGpuTask?.cancel()
+        onlineGpuTask = Task {
+            defer { self.onlineGpuTask = nil }
+            let needsCheck = !gpuOnline || Date().timeIntervalSince(lastGpuCheckAt) >= 15.0
+            let online = needsCheck ? await refreshGpuStatus(force: true, timeout: 2.5) : true
+            guard !Task.isCancelled, playerLaunch?.id == baseLaunch.id else {
+                onlineGpuUpgrading = false
+                return
+            }
+            if !online {
+                onlineGpuUpgrading = false
+                startFallbackRawStream(for: baseLaunch, toast: "PanderVision 4K недоступен — запущен обычный поток")
+                return
+            }
+            onlineGpuUpgrading = true
+            do {
+                let st = try await api.startOnlineGpuStream(
+                    streamUrl: rawDirect,
+                    transcodeQuality: targetQuality,
+                    isAnime: baseLaunch.isAnimeContent,
+                    audioIndex: audioIndex,
+                    seekSec: resumeSec,
+                    duration: baseLaunch.durationSec,
+                    nightMode: baseLaunch.nightMode,
+                    fps60: rx9070Fps60,
+                    subtitleTracks: baseLaunch.subtitleTracks
+                )
+                onlineGpuUpgrading = false
+                guard !Task.isCancelled,
+                      var cur = playerLaunch,
+                      cur.id == baseLaunch.id else {
+                    Task { await api.stopStreams() }
+                    return
+                }
+                let sOff = st.seek_offset ?? resumeSec
+                cur.streamUrl = api.resolveUrl(st.url)
+                cur.sessionId = st.session_id ?? ""
+                cur.seekOffsetSec = sOff
+                cur.resumePosSec = sOff
+                cur.durationSec = cur.durationSec > 30.0 ? cur.durationSec : max(cur.durationSec, st.duration ?? 0.0)
+                cur.audioIndex = audioIndex
+                if let retSubs = st.subtitle_tracks, !retSubs.isEmpty {
+                    cur.subtitleTracks = retSubs
+                }
+                cur.id = UUID()
+                cur.isOnlineGpu = true
+                cur.isOnlineGpuWarming = false
+                cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : targetQuality)
+                store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
+                playerLaunch = cur
+                showToast("PanderVision активен (\(pfHumanizeQuality(cur.gpuQuality)))")
+            } catch {
+                onlineGpuUpgrading = false
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    return
+                }
+                guard playerLaunch?.id == baseLaunch.id else { return }
+                startFallbackRawStream(for: baseLaunch, toast: "PanderVision 4K недоступен — запущен обычный поток")
+            }
+        }
+    }
+
+    private func startFallbackRawStream(for baseLaunch: PlayerLaunch, toast: String?) {
+        guard var cur = playerLaunch, cur.id == baseLaunch.id else { return }
+        let rawFallback = !cur.embedDirectUrl.isEmpty ? cur.embedDirectUrl : cur.streamUrl
+        let resolvedFallback = api.resolveUrl(rawFallback)
+        guard !resolvedFallback.isEmpty else {
+            showToast("Не удалось открыть видеопоток")
+            return
+        }
+        cur.streamUrl = resolvedFallback
+        cur.sessionId = ""
+        cur.seekOffsetSec = 0.0
+        cur.isOnlineGpu = false
+        cur.isOnlineGpuWarming = false
+        cur.id = UUID()
+        playerLaunch = cur
+        if let msg = toast, !msg.isEmpty {
+            showToast(msg)
+        }
+    }
+
+    func cancelOnlineGpuWarmupAndPlayRaw(for launch: PlayerLaunch) {
+        guard launch.isOnlineGpuWarming, playerLaunch?.id == launch.id else { return }
+        onlineGpuTask?.cancel()
+        onlineGpuTask = nil
+        onlineGpuUpgrading = false
+        startFallbackRawStream(for: launch, toast: "Запущен обычный поток (без 4K)")
+        Task { await api.stopStreams() }
     }
 
     func triggerOnlineGpuUpgrade(
@@ -2619,7 +2740,10 @@ final class MainViewModel: ObservableObject {
                       var cur = playerLaunch,
                       cur.item.stableUid == baseLaunch.item.stableUid,
                       cur.embedIndex == baseLaunch.embedIndex,
-                      cur.aniIndex == baseLaunch.aniIndex else { return }
+                      cur.aniIndex == baseLaunch.aniIndex else {
+                    Task { await api.stopStreams() }
+                    return
+                }
                 let explicitSeek = (resumeOverride != nil)
                 let livePos = explicitSeek ? startSeek : max(startSeek, activePlaybackPosSec)
                 let sOff = st.seek_offset ?? startSeek
@@ -2634,6 +2758,7 @@ final class MainViewModel: ObservableObject {
                 }
                 cur.id = UUID()
                 cur.isOnlineGpu = true
+                cur.isOnlineGpuWarming = false
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
@@ -2736,7 +2861,7 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func playAniLiberty(_ item: CatalogItem, src: AniLibertySource, index: Int, quality: String? = nil, resumeSec: Double = 0.0) {
+    func playAniLiberty(_ item: CatalogItem, src: AniLibertySource, index: Int, quality: String? = nil, resumeSec: Double = 0.0, bypassGpuPreload: Bool = false) {
         guard index >= 0 && index < src.episodes.count else { return }
         stopActiveTranscodeIfNeeded()
         let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
@@ -2752,10 +2877,11 @@ final class MainViewModel: ObservableObject {
         let isMovie = (item.type == "movie")
         let subText = isMovie ? (epTitle.isEmpty ? item.typeDisplay : epTitle) : ("Серия \(ep.ordinal)" + (epTitle.isEmpty || epTitle.lowercased().contains("серия") ? "" : " · \(epTitle)"))
         let gpuQ = store.onlineGpuQuality(isAnime: true)
+        let preloadGpu = !bypassGpuPreload && shouldPreloadOnlineGpu(rawUrl: url)
         let launch = PlayerLaunch(
             item: item,
             mode: "aniliberty",
-            streamUrl: url,
+            streamUrl: preloadGpu ? "" : url,
             title: item.displayTitle,
             subtitle: subText,
             episodeNum: isMovie ? nil : ep.ordinal,
@@ -2788,13 +2914,15 @@ final class MainViewModel: ObservableObject {
             offlineIndex: 0,
             embedDirectUrl: url,
             embedPackSnapshot: detailEmbedPack ?? playerLaunch?.embedPackSnapshot,
+            isOnlineGpu: false,
+            isOnlineGpuWarming: preloadGpu,
             gpuQuality: gpuQ,
             isAnimeContent: true
         )
         activePlaybackPosSec = effResume
         playerLaunch = launch
-        if rx9070AutoEnabled && gpuOnline {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: nil, silentIfOffline: true)
+        if preloadGpu {
+            startOnlineGpuPreload(for: launch, targetQuality: gpuQ, resumeSec: effResume, audioIndex: 0)
         }
     }
 

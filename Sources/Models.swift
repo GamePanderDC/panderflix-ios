@@ -1224,6 +1224,7 @@ struct PlayerLaunch: Identifiable, Hashable, Sendable {
     var embedExtSubtitles: [SubtitleTrackInfo] = []
     var embedPackSnapshot: EmbedPlayerPack? = nil
     var isOnlineGpu: Bool = false
+    var isOnlineGpuWarming: Bool = false
     var gpuQuality: String = "fsrcnnx_4k"
     var isAnimeContent: Bool = false
     var initialSkipSegments: [SkipSegment] = []

@@ -302,6 +302,23 @@ private struct AuthedThumbView: View {
     }
 }
 
+// MARK: - Isolated High-Frequency Playback Clock
+
+@MainActor
+final class PlayerPlaybackClock: ObservableObject {
+    @Published var localPosSec: Double = 0.0
+    @Published var itemDurationSec: Double = 0.0
+    @Published var bufferedEndSec: Double = 0.0
+    @Published var sleepRemainingSec: Int = 0
+}
+
+/// Non-publishing owner so `PlayerView` holds `PlayerPlaybackClock` across redraws
+/// without subscribing `PlayerView.body` (and top HUD menus/sheets) to 2.5 Hz updates.
+@MainActor
+final class PlayerPlaybackClockHost: ObservableObject {
+    let clock = PlayerPlaybackClock()
+}
+
 // MARK: - Player View
 
 struct PlayerView: View {
@@ -311,6 +328,7 @@ struct PlayerView: View {
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PipControllerHolder()
     @StateObject private var nowPlaying = NowPlayingController()
+    @StateObject private var clockHost = PlayerPlaybackClockHost()
     @State private var nextEpPrewarmed: Bool = false
     @State private var timeObserverToken: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
@@ -320,10 +338,7 @@ struct PlayerView: View {
     @State private var isPlaying: Bool = true
     @State private var isBuffering: Bool = true
     @State private var playerErrorText: String? = nil
-    @State private var localPosSec: Double = 0.0
-    @State private var itemDurationSec: Double = 0.0
     @State private var isScrubbing: Bool = false
-    @State private var scrubTargetSec: Double = 0.0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var videoAspect: CGFloat = 16.0 / 9.0
     @State private var videoWidth: CGFloat = 0.0
@@ -361,7 +376,8 @@ struct PlayerView: View {
 
     // Auto-skip & Sleep Timer
     @State private var autoSkippedSegments: Set<String> = []
-    @State private var sleepRemainingSec: Int = 0
+    @State private var sleepTimerActive: Bool = false
+    @State private var sleepSelectedPresetMinutes: Int = 0
     @State private var sleepEndOfEpisode: Bool = false
     @State private var sleepTask: Task<Void, Never>? = nil
 
@@ -388,6 +404,7 @@ struct PlayerView: View {
     @State private var activeLaunchSnapshot: PlayerLaunch? = nil
 
     // Sheets & Resume & Up Next Countdown
+    @State private var showMoreSettingsSheet: Bool = false
     @State private var showEpisodesSheet: Bool = false
     @State private var showTvZapSheet: Bool = false
     @State private var tvZapQuery: String = ""
@@ -398,51 +415,28 @@ struct PlayerView: View {
     @State private var upNextTask: Task<Void, Never>? = nil
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
+    private var isAnySheetPresented: Bool {
+        showMoreSettingsSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
+    }
+
     private var globalPosSec: Double {
-        launch.seekOffsetSec + localPosSec
+        launch.seekOffsetSec + clockHost.clock.localPosSec
     }
 
     private func effectiveDuration(for current: PlayerLaunch) -> Double {
+        let itemDurRaw = clockHost.clock.itemDurationSec
         if current.durationSec > 30.0 {
-            if current.seekOffsetSec <= 1.0 && itemDurationSec.isFinite && itemDurationSec > 30.0 {
-                return max(current.durationSec, itemDurationSec)
+            if current.seekOffsetSec <= 1.0 && itemDurRaw.isFinite && itemDurRaw > 30.0 {
+                return max(current.durationSec, itemDurRaw)
             }
             return current.durationSec
         }
-        let itemDur = (itemDurationSec.isFinite && itemDurationSec > 0.0) ? itemDurationSec : 0.0
+        let itemDur = (itemDurRaw.isFinite && itemDurRaw > 0.0) ? itemDurRaw : 0.0
         return max(current.seekOffsetSec + itemDur, 1.0)
     }
 
     private var totalDurationSec: Double {
         effectiveDuration(for: launch)
-    }
-
-    private var currentCueList: [SubCue] {
-        guard activeSubIndex >= 0 || selectedExtSubUrl != nil else { return [] }
-        let baseTime = cuesUseGlobalTime ? globalPosSec : localPosSec
-        let t = baseTime - subDelaySec
-        return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
-    }
-
-    private var currentSkipButton: (key: String, label: String, target: Double, isOutro: Bool)? {
-        guard upNextSeconds == nil else { return nil }
-        let t = globalPosSec
-        if launch.mode == "aniliberty", let ani = launch.aniliberty,
-           launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
-            let ep = ani.episodes[launch.aniIndex]
-            if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
-                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop, false)
-            }
-            if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
-                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop, true)
-            }
-        }
-        if let seg = vm.playerSkipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
-            let key = "sk:\(seg.type):\(Int(seg.start))"
-            let fallbackLbl = seg.type == "ed" ? "Пропустить эндинг" : (seg.type == "recap" ? "Пропустить повтор" : "Пропустить заставку")
-            return (key, seg.label ?? fallbackLbl, seg.end, seg.type == "ed")
-        }
-        return nil
     }
 
     var body: some View {
@@ -487,16 +481,21 @@ struct PlayerView: View {
                 .shadow(color: .black.opacity(useVividFrame ? 0.60 : 0.0), radius: useVividFrame ? 24 : 0, x: 0, y: 10)
                 .ignoresSafeArea(edges: isFillZoom ? .all : [])
 
-                // Subtitles Layer
-                if !currentCueList.isEmpty {
-                    SubtitleOverlayView(
-                        cues: currentCueList,
+                // Subtitles Layer (observes isolated playback clock only)
+                if !parsedCues.isEmpty && (activeSubIndex >= 0 || selectedExtSubUrl != nil) {
+                    PlayerSubtitleClockLayer(
+                        clock: clockHost.clock,
+                        launch: launch,
+                        activeSubIndex: activeSubIndex,
+                        selectedExtSubUrl: selectedExtSubUrl,
+                        parsedCues: parsedCues,
+                        cuesUseGlobalTime: cuesUseGlobalTime,
+                        subDelaySec: subDelaySec,
                         size: geo.size,
                         fontSize: vm.subFontSize,
                         bgAlpha: vm.subBgAlpha,
                         defaultColorHex: vm.subColorHex
                     )
-                        .allowsHitTesting(false)
                 }
 
                 // Watch Party Floating Mini-Chat Overlay
@@ -528,18 +527,22 @@ struct PlayerView: View {
                 GestureSurface(
                     size: geo.size,
                     onSingleTap: {
+                        guard !launch.isOnlineGpuWarming else { return }
                         withAnimation(.easeInOut(duration: 0.2)) { showHud.toggle() }
                         if showHud { scheduleAutoHideHud() }
                     },
                     onDoubleTapLeft: {
+                        guard !launch.isOnlineGpuWarming else { return }
                         seekRelative(by: -15.0)
                         flashSeekBadge("-15 с")
                     },
                     onDoubleTapRight: {
+                        guard !launch.isOnlineGpuWarming else { return }
                         seekRelative(by: 15.0)
                         flashSeekBadge("+15 с")
                     },
                     onLongPressChanged: { active in
+                        guard !launch.isOnlineGpuWarming else { return }
                         rate2xActive = active
                         if active {
                             player.rate = 2.0
@@ -585,7 +588,41 @@ struct PlayerView: View {
                         GlassStatusPill(icon: df.hasPrefix("Громк") ? "speaker.wave.2.fill" : "sun.max.fill", text: df)
                             .allowsHitTesting(false)
                     }
-                    if let errTxt = playerErrorText {
+                    if launch.isOnlineGpuWarming {
+                        VStack(spacing: 14) {
+                            ZStack {
+                                Circle()
+                                    .fill(PfColors.accent.opacity(0.18))
+                                    .frame(width: 56, height: 56)
+                                ProgressView()
+                                    .tint(PfColors.accent)
+                                    .scaleEffect(1.35)
+                            }
+                            VStack(spacing: 5) {
+                                Text("PanderVision 4K нейро-генерация...")
+                                    .font(.system(size: 15.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.center)
+                                Text("Готовим первый 4K-кадр...")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(PfColors.textSecondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            GlassPillButton(title: "Смотреть без 4K", icon: "play.fill") {
+                                vm.cancelOnlineGpuWarmupAndPlayRaw(for: launch)
+                            }
+                            .padding(.top, 2)
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 20)
+                        .frame(maxWidth: 330)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .stroke(PfColors.accent.opacity(0.45), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 10)
+                    } else if let errTxt = playerErrorText {
                         VStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 28))
@@ -617,6 +654,7 @@ struct PlayerView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .zIndex(28)
 
                 if showBufferingBanner {
                     VStack {
@@ -632,7 +670,7 @@ struct PlayerView: View {
                                 } else if launch.mode == "torrent" {
                                     switchTorrentQuality("720p")
                                 } else if launch.mode == "aniliberty", let ani = launch.aniliberty {
-                                    vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: "720p", resumeSec: globalPosSec)
+                                    vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: "720p", resumeSec: globalPosSec, bypassGpuPreload: true)
                                 }
                             }
                             GlassPillButton(title: "Скрыть") {
@@ -651,13 +689,15 @@ struct PlayerView: View {
                 }
 
                 // Controls HUD (100% bounded within safe area — zero bottom/edge clipping)
-                if showHud {
+                if showHud || launch.isOnlineGpuWarming {
                     let hudSidePad: CGFloat = isLandscape ? 14 : 12
                     let hudAvailW = max(240, safeW - hudSidePad * 2)
                     VStack(spacing: 0) {
                         topControlBar(availWidth: hudAvailW, isLandscape: isLandscape)
                         Spacer(minLength: 8)
-                        bottomControlBar(isLandscape: isLandscape)
+                        if !launch.isOnlineGpuWarming {
+                            bottomControlBar(isLandscape: isLandscape)
+                        }
                     }
                     .padding(.horizontal, hudSidePad)
                     .padding(.top, isLandscape ? 6 : 8)
@@ -675,20 +715,16 @@ struct PlayerView: View {
                     .transition(.opacity)
                 }
 
-                // Skip Opening / Ending Button (always ABOVE Controls HUD so it is 100% tappable)
-                if upNextSeconds == nil, let skip = currentSkipButton {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
-                                performSkip(key: skip.key, label: skip.label, target: skip.target, isOutro: skip.isOutro)
-                            }
-                            .padding(.trailing, 18)
-                            .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 28)
-                        }
-                    }
-                    .zIndex(30)
+                // Skip Opening / Ending Button (isolated clock observer, always ABOVE Controls HUD)
+                PlayerSkipClockOverlay(
+                    clock: clockHost.clock,
+                    launch: launch,
+                    skipSegments: vm.playerSkipSegments,
+                    upNextSeconds: upNextSeconds,
+                    showHud: showHud,
+                    isLandscape: isLandscape
+                ) { key, label, target, isOutro in
+                    performSkip(key: key, label: label, target: target, isOutro: isOutro)
                 }
 
                 // Apple TV+ Up Next Countdown Overlay (always ABOVE Controls HUD)
@@ -770,8 +806,8 @@ struct PlayerView: View {
             attachNowPlaying()
         }
         .onChange(of: launch.id) { _ in
-            if let prev = activeLaunchSnapshot {
-                let prevPos = prev.seekOffsetSec + localPosSec
+            if let prev = activeLaunchSnapshot, !prev.isOnlineGpuWarming {
+                let prevPos = prev.seekOffsetSec + clockHost.clock.localPosSec
                 let prevDur = effectiveDuration(for: prev)
                 if prev.tvChannel == nil && prevPos >= 2.0 {
                     vm.saveProgress(prev, pos: prevPos, dur: prevDur)
@@ -783,6 +819,14 @@ struct PlayerView: View {
             setupPlayer(for: launch)
             startBackgroundTasks()
             attachNowPlaying()
+        }
+        .onChange(of: isAnySheetPresented) { presented in
+            if presented {
+                hideHudTask?.cancel()
+                hideHudTask = nil
+            } else if showHud {
+                scheduleAutoHideHud()
+            }
         }
         .onChange(of: vm.audioBoostEnabled) { _ in
             configureAudioSession()
@@ -801,6 +845,71 @@ struct PlayerView: View {
                 cleanupPlayer()
                 vm.stopActiveTranscodeIfNeeded()
             }
+        }
+        .sheet(isPresented: $showMoreSettingsSheet) {
+            PlayerMoreSettingsSheet(
+                launch: launch,
+                clock: clockHost.clock,
+                playbackSpeed: playbackSpeed,
+                ambientLightMode: vm.ambientLightMode,
+                videoGravity: videoGravity,
+                autoSkipEnabled: vm.autoSkipEnabled,
+                sleepEndOfEpisode: sleepEndOfEpisode,
+                sleepSelectedPresetMinutes: sleepSelectedPresetMinutes,
+                resolvedShikiId: resolvedShikiIdForLaunch,
+                isPartyActive: vm.activeParty != nil,
+                onSelectSpeed: { sp in
+                    playbackSpeed = sp
+                    if isPlaying && !rate2xActive { player.rate = sp }
+                },
+                onSelectAmbient: { modeKey in
+                    vm.setAmbientLightMode(modeKey)
+                },
+                onSelectGravity: { gravity in
+                    videoGravity = gravity
+                },
+                onToggleAutoSkip: {
+                    vm.toggleAutoSkip()
+                },
+                onToggleNightMode: {
+                    showMoreSettingsSheet = false
+                    let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
+                        ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
+                    Task {
+                        await vm.startTorrentPlayback(
+                            item: launch.item,
+                            hash: launch.torrentHash,
+                            files: launch.torrentFiles,
+                            file: file,
+                            audioIdx: launch.audioIndex,
+                            seekSec: globalPosSec,
+                            quality: launch.transcodeQuality,
+                            nightMode: !launch.nightMode
+                        )
+                    }
+                },
+                onSelectSleepTimer: { mins, endOfEp in
+                    setSleepTimer(minutes: mins, endOfEp: endOfEp)
+                },
+                onMarkShiki: { epNum in
+                    vm.manualMarkShikiEpisode(item: launch.item, episodeNum: epNum)
+                },
+                onSendHandoff: {
+                    showMoreSettingsSheet = false
+                    vm.sendHandoff(launch, posSec: globalPosSec)
+                },
+                onWatchParty: {
+                    showMoreSettingsSheet = false
+                    vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
+                },
+                onDismiss: {
+                    showMoreSettingsSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .modifier(LiquidGlassSheetBackgroundModifier())
+            .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showEpisodesSheet) {
             EpisodeSwitcherSheet(launch: launch, onSelectAni: { idx in
@@ -974,12 +1083,6 @@ struct PlayerView: View {
     }
 
     // MARK: - Top Control Bar
-
-    private var shareMomentUrl: URL? {
-        let encodedUid = launch.item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? launch.item.stableUid
-        let tSec = max(0, Int(globalPosSec))
-        return URL(string: "https://kino.gamepander.ru/watch/\(encodedUid)?t=\(tSec)")
-    }
 
     private var resolvedShikiIdForLaunch: String {
         launch.item.shikiIdText.isEmpty ? vm.detailResolvedShikiId : launch.item.shikiIdText
@@ -1243,7 +1346,7 @@ struct PlayerView: View {
                     // Unified Quality, PanderVision 4K & Metal AI Menu
                     let aiModeNow = vm.resolvedAiMode(for: launch)
                     let qualityBadgeText: String = {
-                        if vm.onlineGpuUpgrading { return "PanderVision…" }
+                        if launch.isOnlineGpuWarming || vm.onlineGpuUpgrading { return "PanderVision…" }
                         if launch.isOnlineGpu { return pfHumanizeQuality(launch.gpuQuality) }
                         if launch.mode == "torrent" { return pfHumanizeQuality(launch.transcodeQuality) }
                         if launch.mode == "aniliberty" { return pfHumanizeQuality(launch.aniQuality) }
@@ -1322,7 +1425,7 @@ struct PlayerView: View {
                                     let streams = ani.episodes[launch.aniIndex].streams
                                     ForEach(["1080p", "720p", "480p"].filter { streams[$0] != nil }, id: \.self) { q in
                                         Button {
-                                            vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec)
+                                            vm.playAniLiberty(launch.item, src: ani, index: launch.aniIndex, quality: q, resumeSec: globalPosSec, bypassGpuPreload: true)
                                         } label: {
                                             if !launch.isOnlineGpu && launch.aniQuality == q {
                                                 Label(pfHumanizeQuality(q), systemImage: "checkmark")
@@ -1381,112 +1484,12 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Liquid Glass Settings & Actions Menu (Speed, Ambilight, Fit/Fill, Sleep, Shikimori, Share, TV, Party)
-                    let settingsBadgeActive = abs(playbackSpeed - 1.0) > 0.05 || sleepEndOfEpisode || sleepRemainingSec > 0 || launch.nightMode || vm.activeParty != nil
-                    Menu {
-                        Section("Воспроизведение и экран") {
-                            Menu("Скорость (\(String(format: "%.2gx", playbackSpeed)))") {
-                                ForEach([Float(1.0), 1.25, 1.5, 2.0], id: \.self) { sp in
-                                    Button {
-                                        playbackSpeed = sp
-                                        if isPlaying && !rate2xActive { player.rate = sp }
-                                    } label: {
-                                        if abs(playbackSpeed - sp) < 0.05 {
-                                            Label(String(format: "%.2gx", sp), systemImage: "checkmark")
-                                        } else {
-                                            Text(String(format: "%.2gx", sp))
-                                        }
-                                    }
-                                }
-                            }
-
-                            Menu("Ambient Light") {
-                                ForEach([("vivid", "Яркий"), ("soft", "Мягкий"), ("off", "Выкл")], id: \.0) { modeKey, modeLbl in
-                                    Button {
-                                        vm.setAmbientLightMode(modeKey)
-                                    } label: {
-                                        if vm.ambientLightMode == modeKey {
-                                            Label(modeLbl, systemImage: "checkmark")
-                                        } else {
-                                            Text(modeLbl)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Button {
-                                videoGravity = (videoGravity == .resizeAspect) ? .resizeAspectFill : .resizeAspect
-                            } label: {
-                                Label(
-                                    videoGravity == .resizeAspect ? "Масштаб: Заполнить экран" : "Масштаб: По размеру",
-                                    systemImage: videoGravity == .resizeAspect ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
-                                )
-                            }
-
-                            if launch.mode != "offline" && launch.mode != "embed" {
-                                Button {
-                                    vm.toggleAutoSkip()
-                                } label: {
-                                    Label(
-                                        vm.autoSkipEnabled ? "Автопропуск заставок (Вкл)" : "Автопропуск заставок",
-                                        systemImage: vm.autoSkipEnabled ? "checkmark" : "forward.frame"
-                                    )
-                                }
-                            }
-
-                            if launch.mode == "torrent" {
-                                Button {
-                                    let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
-                                        ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, path: nil, size: 0, season: nil, episode: launch.episodeNum)
-                                    Task {
-                                        await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: globalPosSec, quality: launch.transcodeQuality, nightMode: !launch.nightMode)
-                                    }
-                                } label: {
-                                    Label(
-                                        launch.nightMode ? "Ночной режим звука (Вкл)" : "Ночной режим звука",
-                                        systemImage: launch.nightMode ? "checkmark" : "moon.stars.fill"
-                                    )
-                                }
-                            }
-
-                            Menu(sleepEndOfEpisode ? "Таймер сна (До конца)" : (sleepRemainingSec > 0 ? "Таймер сна (\(max(1, sleepRemainingSec / 60)) мин)" : "Таймер сна")) {
-                                Button("Выключить таймер") { setSleepTimer(minutes: 0, endOfEp: false) }
-                                Button("15 минут") { setSleepTimer(minutes: 15, endOfEp: false) }
-                                Button("30 минут") { setSleepTimer(minutes: 30, endOfEp: false) }
-                                Button("60 минут") { setSleepTimer(minutes: 60, endOfEp: false) }
-                                Button("До конца серии") { setSleepTimer(minutes: 0, endOfEp: true) }
-                            }
-                        }
-
-                        Section("Действия") {
-                            if launch.item.type == "anime", !resolvedShikiIdForLaunch.isEmpty, let epNum = launch.episodeNum, epNum > 0 {
-                                Button {
-                                    vm.manualMarkShikiEpisode(item: launch.item, episodeNum: epNum)
-                                } label: {
-                                    Label("Отметить \(epNum) эп. на Shikimori", systemImage: "checkmark.seal.fill")
-                                }
-                            }
-
-                            if let sUrl = shareMomentUrl, launch.tvChannel == nil {
-                                ShareLink(item: sUrl) {
-                                    Label("Поделиться моментом", systemImage: "square.and.arrow.up")
-                                }
-                            }
-
-                            Button {
-                                vm.sendHandoff(launch, posSec: globalPosSec)
-                            } label: {
-                                Label("Продолжить на ТВ / Браузере", systemImage: "tv")
-                            }
-
-                            Button {
-                                vm.createOrShareParty(launch, posSec: globalPosSec, paused: !isPlaying)
-                            } label: {
-                                Label(vm.activeParty != nil ? "Watch Party (активно)" : "Создать Watch Party", systemImage: "person.2.fill")
-                            }
-                        }
-                    } label: {
-                        HudIconLabel(icon: "slider.horizontal.3", active: settingsBadgeActive)
+                    // Liquid Glass Settings & Actions Sheet Trigger (Speed, Ambilight, Fit/Fill, AutoSkip, Sleep, Shikimori, Share, TV, Party)
+                    let settingsBadgeActive = abs(playbackSpeed - 1.0) > 0.05 || sleepEndOfEpisode || sleepTimerActive || launch.nightMode || vm.activeParty != nil
+                    HudIconPill(icon: "slider.horizontal.3", active: settingsBadgeActive) {
+                        hideHudTask?.cancel()
+                        hideHudTask = nil
+                        showMoreSettingsSheet = true
                     }
 
                     if includeSystemButtons {
@@ -1499,74 +1502,28 @@ struct PlayerView: View {
 
     private func bottomControlBar(isLandscape: Bool) -> some View {
         VStack(spacing: isLandscape ? 6 : 10) {
-            let thumbSec = max(0, Int(scrubTargetSec))
-            let previewThumbUrl: URL? = {
-                if launch.mode == "torrent" && !launch.torrentHash.isEmpty {
-                    return vm.api.buildThumbUrl(hash: launch.torrentHash, fileId: launch.torrentFileId ?? 1, tSec: thumbSec)
-                }
-                if launch.mode == "hls" && !launch.embedDirectUrl.isEmpty {
-                    return vm.api.buildStreamUrlThumbUrl(streamUrl: vm.api.resolveUrl(launch.embedDirectUrl), tSec: thumbSec)
-                }
-                if launch.mode == "aniliberty" && launch.streamUrl.hasPrefix("https://") {
-                    return vm.api.buildStreamUrlThumbUrl(streamUrl: launch.streamUrl, tSec: thumbSec)
-                }
-                if launch.mode == "local" && !launch.localPlayId.isEmpty {
-                    return vm.api.buildLocalThumbUrl(itemId: launch.localPlayId, tSec: thumbSec)
-                }
-                return nil
-            }()
-            if isScrubbing, let ptUrl = previewThumbUrl {
-                VStack(spacing: 4) {
-                    AuthedThumbView(
-                        api: vm.api,
-                        url: ptUrl,
-                        sec: thumbSec
-                    )
-                    Text(formatSecondsClock(scrubTargetSec))
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-            }
-
-            HStack(spacing: 12) {
-                Text(formatSecondsClock(isScrubbing ? scrubTargetSec : globalPosSec))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-
-                Slider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubTargetSec : min(totalDurationSec, max(0, globalPosSec)) },
-                        set: { newVal in scrubTargetSec = newVal }
-                    ),
-                    in: 0...max(1.0, totalDurationSec),
-                    onEditingChanged: { editing in
-                        if editing {
-                            scrubTargetSec = globalPosSec
-                            isScrubbing = true
-                        } else {
-                            isScrubbing = false
-                            performSeek(to: scrubTargetSec)
-                        }
-                    }
-                )
-                .tint(PfColors.accent)
-
-                Button {
+            PlayerTimeScrubberSection(
+                clock: clockHost.clock,
+                api: vm.api,
+                launch: launch,
+                spacing: isLandscape ? 6 : 10,
+                showRemainingTime: vm.showRemainingTime,
+                onToggleRemainingTime: {
                     vm.toggleShowRemainingTime()
-                } label: {
-                    let curTime = isScrubbing ? scrubTargetSec : globalPosSec
-                    let rightText = vm.showRemainingTime
-                        ? "-\(formatSecondsClock(max(0.0, totalDurationSec - curTime)))"
-                        : formatSecondsClock(totalDurationSec)
-                    Text(rightText)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(PfColors.textSecondary)
+                },
+                onScrubbingChanged: { editing in
+                    isScrubbing = editing
+                    if editing {
+                        hideHudTask?.cancel()
+                        hideHudTask = nil
+                    } else {
+                        scheduleAutoHideHud()
+                    }
+                },
+                onCommitSeek: { target in
+                    performSeek(to: target)
                 }
-                .buttonStyle(.plain)
-            }
+            )
 
             HStack(spacing: 28) {
                 if hasPrevEpisode {
@@ -1885,8 +1842,9 @@ struct PlayerView: View {
         if !sameEpisode {
             autoSkippedSegments.removeAll()
         }
-        localPosSec = 0.0
-        itemDurationSec = (current.mode == "torrent" || current.isOnlineGpu) ? 0.0 : current.durationSec
+        clockHost.clock.localPosSec = 0.0
+        clockHost.clock.bufferedEndSec = 0.0
+        clockHost.clock.itemDurationSec = (current.mode == "torrent" || current.isOnlineGpu) ? 0.0 : current.durationSec
         activeSubIndex = current.subIndex
         selectedExtSubUrl = nil
         subDelaySec = 0.0
@@ -1900,6 +1858,16 @@ struct PlayerView: View {
         videoWidth = 0.0
         if !sameEpisode || vm.playerSkipSegments.isEmpty {
             Task { await vm.loadSkipSegments(for: current) }
+        }
+        if current.isOnlineGpuWarming {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            isPlaying = false
+            isBuffering = false
+            showHud = true
+            hideHudTask?.cancel()
+            hideHudTask = nil
+            return
         }
         if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
             Task {
@@ -1943,21 +1911,36 @@ struct PlayerView: View {
             }
         }
 
-        // Periodic Time Observer (0.4s)
+        // Periodic Time Observer (0.4s) — updates isolated PlayerPlaybackClock without redrawing PlayerView.body
         let interval = CMTime(seconds: 0.4, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             let sec = time.seconds
             Task { @MainActor in
                 guard activeLaunchSnapshot?.id == current.id else { return }
+                let clock = clockHost.clock
                 if sec.isFinite && sec >= 0 {
-                    localPosSec = sec
+                    if abs(clock.localPosSec - sec) > 0.05 {
+                        clock.localPosSec = sec
+                    }
                     vm.activePlaybackPosSec = current.seekOffsetSec + sec
                 }
                 if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                    itemDurationSec = dur
+                    if abs(clock.itemDurationSec - dur) > 0.5 {
+                        clock.itemDurationSec = dur
+                    }
                     if vm.playerSkipSegments.isEmpty && current.initialSkipSegments.isEmpty && skipSegmentsRetriedForLaunch != current.id && dur > 60.0 && current.durationSec <= 30.0 {
                         skipSegmentsRetriedForLaunch = current.id
                         Task { await vm.loadSkipSegments(for: current, durationOverride: dur) }
+                    }
+                }
+                if let range = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
+                    let s = CMTimeGetSeconds(range.start)
+                    let d = CMTimeGetSeconds(range.duration)
+                    if s.isFinite && d.isFinite && d >= 0 {
+                        let bEnd = s + d
+                        if abs(clock.bufferedEndSec - bEnd) > 0.5 {
+                            clock.bufferedEndSec = bEnd
+                        }
                     }
                 }
                 if let ps = player.currentItem?.presentationSize, ps.width > 16, ps.height > 16 {
@@ -1996,9 +1979,14 @@ struct PlayerView: View {
                     } else {
                         stallStartAt = nil
                     }
-                    isBuffering = nowBuf
+                    if isBuffering != nowBuf {
+                        isBuffering = nowBuf
+                    }
                 }
-                isPlaying = (player.rate > 0.01)
+                let nowPlaying = (player.rate > 0.01)
+                if isPlaying != nowPlaying {
+                    isPlaying = nowPlaying
+                }
                 if isPlaying && !isBuffering && sec > 25.0 && streamRetryCount > 0 {
                     streamRetryCount = 0
                 }
@@ -2260,7 +2248,7 @@ struct PlayerView: View {
             let canSeekLocally = localTarget >= 0.0 && (playableEnd > 0.5 ? localTarget <= playableEnd + 4.0 : localTarget <= 2.0)
             if canSeekLocally {
                 player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                localPosSec = localTarget
+                clockHost.clock.localPosSec = localTarget
             } else if launch.isOnlineGpu {
                 isBuffering = true
                 if let msg = toastIfGpuRestart, !msg.isEmpty {
@@ -2483,6 +2471,8 @@ struct PlayerView: View {
 
     private func startBackgroundTasks() {
         partyTask?.cancel()
+        remoteTask?.cancel()
+        guard !launch.isOnlineGpuWarming else { return }
         partyTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -2641,24 +2631,31 @@ struct PlayerView: View {
         sleepTask?.cancel()
         sleepTask = nil
         sleepEndOfEpisode = endOfEp
+        sleepSelectedPresetMinutes = endOfEp ? 0 : minutes
         if endOfEp {
-            sleepRemainingSec = 0
+            clockHost.clock.sleepRemainingSec = 0
+            sleepTimerActive = true
             vm.showToast("Таймер сна: до конца серии")
             return
         }
         guard minutes > 0 else {
-            sleepRemainingSec = 0
+            clockHost.clock.sleepRemainingSec = 0
+            sleepTimerActive = false
             vm.showToast("Таймер сна выключен")
             return
         }
-        sleepRemainingSec = minutes * 60
+        clockHost.clock.sleepRemainingSec = minutes * 60
+        sleepTimerActive = true
         vm.showToast("Таймер сна: \(minutes) мин")
         sleepTask = Task {
-            while sleepRemainingSec > 0 && !Task.isCancelled {
+            while clockHost.clock.sleepRemainingSec > 0 && !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { break }
-                sleepRemainingSec -= 1
-                if sleepRemainingSec == 0 {
+                let nextSec = max(0, clockHost.clock.sleepRemainingSec - 1)
+                clockHost.clock.sleepRemainingSec = nextSec
+                if nextSec == 0 {
+                    sleepTimerActive = false
+                    sleepSelectedPresetMinutes = 0
                     player.pause()
                     isPlaying = false
                     vm.closePlayer()
@@ -2669,7 +2666,8 @@ struct PlayerView: View {
 
     private func saveCurrentProgress() {
         let cur = activeLaunchSnapshot ?? launch
-        let g = cur.seekOffsetSec + localPosSec
+        guard !cur.isOnlineGpuWarming else { return }
+        let g = cur.seekOffsetSec + clockHost.clock.localPosSec
         if g >= 2.0 {
             vm.saveProgress(cur, pos: g, dur: effectiveDuration(for: cur))
         }
@@ -2677,9 +2675,11 @@ struct PlayerView: View {
 
     private func scheduleAutoHideHud() {
         hideHudTask?.cancel()
+        hideHudTask = nil
+        guard !isAnySheetPresented && !launch.isOnlineGpuWarming else { return }
         hideHudTask = Task {
             try? await Task.sleep(nanoseconds: 4_500_000_000)
-            if !Task.isCancelled && isPlaying && !isScrubbing {
+            if !Task.isCancelled && isPlaying && !isScrubbing && !isAnySheetPresented && !launch.isOnlineGpuWarming {
                 withAnimation(.easeInOut(duration: 0.2)) { showHud = false }
             }
         }
@@ -3200,6 +3200,563 @@ private struct PartyChatSheet: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Закрыть") { dismiss() }
                     }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Isolated Clock Subviews & Liquid Glass Settings Sheet
+
+private struct PlayerSubtitleClockLayer: View {
+    @ObservedObject var clock: PlayerPlaybackClock
+    let launch: PlayerLaunch
+    let activeSubIndex: Int
+    let selectedExtSubUrl: String?
+    let parsedCues: [SubCue]
+    let cuesUseGlobalTime: Bool
+    let subDelaySec: Double
+    let size: CGSize
+    let fontSize: Double
+    let bgAlpha: Double
+    let defaultColorHex: String
+
+    private var currentCueList: [SubCue] {
+        guard activeSubIndex >= 0 || selectedExtSubUrl != nil else { return [] }
+        let baseTime = cuesUseGlobalTime ? (launch.seekOffsetSec + clock.localPosSec) : clock.localPosSec
+        let t = baseTime - subDelaySec
+        return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
+    }
+
+    var body: some View {
+        let cues = currentCueList
+        if !cues.isEmpty {
+            SubtitleOverlayView(
+                cues: cues,
+                size: size,
+                fontSize: fontSize,
+                bgAlpha: bgAlpha,
+                defaultColorHex: defaultColorHex
+            )
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct PlayerSkipClockOverlay: View {
+    @ObservedObject var clock: PlayerPlaybackClock
+    let launch: PlayerLaunch
+    let skipSegments: [SkipSegment]
+    let upNextSeconds: Int?
+    let showHud: Bool
+    let isLandscape: Bool
+    let onSkip: (_ key: String, _ label: String, _ target: Double, _ isOutro: Bool) -> Void
+
+    private var currentSkipButton: (key: String, label: String, target: Double, isOutro: Bool)? {
+        guard upNextSeconds == nil && !launch.isOnlineGpuWarming else { return nil }
+        let t = launch.seekOffsetSec + clock.localPosSec
+        if launch.mode == "aniliberty", let ani = launch.aniliberty,
+           launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
+            let ep = ani.episodes[launch.aniIndex]
+            if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
+                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop, false)
+            }
+            if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
+                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop, true)
+            }
+        }
+        if let seg = skipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
+            let key = "sk:\(seg.type):\(Int(seg.start))"
+            let fallbackLbl = seg.type == "ed" ? "Пропустить эндинг" : (seg.type == "recap" ? "Пропустить повтор" : "Пропустить заставку")
+            return (key, seg.label ?? fallbackLbl, seg.end, seg.type == "ed")
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let skip = currentSkipButton {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
+                        onSkip(skip.key, skip.label, skip.target, skip.isOutro)
+                    }
+                    .padding(.trailing, 18)
+                    .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 28)
+                }
+            }
+            .zIndex(30)
+        }
+    }
+}
+
+private struct PlayerTimeScrubberSection: View {
+    @ObservedObject var clock: PlayerPlaybackClock
+    let api: PanderFlixAPI
+    let launch: PlayerLaunch
+    let spacing: CGFloat
+    let showRemainingTime: Bool
+    let onToggleRemainingTime: () -> Void
+    let onScrubbingChanged: (Bool) -> Void
+    let onCommitSeek: (Double) -> Void
+
+    @State private var isScrubbing: Bool = false
+    @State private var scrubTargetSec: Double = 0.0
+
+    private var globalPosSec: Double {
+        launch.seekOffsetSec + clock.localPosSec
+    }
+
+    private var totalDurationSec: Double {
+        let itemDurRaw = clock.itemDurationSec
+        if launch.durationSec > 30.0 {
+            if launch.seekOffsetSec <= 1.0 && itemDurRaw.isFinite && itemDurRaw > 30.0 {
+                return max(launch.durationSec, itemDurRaw)
+            }
+            return launch.durationSec
+        }
+        let itemDur = (itemDurRaw.isFinite && itemDurRaw > 0.0) ? itemDurRaw : 0.0
+        return max(launch.seekOffsetSec + itemDur, 1.0)
+    }
+
+    var body: some View {
+        let thumbSec = max(0, Int(scrubTargetSec))
+        let previewThumbUrl: URL? = {
+            if launch.mode == "torrent" && !launch.torrentHash.isEmpty {
+                return api.buildThumbUrl(hash: launch.torrentHash, fileId: launch.torrentFileId ?? 1, tSec: thumbSec)
+            }
+            if launch.mode == "hls" && !launch.embedDirectUrl.isEmpty {
+                return api.buildStreamUrlThumbUrl(streamUrl: api.resolveUrl(launch.embedDirectUrl), tSec: thumbSec)
+            }
+            if launch.mode == "aniliberty" && launch.streamUrl.hasPrefix("https://") {
+                return api.buildStreamUrlThumbUrl(streamUrl: launch.streamUrl, tSec: thumbSec)
+            }
+            if launch.mode == "local" && !launch.localPlayId.isEmpty {
+                return api.buildLocalThumbUrl(itemId: launch.localPlayId, tSec: thumbSec)
+            }
+            return nil
+        }()
+
+        VStack(spacing: spacing) {
+            if isScrubbing, let ptUrl = previewThumbUrl {
+                VStack(spacing: 4) {
+                    AuthedThumbView(
+                        api: api,
+                        url: ptUrl,
+                        sec: thumbSec
+                    )
+                    Text(formatSecondsClock(scrubTargetSec))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            }
+
+            HStack(spacing: 12) {
+                Text(formatSecondsClock(isScrubbing ? scrubTargetSec : globalPosSec))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+
+                Slider(
+                    value: Binding(
+                        get: { isScrubbing ? scrubTargetSec : min(totalDurationSec, max(0, globalPosSec)) },
+                        set: { newVal in scrubTargetSec = newVal }
+                    ),
+                    in: 0...max(1.0, totalDurationSec),
+                    onEditingChanged: { editing in
+                        if editing {
+                            scrubTargetSec = globalPosSec
+                            isScrubbing = true
+                            onScrubbingChanged(true)
+                        } else {
+                            isScrubbing = false
+                            onScrubbingChanged(false)
+                            onCommitSeek(scrubTargetSec)
+                        }
+                    }
+                )
+                .tint(PfColors.accent)
+
+                Button {
+                    onToggleRemainingTime()
+                } label: {
+                    let curTime = isScrubbing ? scrubTargetSec : globalPosSec
+                    let rightText = showRemainingTime
+                        ? "-\(formatSecondsClock(max(0.0, totalDurationSec - curTime)))"
+                        : formatSecondsClock(totalDurationSec)
+                    Text(rightText)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+private struct LiquidGlassSheetBackgroundModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationBackground(.ultraThinMaterial)
+        } else {
+            content.background(LiquidGlassBackdrop { Color.clear })
+        }
+    }
+}
+
+private struct PlayerSettingsAmbientPreset: Identifiable {
+    let id: String
+    let label: String
+}
+
+private struct PlayerSettingsSleepPreset: Identifiable {
+    let id: String
+    let mins: Int
+    let endOfEp: Bool
+}
+
+private struct PlayerMoreSettingsSheet: View {
+    let launch: PlayerLaunch
+    @ObservedObject var clock: PlayerPlaybackClock
+    let playbackSpeed: Float
+    let ambientLightMode: String
+    let videoGravity: AVLayerVideoGravity
+    let autoSkipEnabled: Bool
+    let sleepEndOfEpisode: Bool
+    let sleepSelectedPresetMinutes: Int
+    let resolvedShikiId: String
+    let isPartyActive: Bool
+
+    let onSelectSpeed: (Float) -> Void
+    let onSelectAmbient: (String) -> Void
+    let onSelectGravity: (AVLayerVideoGravity) -> Void
+    let onToggleAutoSkip: () -> Void
+    let onToggleNightMode: () -> Void
+    let onSelectSleepTimer: (_ minutes: Int, _ endOfEp: Bool) -> Void
+    let onMarkShiki: (Int) -> Void
+    let onSendHandoff: () -> Void
+    let onWatchParty: () -> Void
+    let onDismiss: () -> Void
+
+    private let speedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private let ambientPresets: [PlayerSettingsAmbientPreset] = [
+        PlayerSettingsAmbientPreset(id: "off", label: "Выкл"),
+        PlayerSettingsAmbientPreset(id: "soft", label: "Мягкий"),
+        PlayerSettingsAmbientPreset(id: "vivid", label: "Яркий"),
+    ]
+    private let sleepPresets: [PlayerSettingsSleepPreset] = [
+        PlayerSettingsSleepPreset(id: "Выкл", mins: 0, endOfEp: false),
+        PlayerSettingsSleepPreset(id: "15м", mins: 15, endOfEp: false),
+        PlayerSettingsSleepPreset(id: "30м", mins: 30, endOfEp: false),
+        PlayerSettingsSleepPreset(id: "45м", mins: 45, endOfEp: false),
+        PlayerSettingsSleepPreset(id: "60м", mins: 60, endOfEp: false),
+        PlayerSettingsSleepPreset(id: "Конец серии", mins: 0, endOfEp: true),
+    ]
+
+    private var currentGlobalPosSec: Double {
+        launch.seekOffsetSec + clock.localPosSec
+    }
+
+    private var shareMomentUrl: URL? {
+        let encodedUid = launch.item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? launch.item.stableUid
+        let tSec = max(0, Int(currentGlobalPosSec))
+        return URL(string: "https://kino.gamepander.ru/watch/\(encodedUid)?t=\(tSec)")
+    }
+
+    private var sleepStatusLabel: String? {
+        if sleepEndOfEpisode { return "До конца серии" }
+        if clock.sleepRemainingSec > 0 {
+            return formatSecondsClock(Double(clock.sleepRemainingSec))
+        }
+        return nil
+    }
+
+    private func formatSpeedLabel(_ sp: Float) -> String {
+        if abs(sp - 1.0) < 0.01 { return "1x" }
+        if abs(sp - 2.0) < 0.01 { return "2x" }
+        if abs(sp - 0.5) < 0.01 { return "0.5x" }
+        if abs(sp - 1.5) < 0.01 { return "1.5x" }
+        return String(format: "%.2gx", sp)
+    }
+
+    private func isSleepChipSelected(_ preset: PlayerSettingsSleepPreset) -> Bool {
+        if preset.endOfEp { return sleepEndOfEpisode }
+        if preset.mins == 0 { return !sleepEndOfEpisode && clock.sleepRemainingSec <= 0 }
+        return !sleepEndOfEpisode && clock.sleepRemainingSec > 0 && sleepSelectedPresetMinutes == preset.mins
+    }
+
+    @ViewBuilder
+    private func chipButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule().fill(active ? PfColors.accent.opacity(0.88) : Color.white.opacity(0.11))
+                )
+                .overlay(
+                    Capsule().stroke(active ? Color.white.opacity(0.45) : PfColors.glassBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var playbackSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Воспроизведение и экран")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(PfColors.textSecondary)
+                .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Скорость", systemImage: "speedometer")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text(formatSpeedLabel(playbackSpeed))
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(PfColors.accent)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(speedPresets, id: \.self) { sp in
+                                chipButton(title: formatSpeedLabel(sp), active: abs(playbackSpeed - sp) < 0.03) {
+                                    onSelectSpeed(sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Divider().overlay(Color.white.opacity(0.10))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Ambient Light", systemImage: "sparkles")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    HStack(spacing: 8) {
+                        ForEach(ambientPresets) { preset in
+                            chipButton(title: preset.label, active: ambientLightMode == preset.id) {
+                                onSelectAmbient(preset.id)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                Divider().overlay(Color.white.opacity(0.10))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Масштаб", systemImage: "aspectratio")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    HStack(spacing: 8) {
+                        chipButton(title: "По экрану", active: videoGravity == .resizeAspect) {
+                            onSelectGravity(.resizeAspect)
+                        }
+                        chipButton(title: "Заполнить экран", active: videoGravity == .resizeAspectFill) {
+                            onSelectGravity(.resizeAspectFill)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                if launch.mode != "offline" && launch.mode != "embed" {
+                    Divider().overlay(Color.white.opacity(0.10))
+                    Toggle(isOn: Binding(
+                        get: { autoSkipEnabled },
+                        set: { _ in onToggleAutoSkip() }
+                    )) {
+                        Label("Автопропуск заставок", systemImage: "forward.frame")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(PfColors.accent)
+                }
+
+                if launch.mode == "torrent" {
+                    Divider().overlay(Color.white.opacity(0.10))
+                    Toggle(isOn: Binding(
+                        get: { launch.nightMode },
+                        set: { _ in onToggleNightMode() }
+                    )) {
+                        Label("Ночной режим звука", systemImage: "moon.stars.fill")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(PfColors.accent)
+                }
+
+                Divider().overlay(Color.white.opacity(0.10))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Таймер сна", systemImage: "moon.zzz.fill")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        if let st = sleepStatusLabel {
+                            Text(st)
+                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(PfColors.accent)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(sleepPresets) { preset in
+                                chipButton(title: preset.id, active: isSleepChipSelected(preset)) {
+                                    onSelectSleepTimer(preset.mins, preset.endOfEp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private var actionsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Действия")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(PfColors.textSecondary)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                if launch.item.type == "anime", !resolvedShikiId.isEmpty, let epNum = launch.episodeNum, epNum > 0 {
+                    Button {
+                        onMarkShiki(epNum)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(PfColors.accent)
+                                .frame(width: 24)
+                            Text("Отметить \(epNum) эп. на Shikimori")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Divider().overlay(Color.white.opacity(0.10)).padding(.leading, 50)
+                }
+
+                if let sUrl = shareMomentUrl, launch.tvChannel == nil {
+                    ShareLink(item: sUrl) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(PfColors.accent)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Поделиться моментом")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text(formatSecondsClock(currentGlobalPosSec))
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Divider().overlay(Color.white.opacity(0.10)).padding(.leading, 50)
+                }
+
+                Button {
+                    onSendHandoff()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tv")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(PfColors.accent)
+                            .frame(width: 24)
+                        Text("Продолжить на ТВ / Браузере")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().overlay(Color.white.opacity(0.10)).padding(.leading, 50)
+
+                Button {
+                    onWatchParty()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isPartyActive ? Color.green : PfColors.accent)
+                            .frame(width: 24)
+                        Text(isPartyActive ? "Watch Party (активно)" : "Создать Watch Party")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    playbackSection
+                    actionsSection
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+            .navigationTitle("Воспроизведение и экран")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { onDismiss() }
+                        .fontWeight(.bold)
                 }
             }
         }
