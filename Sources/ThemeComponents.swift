@@ -140,27 +140,43 @@ struct PosterCardView: View {
     var wideAspect: Bool = false
     var onQuickPlay: (() -> Void)? = nil
 
-    private var leftBadge: (text: String, color: Color)? {
+    private var leftBadge: (text: String, icon: String, color: Color)? {
         if let stLbl = listBadge?.shortLabel, !stLbl.isEmpty {
+            let icon: String
             let col: Color
             switch listBadge?.status ?? "" {
-            case "watching", "rewatching": col = Color(red: 0.04, green: 0.52, blue: 1.0)
-            case "completed": col = Color(red: 0.09, green: 0.64, blue: 0.29)
-            case "planned": col = Color(red: 0.49, green: 0.23, blue: 0.93)
-            case "on_hold": col = Color(red: 0.22, green: 0.64, blue: 1.0)
-            case "dropped": col = Color(red: 0.86, green: 0.15, blue: 0.15)
-            default: col = Color(red: 0.04, green: 0.52, blue: 1.0)
+            case "watching":
+                icon = "play.circle.fill"
+                col = Color(red: 0.04, green: 0.52, blue: 1.0)
+            case "rewatching":
+                icon = "arrow.triangle.2.circlepath"
+                col = Color(red: 0.04, green: 0.52, blue: 1.0)
+            case "completed":
+                icon = "checkmark.circle.fill"
+                col = Color(red: 0.06, green: 0.72, blue: 0.51)
+            case "planned":
+                icon = "bookmark.fill"
+                col = Color(red: 0.55, green: 0.36, blue: 0.96)
+            case "on_hold":
+                icon = "pause.circle.fill"
+                col = Color(red: 0.22, green: 0.74, blue: 0.97)
+            case "dropped":
+                icon = "xmark.circle.fill"
+                col = Color(red: 0.94, green: 0.27, blue: 0.27)
+            default:
+                icon = "play.circle.fill"
+                col = Color(red: 0.04, green: 0.52, blue: 1.0)
             }
-            return (stLbl, col)
+            return (stLbl, icon, col)
         }
         if let lid = item.local_id, !lid.isEmpty {
-            return ("Локально", Color(red: 0.09, green: 0.64, blue: 0.29))
+            return ("Локально", "externaldrive.fill", Color(red: 0.06, green: 0.72, blue: 0.51))
         }
         if item.badge == "AniLiberty HLS" {
-            return ("AniLiberty", Color(red: 0.04, green: 0.52, blue: 1.0))
+            return ("AniLiberty", "bolt.fill", Color(red: 0.04, green: 0.52, blue: 1.0))
         }
         if let rel = item.relation, !rel.isEmpty {
-            return (rel, Color(red: 0.39, green: 0.40, blue: 0.95))
+            return (rel, "link", Color(red: 0.39, green: 0.40, blue: 0.95))
         }
         return nil
     }
@@ -203,22 +219,50 @@ struct PosterCardView: View {
                     HStack(alignment: .top, spacing: 4) {
                         HStack(spacing: 3) {
                             if let b = leftBadge {
-                                Text(b.text)
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(b.color.opacity(0.88), in: Capsule())
+                                HStack(spacing: 3) {
+                                    Image(systemName: b.icon)
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Text(b.text)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                }
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background {
+                                    ZStack {
+                                        Capsule().fill(.ultraThinMaterial)
+                                        Capsule().fill(Color.black.opacity(0.42))
+                                        Capsule().fill(b.color.opacity(0.36))
+                                    }
+                                }
+                                .overlay(Capsule().stroke(b.color.opacity(0.75), lineWidth: 0.85))
+                                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                             }
                             if item.on_tv == true {
-                                Text("ТВ")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(Color.purple.opacity(0.88), in: Capsule())
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: "tv.fill")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                    Text("ТВ")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background {
+                                    ZStack {
+                                        Capsule().fill(.ultraThinMaterial)
+                                        Capsule().fill(Color.black.opacity(0.40))
+                                        Capsule().fill(Color.purple.opacity(0.42))
+                                    }
+                                }
+                                .overlay(Capsule().stroke(Color.purple.opacity(0.78), lineWidth: 0.85))
                             }
                         }
+                        .layoutPriority(0)
 
                         Spacer(minLength: 4)
 
@@ -226,19 +270,39 @@ struct PosterCardView: View {
                         if userScore > 0 {
                             HStack(spacing: 2) {
                                 Image(systemName: "star.fill").font(.system(size: 8.5)).foregroundStyle(.white)
-                                Text("\(userScore)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                Text("\(userScore)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
                             }
                             .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.92), in: Capsule())
+                            .background {
+                                ZStack {
+                                    Capsule().fill(.ultraThinMaterial)
+                                    Capsule().fill(Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.78))
+                                }
+                            }
                             .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 0.75))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                         } else if item.numericRating > 0.0 {
                             HStack(spacing: 2) {
                                 Image(systemName: "star.fill").font(.system(size: 8.5)).foregroundStyle(.yellow)
-                                Text(item.ratingText).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                Text(item.ratingText)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
                             }
                             .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(Color.black.opacity(0.68), in: Capsule())
-                            .overlay(Capsule().stroke(Color.yellow.opacity(0.45), lineWidth: 0.75))
+                            .background {
+                                ZStack {
+                                    Capsule().fill(.ultraThinMaterial)
+                                    Capsule().fill(Color.black.opacity(0.58))
+                                }
+                            }
+                            .overlay(Capsule().stroke(Color.yellow.opacity(0.52), lineWidth: 0.75))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                         }
                     }
                     .padding(6)

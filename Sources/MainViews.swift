@@ -374,14 +374,19 @@ struct HomeView: View {
     @State private var tvM3uDraft = ""
     @State private var tvEpgDraft = ""
     @State private var tvQuery = ""
+    @State private var tvVisibleLimit: Int = 40
     @State private var partyCodeInput = ""
     @State private var heroIndex: Int = 0
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                // Header
-                HStack(spacing: 5) {
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("homeTopAnchor")
+                    // Header
+                    HStack(spacing: 5) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PanderFlix")
                             .font(.system(size: 21.5, weight: .heavy))
@@ -881,43 +886,89 @@ struct HomeView: View {
                 } else if vm.homeCategoryTab == "calendar" {
                     UnifiedCalendarView()
                 } else if vm.homeCategoryTab == "tv_live" {
+                    let qLow = tvQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let tvList = vm.liveTvChannels.filter { ch in
+                        let pTxt = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")"
+                        let isMovieNow = pTxt.range(of: "фильм|кино|боевик|комед|драм|трилл|фантаст|ужас|детектив|сериал", options: [.regularExpression, .caseInsensitive]) != nil
+                        return (!vm.kidsMode || vm.isChannelKidsSafe(ch)) &&
+                            (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
+                            (!vm.liveTvDvrOnly || (ch.dvr ?? false)) &&
+                            (!vm.liveTvMovieNowOnly || isMovieNow) &&
+                            (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
+                            (qLow.isEmpty || ch.name.lowercased().contains(qLow) || (ch.number ?? "").contains(qLow))
+                    }
+                    let hasTvFilter = vm.liveTvDvrOnly || vm.liveTvMovieNowOnly || vm.liveTvFavOnly || vm.liveTvGroup != "Все" || !qLow.isEmpty
+                    let visibleTvList = Array(tvList.prefix(tvVisibleLimit))
+
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("ТВ-каналы (IPTV) и EPG")
+                        // Row 1: Clean Title + Channel Count + Gear + Refresh
+                        HStack(spacing: 8) {
+                            Text("ТВ-каналы и EPG")
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundStyle(.white)
-                            Spacer()
-                            FilterChip(title: "Архив", icon: "clock.arrow.circlepath", active: vm.liveTvDvrOnly) {
-                                vm.liveTvDvrOnly.toggle()
+                                .lineLimit(1)
+                            if !tvList.isEmpty {
+                                Text("\(tvList.count)")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(PfColors.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(PfColors.accent.opacity(0.18), in: Capsule())
+                                    .overlay(Capsule().stroke(PfColors.accent.opacity(0.45), lineWidth: 0.8))
                             }
-                            FilterChip(title: "Кино", icon: "film", active: vm.liveTvMovieNowOnly) {
-                                vm.liveTvMovieNowOnly.toggle()
-                            }
-                            FilterChip(title: "Избранные", icon: "star.fill", active: vm.liveTvFavOnly) {
-                                vm.liveTvFavOnly.toggle()
-                            }
+                            Spacer(minLength: 6)
                             Button {
                                 tvM3uDraft = vm.liveTvCustomM3u
                                 tvEpgDraft = vm.liveTvCustomEpg
                                 showTvCfgSheet = true
                             } label: {
                                 Image(systemName: "gearshape.fill")
+                                    .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .padding(8)
+                                    .frame(width: 34, height: 34)
                                     .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
                             }
                             .buttonStyle(.plain)
                             Button {
                                 Task { await vm.loadLiveTv(force: true) }
                             } label: {
                                 Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(PfColors.accent)
-                                    .padding(8)
+                                    .frame(width: 34, height: 34)
                                     .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 16)
+
+                        // Row 2: Dedicated horizontal filter bar (zero crushing on 390pt iPhone)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                FilterChip(title: "Архив", icon: "clock.arrow.circlepath", active: vm.liveTvDvrOnly) {
+                                    vm.liveTvDvrOnly.toggle()
+                                }
+                                FilterChip(title: "Кино", icon: "film", active: vm.liveTvMovieNowOnly) {
+                                    vm.liveTvMovieNowOnly.toggle()
+                                }
+                                FilterChip(title: "Избранные", icon: "star.fill", active: vm.liveTvFavOnly) {
+                                    vm.liveTvFavOnly.toggle()
+                                }
+                                if hasTvFilter {
+                                    FilterChip(title: "Сбросить", icon: "xmark.circle.fill", active: false) {
+                                        vm.liveTvDvrOnly = false
+                                        vm.liveTvMovieNowOnly = false
+                                        vm.liveTvFavOnly = false
+                                        vm.liveTvGroup = "Все"
+                                        tvQuery = ""
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
 
                         if !vm.liveTvGroups.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -949,17 +1000,6 @@ struct HomeView: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(PfColors.glassBorder, lineWidth: 1))
                         .padding(.horizontal, 16)
 
-                        let qLow = tvQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                        let tvList = vm.liveTvChannels.filter { ch in
-                            let pTxt = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")"
-                            let isMovieNow = pTxt.range(of: "фильм|кино|боевик|комед|драм|трилл|фантаст|ужас|детектив|сериал", options: [.regularExpression, .caseInsensitive]) != nil
-                            return (!vm.kidsMode || vm.isChannelKidsSafe(ch)) &&
-                                (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
-                                (!vm.liveTvDvrOnly || (ch.dvr ?? false)) &&
-                                (!vm.liveTvMovieNowOnly || isMovieNow) &&
-                                (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
-                                (qLow.isEmpty || ch.name.lowercased().contains(qLow) || (ch.number ?? "").contains(qLow))
-                        }
                         if vm.liveTvLoading && vm.liveTvChannels.isEmpty {
                             HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 180)
                         } else if tvList.isEmpty {
@@ -978,7 +1018,7 @@ struct HomeView: View {
                                 .padding(.horizontal, 16)
                             }
                             LazyVStack(spacing: 12) {
-                                ForEach(tvList) { ch in
+                                ForEach(visibleTvList) { ch in
                                     LiquidGlassCard(cornerRadius: 18) {
                                         VStack(alignment: .leading, spacing: 10) {
                                             Button {
@@ -986,7 +1026,7 @@ struct HomeView: View {
                                             } label: {
                                                 VStack(alignment: .leading, spacing: 9) {
                                                     HStack(spacing: 10) {
-                                                        if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
+                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 160) {
                                                             AsyncImage(url: lu) { img in
                                                                 img.resizable().scaledToFit()
                                                             } placeholder: { Color.white.opacity(0.12) }
@@ -1041,7 +1081,7 @@ struct HomeView: View {
                                                     if let pNow = ch.program_now {
                                                         ZStack(alignment: .bottomLeading) {
                                                             Group {
-                                                                if let th = pNow.thumb, !th.isEmpty, let tu = vm.api.resolveImageUrl(th, width: 420) {
+                                                                if let th = pNow.thumb, !th.isEmpty, let tu = vm.api.resolveImageUrl(th, width: 640) {
                                                                     AsyncImage(url: tu) { img in
                                                                         img.resizable().scaledToFill()
                                                                     } placeholder: {
@@ -1050,7 +1090,7 @@ struct HomeView: View {
                                                                 } else {
                                                                     ZStack {
                                                                         LinearGradient(colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 220) {
+                                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 160) {
                                                                             AsyncImage(url: lu) { img in
                                                                                 img.resizable().scaledToFit()
                                                                             } placeholder: { EmptyView() }
@@ -1147,6 +1187,32 @@ struct HomeView: View {
                                         }
                                         .padding(13)
                                     }
+                                }
+                                if tvList.count > tvVisibleLimit {
+                                    let remain = tvList.count - tvVisibleLimit
+                                    let step = min(40, remain)
+                                    Button {
+                                        tvVisibleLimit += 40
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "plus.circle.fill")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(PfColors.accent)
+                                            Text("Показать ещё \(step) каналов (осталось \(remain))")
+                                                .font(.system(size: 13.5, weight: .bold))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.white)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 13)
+                                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .stroke(PfColors.accent.opacity(0.45), lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 4)
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -1279,9 +1345,23 @@ struct HomeView: View {
                 }
             }
             .padding(.bottom, 128)
-        }
-        .refreshable {
-            await vm.refreshHome()
+            }
+            .refreshable {
+                await vm.refreshHome()
+            }
+            .onChange(of: vm.homeCategoryTab) { newTab in
+                if newTab == "tv_live" {
+                    tvVisibleLimit = 40
+                }
+                withAnimation(Animation.easeOut(duration: 0.22)) {
+                    scrollProxy.scrollTo("homeTopAnchor", anchor: .top)
+                }
+            }
+            .onChange(of: tvQuery) { _ in tvVisibleLimit = 40 }
+            .onChange(of: vm.liveTvGroup) { _ in tvVisibleLimit = 40 }
+            .onChange(of: vm.liveTvDvrOnly) { _ in tvVisibleLimit = 40 }
+            .onChange(of: vm.liveTvMovieNowOnly) { _ in tvVisibleLimit = 40 }
+            .onChange(of: vm.liveTvFavOnly) { _ in tvVisibleLimit = 40 }
         }
         .sheet(isPresented: $showProfileSheet) {
             ProfilePrefsSheet()
@@ -1401,7 +1481,7 @@ struct LiveTvEpgSheetView: View {
             VStack(spacing: 0) {
                 if let ch = ch {
                     HStack(spacing: 12) {
-                        if let lg = ch.logo, !lg.isEmpty, let lu = URL(string: lg) {
+                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 160) {
                             AsyncImage(url: lu) { img in img.resizable().scaledToFit() } placeholder: { Color.white.opacity(0.1) }
                                 .frame(width: 56, height: 38)
                                 .padding(3)
@@ -1504,9 +1584,10 @@ struct LiveTvEpgSheetView: View {
                                     HStack(alignment: .top, spacing: 10) {
                                         Text(pfTvLocalHm(pr.start_ts, fallback: pr.start))
                                             .font(.system(size: 13, weight: .bold))
+                                            .monospacedDigit()
                                             .foregroundStyle(.white)
                                             .frame(width: 44, alignment: .leading)
-                                        if let th = pr.thumb, !th.isEmpty, let tu = URL(string: th) {
+                                        if let th = pr.thumb, !th.isEmpty, let tu = vm.api.resolveImageUrl(th, width: 320) {
                                             AsyncImage(url: tu) { img in img.resizable().scaledToFill() } placeholder: { Color(hexString: "#1E293B") }
                                                 .frame(width: 96, height: 56)
                                                 .clipped()
@@ -2843,9 +2924,32 @@ struct DetailView: View {
     @State private var revealedFactIndices: Set<Int> = []
     @State private var showRecapSheet: Bool = false
     @State private var activeJournalArticle: TitleInsightArticle? = nil
+    @State private var photoLightbox: PhotoLightboxRequest? = nil
     @State private var hideFillers: Bool = false
     @State private var torrentsCollapsed: Bool = true
     private let aniQualities = ["1080p", "720p", "480p"]
+
+    private var detailGalleryUrls: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        func appendUnique(_ raw: String?) {
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return }
+            if seen.insert(s).inserted {
+                result.append(s)
+            }
+        }
+        appendUnique(item.nonEmptyPoster)
+        for s in vm.detailExtras?.gallery?.stills ?? [] { appendUnique(s) }
+        for p in vm.detailExtras?.gallery?.posters ?? [] { appendUnique(p) }
+        return result
+    }
+
+    private func openGalleryLightbox(url rawUrl: String?) {
+        let all = detailGalleryUrls
+        guard !all.isEmpty else { return }
+        let idx = rawUrl.flatMap { u in all.firstIndex(of: u.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        photoLightbox = PhotoLightboxRequest(urls: all, initialIndex: idx)
+    }
 
     private var topVoices: [String] {
         var counts: [String: Int] = [:]
@@ -2992,24 +3096,41 @@ struct DetailView: View {
 
                             VStack(alignment: .leading, spacing: 14) {
                                 HStack(alignment: .bottom, spacing: 14) {
-                                    FallbackAsyncImage(
-                                        primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
-                                        fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 400)
-                                    )
-                                    .frame(width: 112, height: 168)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(
-                                                LinearGradient(
-                                                    colors: [Color.white.opacity(0.45), Color.white.opacity(0.14)],
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                ),
-                                                lineWidth: 1.2
+                                    Button {
+                                        openGalleryLightbox(url: item.nonEmptyPoster)
+                                    } label: {
+                                        ZStack(alignment: .bottomTrailing) {
+                                            FallbackAsyncImage(
+                                                primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
+                                                fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 400)
                                             )
-                                    )
-                                    .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 8)
+                                            .frame(width: 112, height: 168)
+                                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                    .stroke(
+                                                        LinearGradient(
+                                                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.14)],
+                                                            startPoint: .topLeading,
+                                                            endPoint: .bottomTrailing
+                                                        ),
+                                                        lineWidth: 1.2
+                                                    )
+                                            )
+                                            .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 8)
+
+                                            if !detailGalleryUrls.isEmpty {
+                                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(.white.opacity(0.92))
+                                                    .frame(width: 22, height: 22)
+                                                    .background(.ultraThinMaterial, in: Circle())
+                                                    .overlay(Circle().stroke(Color.white.opacity(0.32), lineWidth: 0.75))
+                                                    .padding(6)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
 
                                     VStack(alignment: .leading, spacing: 7) {
                                         Text(item.displayTitle)
@@ -3635,6 +3756,10 @@ struct DetailView: View {
                 }
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
+            }
+            .fullScreenCover(item: $photoLightbox) { req in
+                FullscreenPhotoLightbox(urls: req.urls, initialIndex: req.initialIndex, api: vm.api)
+                    .preferredColorScheme(.dark)
             }
         }
     }
@@ -4375,7 +4500,7 @@ struct DetailView: View {
                                 LiquidGlassCard(cornerRadius: 14) {
                                     HStack(spacing: 9) {
                                         let img = (ch.photo ?? "").isEmpty ? (ch.actor_photo ?? "") : (ch.photo ?? "")
-                                        if !img.isEmpty, let iu = URL(string: img) {
+                                        if !img.isEmpty, let iu = vm.api.resolveImageUrl(img, width: 160) ?? URL(string: img) {
                                             AsyncImage(url: iu) { p in
                                                 p.resizable().scaledToFill()
                                             } placeholder: { Color.white.opacity(0.12) }
@@ -4409,12 +4534,25 @@ struct DetailView: View {
 
         let facts = vm.detailExtras?.facts ?? []
         let stills = vm.detailExtras?.gallery?.stills ?? []
-        if !facts.isEmpty || !stills.isEmpty {
+        let posters = vm.detailExtras?.gallery?.posters ?? []
+        if !facts.isEmpty || !stills.isEmpty || !posters.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Кадры и интересные факты")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
+                HStack(spacing: 8) {
+                    Text("Кадры и интересные факты")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                    if !stills.isEmpty || !posters.isEmpty {
+                        Text("\(stills.count + posters.count)")
+                            .font(.system(size: 11, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(PfColors.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(PfColors.accent.opacity(0.18), in: Capsule())
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
                 if !facts.isEmpty {
                     LiquidGlassCard(cornerRadius: 16) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -4469,13 +4607,49 @@ struct DetailView: View {
                 if !stills.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            ForEach(stills, id: \.self) { su in
-                                if let u = URL(string: su) {
-                                    AsyncImage(url: u) { img in
-                                        img.resizable().scaledToFill()
-                                    } placeholder: { Color.white.opacity(0.08) }
-                                    .frame(width: 210, height: 118)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            ForEach(Array(stills.enumerated()), id: \.offset) { _, su in
+                                if let u = vm.api.resolveImageUrl(su, width: 480) ?? URL(string: su) {
+                                    Button {
+                                        openGalleryLightbox(url: su)
+                                    } label: {
+                                        AsyncImage(url: u) { img in
+                                            img.resizable().scaledToFill()
+                                        } placeholder: { Color.white.opacity(0.08) }
+                                        .frame(width: 210, height: 118)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+                if !posters.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(posters.enumerated()), id: \.offset) { _, pu in
+                                if let u = vm.api.resolveImageUrl(pu, width: 420) ?? URL(string: pu) {
+                                    Button {
+                                        openGalleryLightbox(url: pu)
+                                    } label: {
+                                        AsyncImage(url: u) { img in
+                                            img.resizable().scaledToFill()
+                                        } placeholder: { Color.white.opacity(0.08) }
+                                        .frame(width: 102, height: 150)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -4596,8 +4770,10 @@ struct FilterChip: View {
                 }
                 Text(title)
                     .font(.system(size: 12, weight: .bold))
+                    .lineLimit(1)
             }
             .foregroundStyle(.white)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(Capsule().fill(active ? PfColors.accent : Color.white.opacity(0.08)))

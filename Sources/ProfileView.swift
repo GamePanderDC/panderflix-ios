@@ -132,124 +132,182 @@ struct ProfileView: View {
     }
 
     @ViewBuilder
+    private func profileHeaderActionTile(title: String, icon: String, primary: Bool = false, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(
+                        tint?.opacity(0.32) ?? (primary ? PfColors.accent.opacity(0.82) : Color.white.opacity(0.10))
+                    )
+                }
+            }
+            .overlay(
+                Capsule().stroke(
+                    tint?.opacity(0.70) ?? (primary ? Color.white.opacity(0.48) : PfColors.glassBorder),
+                    lineWidth: 0.9
+                )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
     private var profileHeaderCard: some View {
         let prof = vm.profileData?.profile
         let links = vm.profileData?.links
+        let shikiLinked = links?.shikimori?.linked == true
+        let tgLinked = links?.telegram?.linked == true
+        let secondaryCols = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+        ]
 
         LiquidGlassCard(cornerRadius: 24) {
-            ZStack(alignment: .bottomLeading) {
-                if let bRaw = prof?.banner_url, !bRaw.isEmpty, let bUrl = vm.api.resolveImageUrl(bRaw, width: 1440) {
-                    AsyncImage(url: bUrl) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
-                        Color.clear
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 220)
-                    .clipped()
-                    .overlay(
-                        LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(PfColors.accent.opacity(0.24))
-                                .frame(width: 62, height: 62)
-                            if let avRaw = prof?.avatar_url, !avRaw.isEmpty, let avUrl = vm.api.resolveImageUrl(avRaw, width: 256) {
-                                AsyncImage(url: avUrl) { img in
-                                    img.resizable().scaledToFill()
-                                } placeholder: {
-                                    Image(systemName: "person.fill")
-                                        .font(.system(size: 26))
-                                        .foregroundStyle(.white)
-                                }
-                                .frame(width: 62, height: 62)
-                                .clipShape(Circle())
-                            } else {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(PfColors.accent.opacity(0.24))
+                            .frame(width: 62, height: 62)
+                        if let avRaw = prof?.avatar_url, !avRaw.isEmpty, let avUrl = vm.api.resolveImageUrl(avRaw, width: 256) {
+                            AsyncImage(url: avUrl) { img in
+                                img.resizable().scaledToFill()
+                            } placeholder: {
                                 Image(systemName: "person.fill")
                                     .font(.system(size: 26))
                                     .foregroundStyle(.white)
                             }
-                        }
-                        .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1.5))
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text((prof?.username?.isEmpty == false ? prof?.username : nil) ?? (vm.username.isEmpty ? "Профиль" : vm.username))
-                                .font(.system(size: 21, weight: .heavy))
+                            .frame(width: 62, height: 62)
+                            .clipShape(Circle())
+                        } else {
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 26))
                                 .foregroundStyle(.white)
-                                .lineLimit(1)
-
-                            if let bio = prof?.bio, !bio.isEmpty {
-                                Text(bio)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(PfColors.textSecondary)
-                                    .lineLimit(2)
-                            }
-
-                            HStack(spacing: 6) {
-                                let shikiOk = links?.shikimori?.linked == true
-                                let shikiNick = links?.shikimori?.nickname ?? ""
-                                LinkPill(
-                                    label: shikiOk ? "Shikimori: \(shikiNick.isEmpty ? "подкл." : shikiNick)" : "Shikimori",
-                                    active: shikiOk
-                                )
-                                let tgOk = links?.telegram?.linked == true
-                                LinkPill(
-                                    label: tgOk ? "Telegram" : "Telegram выкл.",
-                                    active: tgOk
-                                )
-                            }
                         }
                     }
+                    .overlay(Circle().stroke(Color.white.opacity(0.48), lineWidth: 1.5))
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            GlassPillButton(title: "Редактировать", icon: "pencil") {
-                                showEditProfile = true
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text((prof?.username?.isEmpty == false ? prof?.username : nil) ?? (vm.username.isEmpty ? "Профиль" : vm.username))
+                            .font(.system(size: 21, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
+
+                        if let bio = prof?.bio, !bio.isEmpty {
+                            Text(bio)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.86))
+                                .lineLimit(2)
+                        }
+
+                        HStack(spacing: 6) {
+                            let shikiNick = links?.shikimori?.nickname ?? ""
+                            LinkPill(
+                                label: shikiLinked ? "Shikimori: \(shikiNick.isEmpty ? "подкл." : shikiNick)" : "Shikimori",
+                                active: shikiLinked
+                            )
+                            LinkPill(
+                                label: tgLinked ? "Telegram" : "Telegram выкл.",
+                                active: tgLinked
+                            )
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                // Row 1: 2 balanced full-width primary action pills (zero edge clipping)
+                HStack(spacing: 8) {
+                    profileHeaderActionTile(title: "Редактировать", icon: "pencil") {
+                        showEditProfile = true
+                    }
+                    if shikiLinked {
+                        profileHeaderActionTile(
+                            title: vm.profileSyncing ? "Синхр…" : "Синхр. Shikimori",
+                            icon: "arrow.triangle.2.circlepath",
+                            primary: true
+                        ) {
+                            if !vm.profileSyncing {
+                                Task { await vm.refreshProfile(syncShiki: true) }
                             }
-                            if links?.shikimori?.linked == true {
-                                GlassPillButton(
-                                    title: vm.profileSyncing ? "Синхронизация…" : "Синхр. Shikimori",
-                                    icon: "arrow.triangle.2.circlepath",
-                                    primary: true
-                                ) {
-                                    if !vm.profileSyncing {
-                                        Task { await vm.refreshProfile(syncShiki: true) }
-                                    }
-                                }
-                            }
-                            GlassPillButton(title: "Обновить", icon: "arrow.clockwise") {
-                                Task { await vm.refreshProfile(syncShiki: false) }
-                            }
-                            GlassPillButton(title: "AltStore iOS", icon: "square.and.arrow.down") {
-                                let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                                let u = "\(base)\(vm.altstoreUrl)"
-                                UIPasteboard.general.string = u
-                                vm.showToast("Ссылка AltStore скопирована: \(u)")
-                            }
-                            if vm.adminHealth != nil {
-                                GlassPillButton(title: "Сервер", icon: "server.rack") {
-                                    vm.loadAdminHealth()
-                                    showAdminSheet = true
-                                }
-                            }
-                            GlassPillButton(
-                                title: (links?.telegram?.linked == true) ? "Telegram" : "Привязать Telegram",
-                                icon: (links?.telegram?.linked == true) ? "checkmark.circle.fill" : "bell.fill"
-                            ) {
-                                vm.loadTelegramStatus()
-                                showTelegramSheet = true
-                            }
-                            GlassPillButton(title: "Импорт", icon: "square.and.arrow.down.on.square") {
-                                showImportSheet = true
-                            }
+                        }
+                    } else {
+                        profileHeaderActionTile(title: "Обновить", icon: "arrow.clockwise", primary: true) {
+                            Task { await vm.refreshProfile(syncShiki: false) }
                         }
                     }
                 }
-                .padding(16)
+
+                // Row 2: Clean wrapping 3-column Liquid Glass action grid (fits 390pt portrait cleanly)
+                LazyVGrid(columns: secondaryCols, spacing: 8) {
+                    if shikiLinked {
+                        profileHeaderActionTile(title: "Обновить", icon: "arrow.clockwise") {
+                            Task { await vm.refreshProfile(syncShiki: false) }
+                        }
+                    }
+                    profileHeaderActionTile(
+                        title: "Telegram",
+                        icon: tgLinked ? "checkmark.circle.fill" : "bell.fill",
+                        tint: tgLinked ? Color(hexString: "#10B981") : nil
+                    ) {
+                        vm.loadTelegramStatus()
+                        showTelegramSheet = true
+                    }
+                    profileHeaderActionTile(title: "Импорт", icon: "square.and.arrow.down.on.square") {
+                        showImportSheet = true
+                    }
+                    if vm.adminHealth != nil {
+                        profileHeaderActionTile(title: "Сервер", icon: "server.rack") {
+                            vm.loadAdminHealth()
+                            showAdminSheet = true
+                        }
+                    }
+                    profileHeaderActionTile(title: "AltStore", icon: "square.and.arrow.down") {
+                        let base = vm.api.userSession.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        let u = "\(base)\(vm.altstoreUrl)"
+                        UIPasteboard.general.string = u
+                        vm.showToast("Ссылка AltStore скопирована: \(u)")
+                    }
+                }
             }
+            .padding(16)
+            .background {
+                if let bRaw = prof?.banner_url, !bRaw.isEmpty, let bUrl = vm.api.resolveImageUrl(bRaw, width: 1440) {
+                    ZStack {
+                        AsyncImage(url: bUrl) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.clear
+                        }
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(0.22), location: 0.0),
+                                .init(color: .black.opacity(0.72), location: 0.52),
+                                .init(color: .black.opacity(0.94), location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .clipped()
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -812,6 +870,7 @@ struct ProfileView: View {
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                     .frame(maxWidth: .infinity)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 4)

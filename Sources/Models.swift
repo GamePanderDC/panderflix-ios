@@ -800,9 +800,9 @@ struct ListBadgeInfo: Codable, Hashable, Sendable {
         switch status ?? "" {
         case "watching": return "Смотрю"
         case "planned": return "В планах"
-        case "completed": return "Просм."
-        case "rewatching": return "Пересм."
-        case "on_hold": return "Отлож."
+        case "completed": return "Просмотрено"
+        case "rewatching": return "Пересмотр"
+        case "on_hold": return "Отложено"
         case "dropped": return "Брошено"
         default: return ""
         }
