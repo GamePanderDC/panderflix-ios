@@ -1,5 +1,7 @@
+import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 enum AppTab: String, CaseIterable {
     case home = "Главная"
@@ -196,7 +198,10 @@ final class MainViewModel: ObservableObject {
     @Published var partyChatUnreadCount: Int = 0
     @Published var partyMiniChatMessages: [WatchPartyChatMessage] = []
     var activePlaybackPosSec: Double = 0.0
+    var isPipActive: Bool = false
     private var onlineGpuTask: Task<Void, Never>? = nil
+    private var torrentStartTask: Task<Void, Never>? = nil
+    private var torrentStartGeneration: UInt64 = 0
     private var lastGpuCheckAt: Date = .distantPast
     private var prewarmedEmbeds: [String: EmbedStreamResolveResponse] = [:]
     var seenReactionIds = Set<String>()
@@ -206,11 +211,34 @@ final class MainViewModel: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var homeCatalogTask: Task<Void, Never>? = nil
     private var shikiMarkedKeys = Set<String>()
+    private var playerSkipSegmentsKey: String = ""
+    private var offlineCancellable: AnyCancellable? = nil
+    private var backgroundObserver: NSObjectProtocol? = nil
 
     init() {
         let a = PanderFlixAPI(store: store)
         self.api = a
         self.offline = OfflineManager(api: a)
+        self.offlineCancellable = self.offline.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        a.onUnauthorized = { [weak self] in
+            guard let self, self.isLoggedIn else { return }
+            self.logout()
+            self.showToast("Сессия истекла — войдите снова")
+        }
+        self.backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.playerLaunch == nil && !self.isPipActive {
+                    self.stopActiveTranscodeIfNeeded(useBackgroundTask: true)
+                }
+            }
+        }
         self.isLoggedIn = a.userSession.isLoggedIn
         self.username = a.userSession.username
         self.autoSkipEnabled = store.autoSkip
@@ -441,7 +469,42 @@ final class MainViewModel: ObservableObject {
         try await login(server: server, user: user, pass: pass)
     }
 
+    func stopActiveTranscodeIfNeeded(useBackgroundTask: Bool = false, force: Bool = false) {
+        let hasActiveServerStream = force
+            || playerLaunch?.mode == "torrent"
+            || playerLaunch?.isOnlineGpu == true
+            || onlineGpuUpgrading
+            || onlineGpuTask != nil
+            || torrentStartTask != nil
+        onlineGpuTask?.cancel()
+        onlineGpuTask = nil
+        onlineGpuUpgrading = false
+        torrentStartTask?.cancel()
+        torrentStartTask = nil
+        torrentStartGeneration &+= 1
+        guard hasActiveServerStream else { return }
+        if useBackgroundTask {
+            var bgId: UIBackgroundTaskIdentifier = .invalid
+            bgId = UIApplication.shared.beginBackgroundTask(withName: "PanderFlixStopStreams") {
+                if bgId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgId)
+                    bgId = .invalid
+                }
+            }
+            Task {
+                await api.stopStreams()
+                if bgId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgId)
+                    bgId = .invalid
+                }
+            }
+        } else {
+            Task { await api.stopStreams() }
+        }
+    }
+
     func logout() {
+        stopActiveTranscodeIfNeeded(force: playerLaunch?.mode == "torrent" || playerLaunch?.isOnlineGpu == true)
         api.logout()
         isLoggedIn = false
         username = ""
@@ -460,6 +523,8 @@ final class MainViewModel: ObservableObject {
         homeCategoryTab = "all"
         activeDetailItem = nil
         playerLaunch = nil
+        playerSkipSegments = []
+        playerSkipSegmentsKey = ""
     }
 
     func refreshHome() async {
@@ -1046,7 +1111,14 @@ final class MainViewModel: ObservableObject {
         showToast(enabled ? "PanderVision 4K автогенерация включена" : "PanderVision 4K отключён по умолчанию")
     }
 
+    func isHighResHardwareStream(_ launch: PlayerLaunch) -> Bool {
+        if launch.isOnlineGpu { return true }
+        let tq = launch.transcodeQuality.lowercased()
+        return tq.contains("4k") || tq.contains("1440") || tq.contains("2160")
+    }
+
     func resolvedAiMode(for launch: PlayerLaunch) -> String {
+        if isHighResHardwareStream(launch) { return "off" }
         if aiUpscaleMode == "off" || aiUpscaleMode == "anime4k" || aiUpscaleMode == "kino" {
             return aiUpscaleMode
         }
@@ -1678,11 +1750,19 @@ final class MainViewModel: ObservableObject {
     }
 
     func loadSkipSegments(for launch: PlayerLaunch, durationOverride: Double? = nil) async {
+        let epKey = "\(launch.item.stableUid)|\(launch.episodeNum ?? -1)"
         if !launch.initialSkipSegments.isEmpty {
             playerSkipSegments = launch.initialSkipSegments
+            playerSkipSegmentsKey = epKey
             return
         }
-        playerSkipSegments = []
+        if playerSkipSegmentsKey == epKey && !playerSkipSegments.isEmpty {
+            return
+        }
+        if playerSkipSegmentsKey != epKey {
+            playerSkipSegments = []
+            playerSkipSegmentsKey = epKey
+        }
         guard launch.mode != "offline", launch.mode != "embed" else { return }
         let effDur = (durationOverride ?? 0.0) > 30.0 ? (durationOverride ?? 0.0) : launch.durationSec
         let shikiOverride = launch.item.shikiIdText.isEmpty ? detailResolvedShikiId : launch.item.shikiIdText
@@ -1700,6 +1780,7 @@ final class MainViewModel: ObservableObject {
         )
         if playerLaunch?.id == launch.id {
             playerSkipSegments = segs
+            playerSkipSegmentsKey = epKey
         }
     }
 
@@ -2117,6 +2198,7 @@ final class MainViewModel: ObservableObject {
         audioIdx: Int? = nil,
         resumeSec: Double = 0.0
     ) {
+        stopActiveTranscodeIfNeeded()
         let effResume = consumeDeepLinkStartSec(for: parentItem, fallback: resumeSec)
         let isMovie = (parentItem.type == "movie")
         let safeSub = (isMovie && subtitle.lowercased().hasPrefix("серия")) ? parentItem.typeDisplay : subtitle
@@ -2201,6 +2283,7 @@ final class MainViewModel: ObservableObject {
         episodesOverride: [EmbedEpisodeInfo]? = nil,
         resumeSec: Double = 0.0
     ) {
+        stopActiveTranscodeIfNeeded()
         let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
         let isMovie = (item.type == "movie")
         let pack = detailEmbedPack ?? playerLaunch?.embedPackSnapshot
@@ -2476,7 +2559,11 @@ final class MainViewModel: ObservableObject {
             isAnimeContent: isAni,
             initialSkipSegments: initSkips
         )
-        playerSkipSegments = initSkips
+        let epKey = "\(launch.item.stableUid)|\(launch.episodeNum ?? -1)"
+        if !initSkips.isEmpty || playerSkipSegmentsKey != epKey {
+            playerSkipSegments = initSkips
+            playerSkipSegmentsKey = epKey
+        }
         saveEmbedContinueProgress(launch: launch, posSec: resumeSec, durSec: resolved.duration ?? 0.0)
         activePlaybackPosSec = resumeSec
         playerLaunch = launch
@@ -2485,7 +2572,7 @@ final class MainViewModel: ObservableObject {
             Task { _ = try? await resolveEmbedCached(embedUrl: nxt.embed_url ?? "", epId: nxt.id, team: studio) }
         }
         if rx9070AutoEnabled && !rawUrl.isEmpty {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: resumeSec, audioOverride: initAudIdx, silentIfOffline: true)
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: nil, audioOverride: initAudIdx, silentIfOffline: true)
         }
     }
 
@@ -2503,7 +2590,12 @@ final class MainViewModel: ObservableObject {
         let startSeek = resumeOverride ?? (activePlaybackPosSec > 2.0 ? activePlaybackPosSec : baseLaunch.resumePosSec)
         onlineGpuTask?.cancel()
         onlineGpuTask = Task {
+            defer { self.onlineGpuTask = nil }
             let online = await refreshGpuStatus(force: !silentIfOffline)
+            guard !Task.isCancelled else {
+                onlineGpuUpgrading = false
+                return
+            }
             if !online {
                 onlineGpuUpgrading = false
                 if !silentIfOffline { showToast("Сервер PanderVision 4K сейчас не в сети") }
@@ -2529,7 +2621,7 @@ final class MainViewModel: ObservableObject {
                       cur.embedIndex == baseLaunch.embedIndex,
                       cur.aniIndex == baseLaunch.aniIndex else { return }
                 let explicitSeek = (resumeOverride != nil)
-                let livePos = explicitSeek ? startSeek : (activePlaybackPosSec > 2.0 ? activePlaybackPosSec : startSeek)
+                let livePos = explicitSeek ? startSeek : max(startSeek, activePlaybackPosSec)
                 let sOff = st.seek_offset ?? startSeek
                 cur.streamUrl = api.resolveUrl(st.url)
                 cur.sessionId = st.session_id ?? ""
@@ -2548,6 +2640,9 @@ final class MainViewModel: ObservableObject {
                 showToast("PanderVision активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    return
+                }
                 if !silentIfOffline {
                     showToast(error.localizedDescription)
                 }
@@ -2643,6 +2738,7 @@ final class MainViewModel: ObservableObject {
 
     func playAniLiberty(_ item: CatalogItem, src: AniLibertySource, index: Int, quality: String? = nil, resumeSec: Double = 0.0) {
         guard index >= 0 && index < src.episodes.count else { return }
+        stopActiveTranscodeIfNeeded()
         let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
         let ep = src.episodes[index]
         let q = quality ?? aniQuality
@@ -2698,7 +2794,7 @@ final class MainViewModel: ObservableObject {
         activePlaybackPosSec = effResume
         playerLaunch = launch
         if rx9070AutoEnabled && gpuOnline {
-            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: effResume, silentIfOffline: true)
+            triggerOnlineGpuUpgrade(for: launch, targetQuality: gpuQ, resumeOverride: nil, silentIfOffline: true)
         }
     }
 
@@ -2713,97 +2809,120 @@ final class MainViewModel: ObservableObject {
         torrentMeta: TorrentRelease? = nil,
         nightMode: Bool = false
     ) async {
-        let resolvedMeta = torrentMeta ?? activeTorrentMeta
-        if torrentMeta != nil { activeTorrentMeta = torrentMeta }
-        startingPlay = true
-        let explicitStudio = detailSelectedStudioVoice.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedAudio: Int
-        if audioIdx >= 0 {
-            resolvedAudio = audioIdx
-        } else if !explicitStudio.isEmpty {
-            resolvedAudio = -1
-        } else {
-            resolvedAudio = store.titleAudioPref(item.stableUid) ?? -1
-        }
-        let effVoice = explicitStudio.isEmpty ? defaultVoice : explicitStudio
-        let effOrigSub: Bool
-        if !explicitStudio.isEmpty {
-            let low = explicitStudio.lowercased()
-            effOrigSub = low.contains("субтитр") || low.contains("оригинал")
-        } else {
-            effOrigSub = preferOrigSub
-        }
-        do {
-            let isMovie = (item.type == "movie")
-            let effSeek = consumeDeepLinkStartSec(for: item, fallback: seekSec)
-            let st = try await api.startTorrentStream(
-                hash: hash,
-                fileId: file.id,
-                audioIndex: resolvedAudio,
-                seekSec: effSeek,
-                quality: quality,
-                preferVoice: effVoice,
-                preferOrigSub: effOrigSub,
-                nightMode: nightMode,
-                fps60: rx9070Fps60
-            )
-            startingPlay = false
-            let savedSub = store.titleSubPref(item.stableUid)
-            var subIdx = savedSub ?? -1
-            let sTracks = st.subtitle_tracks ?? []
-            if savedSub == nil && effOrigSub && !sTracks.isEmpty {
-                let ruTrack = sTracks.first {
-                    let s = ($0.displayLabel + " " + $0.resolvedLang).lowercased()
-                    return s.contains("ru") || s.contains("рус")
+        onlineGpuTask?.cancel()
+        onlineGpuTask = nil
+        onlineGpuUpgrading = false
+        torrentStartTask?.cancel()
+        torrentStartGeneration &+= 1
+        let gen = torrentStartGeneration
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.torrentStartGeneration == gen {
+                    self.torrentStartTask = nil
                 }
-                subIdx = (ruTrack ?? sTracks[0]).resolvedIndex
             }
-            if subIdx >= 0 && !sTracks.contains(where: { $0.resolvedIndex == subIdx }) {
-                subIdx = -1
+            let resolvedMeta = torrentMeta ?? self.activeTorrentMeta
+            if torrentMeta != nil { self.activeTorrentMeta = torrentMeta }
+            self.startingPlay = true
+            let explicitStudio = self.detailSelectedStudioVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedAudio: Int
+            if audioIdx >= 0 {
+                resolvedAudio = audioIdx
+            } else if !explicitStudio.isEmpty {
+                resolvedAudio = -1
+            } else {
+                resolvedAudio = self.store.titleAudioPref(item.stableUid) ?? -1
             }
-            playerLaunch = PlayerLaunch(
-                item: item,
-                mode: "torrent",
-                streamUrl: api.resolveUrl(st.url),
-                title: item.displayTitle,
-                subtitle: (!isMovie && file.episode != nil) ? "Серия \(file.episode!)" : file.name,
-                episodeNum: isMovie ? nil : file.episode,
-                durationSec: st.duration ?? 0.0,
-                resumePosSec: effSeek,
-                seekOffsetSec: st.seek_offset ?? effSeek,
-                sessionId: st.session_id ?? "",
-                audioIndex: st.audio_index ?? 0,
-                subIndex: subIdx,
-                audioTracks: st.audio_tracks ?? [],
-                subtitleTracks: sTracks,
-                aniliberty: nil,
-                aniIndex: 0,
-                aniQuality: "1080p",
-                torrentHash: hash,
-                torrentFiles: files,
-                torrentFileId: file.id,
-                torrentFileName: file.name,
-                torrentMeta: resolvedMeta,
-                transcodeQuality: st.transcode_quality ?? quality,
-                nightMode: nightMode,
-                localPlayId: "",
-                localMediaSourceId: "",
-                localAudioStreamIndex: nil,
-                localAudioStreams: [],
-                localEpisodes: [],
-                localEpIndex: 0,
-                offlineId: "",
-                offlineSubPath: "",
-                offlineGroup: [],
-                offlineIndex: 0
-            )
-        } catch {
-            startingPlay = false
-            showToast(error.localizedDescription)
+            let effVoice = explicitStudio.isEmpty ? self.defaultVoice : explicitStudio
+            let effOrigSub: Bool
+            if !explicitStudio.isEmpty {
+                let low = explicitStudio.lowercased()
+                effOrigSub = low.contains("субтитр") || low.contains("оригинал")
+            } else {
+                effOrigSub = self.preferOrigSub
+            }
+            do {
+                let isMovie = (item.type == "movie")
+                let effSeek = self.consumeDeepLinkStartSec(for: item, fallback: seekSec)
+                let st = try await self.api.startTorrentStream(
+                    hash: hash,
+                    fileId: file.id,
+                    audioIndex: resolvedAudio,
+                    seekSec: effSeek,
+                    quality: quality,
+                    preferVoice: effVoice,
+                    preferOrigSub: effOrigSub,
+                    nightMode: nightMode,
+                    fps60: self.rx9070Fps60
+                )
+                guard !Task.isCancelled, self.torrentStartGeneration == gen else { return }
+                self.startingPlay = false
+                let savedSub = self.store.titleSubPref(item.stableUid)
+                var subIdx = savedSub ?? -1
+                let sTracks = st.subtitle_tracks ?? []
+                if savedSub == nil && effOrigSub && !sTracks.isEmpty {
+                    let ruTrack = sTracks.first {
+                        let s = ($0.displayLabel + " " + $0.resolvedLang).lowercased()
+                        return s.contains("ru") || s.contains("рус")
+                    }
+                    subIdx = (ruTrack ?? sTracks[0]).resolvedIndex
+                }
+                if subIdx >= 0 && !sTracks.contains(where: { $0.resolvedIndex == subIdx }) {
+                    subIdx = -1
+                }
+                self.playerLaunch = PlayerLaunch(
+                    item: item,
+                    mode: "torrent",
+                    streamUrl: self.api.resolveUrl(st.url),
+                    title: item.displayTitle,
+                    subtitle: (!isMovie && file.episode != nil) ? "Серия \(file.episode!)" : file.name,
+                    episodeNum: isMovie ? nil : file.episode,
+                    durationSec: st.duration ?? 0.0,
+                    resumePosSec: effSeek,
+                    seekOffsetSec: st.seek_offset ?? effSeek,
+                    sessionId: st.session_id ?? "",
+                    audioIndex: st.audio_index ?? 0,
+                    subIndex: subIdx,
+                    audioTracks: st.audio_tracks ?? [],
+                    subtitleTracks: sTracks,
+                    aniliberty: nil,
+                    aniIndex: 0,
+                    aniQuality: "1080p",
+                    torrentHash: hash,
+                    torrentFiles: files,
+                    torrentFileId: file.id,
+                    torrentFileName: file.name,
+                    torrentMeta: resolvedMeta,
+                    transcodeQuality: st.transcode_quality ?? quality,
+                    nightMode: nightMode,
+                    localPlayId: "",
+                    localMediaSourceId: "",
+                    localAudioStreamIndex: nil,
+                    localAudioStreams: [],
+                    localEpisodes: [],
+                    localEpIndex: 0,
+                    offlineId: "",
+                    offlineSubPath: "",
+                    offlineGroup: [],
+                    offlineIndex: 0
+                )
+            } catch {
+                guard self.torrentStartGeneration == gen else { return }
+                self.startingPlay = false
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    return
+                }
+                self.showToast(error.localizedDescription)
+            }
         }
+        torrentStartTask = task
+        await task.value
     }
 
     func playOffline(_ entry: OfflineDownloadItem, group: [OfflineDownloadItem]) {
+        stopActiveTranscodeIfNeeded()
         let localUrl = offline.fileUrl(entry.localFileName).path
         let subPath = entry.subFileName.isEmpty ? "" : offline.fileUrl(entry.subFileName).path
         let sorted = group.sorted { $0.episodeNum < $1.episodeNum }
@@ -2966,14 +3085,32 @@ final class MainViewModel: ObservableObject {
             }
             startingPlay = true
             Task {
-                if !isMovie, let eps = try? await api.fetchLocalEpisodes(seriesId: locId), !eps.isEmpty {
-                    var epIdx = cw.episode_num.flatMap { n in eps.firstIndex(where: { $0.IndexNumber == n }) } ?? 0
+                if !isMovie, let rawEps = try? await api.fetchLocalEpisodes(seriesId: locId), !rawEps.isEmpty {
+                    let eps = pfSortLocalEpisodesAscending(rawEps)
+                    let savedSeason: Int? = {
+                        guard let sub = cw.subtitle, !sub.isEmpty,
+                              let r = sub.range(of: "(?:Сезон|Season|S)\\s*0*(\\d{1,3})", options: [.regularExpression, .caseInsensitive]) else {
+                            return nil
+                        }
+                        let digits = String(sub[r]).filter(\.isNumber)
+                        return Int(digits)
+                    }()
+                    var epIdx = cw.episode_num.flatMap { n in
+                        if let s = savedSeason,
+                           let exact = eps.firstIndex(where: {
+                               pfExtractSeasonNumber(explicitSeason: $0.ParentIndexNumber, name: $0.Name) == s && $0.IndexNumber == n
+                           }) {
+                            return exact
+                        }
+                        return eps.firstIndex(where: { $0.IndexNumber == n })
+                    } ?? 0
                     if cwDone && (epIdx + 1) < eps.count {
                         epIdx += 1
                     }
                     let target = eps[epIdx]
+                    let targetSeason = pfExtractSeasonNumber(explicitSeason: target.ParentIndexNumber, name: target.Name)
                     let targetNum = target.IndexNumber ?? (epIdx + 1)
-                    let defaultSub = (target.ParentIndexNumber != nil ? "S\(target.ParentIndexNumber!)E\(targetNum)" : "Серия \(targetNum)") + ((target.Name?.isEmpty == false) ? " · \(target.Name!)" : "")
+                    let defaultSub = "S\(targetSeason)E\(targetNum)" + ((target.Name?.isEmpty == false) ? " · \(target.Name!)" : "")
                     let epSub = (!cwDone && !(cw.subtitle ?? "").isEmpty) ? cw.subtitle! : defaultSub
                     playLocalItem(it, playId: target.id, subtitle: epSub, episodeNum: targetNum, allEpisodes: eps, epIndex: epIdx, resumeSec: posSec)
                 } else {
@@ -3214,18 +3351,15 @@ final class MainViewModel: ObservableObject {
     }
 
     func closePlayer() {
-        let shouldStop = playerLaunch?.mode == "torrent" || playerLaunch?.isOnlineGpu == true
-        onlineGpuTask?.cancel()
-        onlineGpuUpgrading = false
+        stopActiveTranscodeIfNeeded()
         playerLaunch = nil
+        playerSkipSegments = []
+        playerSkipSegmentsKey = ""
         activeParty = nil
         partyChatUnreadCount = 0
         seenPartyChatIds.removeAll()
         partyChatInitialized = false
         seenReactionIds.removeAll()
-        if shouldStop {
-            Task { await api.stopStreams() }
-        }
         Task {
             if let cw = try? await api.fetchContinueWatching() {
                 continueItems = cw
@@ -3846,6 +3980,7 @@ final class MainViewModel: ObservableObject {
     }
 
     func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0) {
+        stopActiveTranscodeIfNeeded()
         let cidRaw = (ch.cid ?? "").isEmpty ? (ch.id.hasPrefix("smo:") ? String(ch.id.dropFirst(4)) : "") : (ch.cid ?? "")
         let archProg: LiveTvEpgProgram? = (program != nil && !(program?.is_live ?? false) && (program?.start_ts ?? 0) > 0) ? program : nil
         let offSec = Int64(max(0.0, seekOffsetSec))

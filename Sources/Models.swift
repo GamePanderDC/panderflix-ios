@@ -18,7 +18,17 @@ struct FlexString: Codable, Hashable, Sendable {
         } else if let i = try? container.decode(Int.self) {
             value = String(i)
         } else if let d = try? container.decode(Double.self) {
-            value = d.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(d)) : String(d)
+            if d.truncatingRemainder(dividingBy: 1) == 0 {
+                value = String(Int(d))
+            } else {
+                let rounded = (d * 100.0).rounded() / 100.0
+                if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+                    value = String(Int(rounded))
+                } else {
+                    let s = String(format: "%.2f", rounded)
+                    value = s.hasSuffix("0") ? String(s.dropLast()) : s
+                }
+            }
         } else if let b = try? container.decode(Bool.self) {
             value = b ? "true" : "false"
         } else {
@@ -109,14 +119,21 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     var yearText: String { year?.value ?? "" }
-    var ratingText: String { rating?.value ?? "" }
+    var ratingText: String {
+        let n = numericRating
+        if n > 0 {
+            return String(format: "%.1f", n)
+        }
+        return (rating?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     var shikiIdText: String { shiki_id?.value ?? "" }
     var tmdbIdText: String { tmdb_id?.value ?? "" }
     var episodesTotalText: String { episodes_total?.value ?? "" }
     var publishedEpText: String { published_episode?.value ?? "" }
 
     var numericRating: Double {
-        Double(ratingText.replacingOccurrences(of: ",", with: ".")) ?? 0.0
+        let raw = (rating?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Double(raw.replacingOccurrences(of: ",", with: ".")) ?? 0.0
     }
 
     var nonEmptyPoster: String? {

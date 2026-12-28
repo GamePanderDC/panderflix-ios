@@ -7,7 +7,6 @@ struct PanderFlixApp: App {
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
-        try? AVAudioSession.sharedInstance().setActive(true)
     }
 
     var body: some Scene {

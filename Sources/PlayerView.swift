@@ -9,7 +9,7 @@ import UIKit
 final class PlayerHostUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    private lazy var metalView: MetalEnhancerView? = MetalEnhancerView.create(frame: bounds)
+    private var metalView: MetalEnhancerView? = nil
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -28,9 +28,14 @@ final class PlayerHostUIView: UIView {
         pipActive: Bool,
         isPlaying: Bool
     ) {
-        let useMetal = (aiMode != "off") && !pipActive && !player.isExternalPlaybackActive
-        guard let mv = metalView else { return }
+        let presW = player.currentItem?.presentationSize.width ?? 0
+        let isHighRes = presW >= 2560
+        let useMetal = (aiMode != "off") && !isHighRes && !pipActive && !player.isExternalPlaybackActive
         if useMetal {
+            if metalView == nil {
+                metalView = MetalEnhancerView.create(frame: bounds)
+            }
+            guard let mv = metalView else { return }
             if mv.superview !== self {
                 mv.frame = bounds
                 addSubview(mv)
@@ -40,7 +45,7 @@ final class PlayerHostUIView: UIView {
             mv.attach(to: player.currentItem)
             mv.isHidden = false
             mv.isPaused = !isPlaying
-        } else {
+        } else if let mv = metalView {
             mv.attach(to: nil)
             mv.isHidden = true
             mv.isPaused = true
@@ -52,6 +57,8 @@ final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureC
     @Published var isSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
     @Published var isActive: Bool = false
     fileprivate var pipController: AVPictureInPictureController?
+    var onDidStartPiP: (() -> Void)? = nil
+    var onDidStopPiP: (() -> Void)? = nil
 
     func attach(to layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
@@ -81,11 +88,17 @@ final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureC
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        DispatchQueue.main.async { self.isActive = true }
+        DispatchQueue.main.async {
+            self.isActive = true
+            self.onDidStartPiP?()
+        }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        DispatchQueue.main.async { self.isActive = false }
+        DispatchQueue.main.async {
+            self.isActive = false
+            self.onDidStopPiP?()
+        }
     }
 }
 
@@ -101,6 +114,7 @@ final class NowPlayingController: ObservableObject {
     private var prevTarget: Any?
     private var cachedArtUrl: String = ""
     private var cachedArtwork: MPMediaItemArtwork?
+    private var artworkTask: Task<Void, Never>? = nil
 
     func attach(
         onPlay: @escaping @MainActor () -> Void,
@@ -153,14 +167,19 @@ final class NowPlayingController: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if let pu = posterUrl, pu.absoluteString != cachedArtUrl {
             cachedArtUrl = pu.absoluteString
-            Task {
+            artworkTask?.cancel()
+            let targetUrl = pu.absoluteString
+            artworkTask = Task { [weak self] in
                 var req = URLRequest(url: pu)
                 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-                if let (data, _) = try? await URLSession.shared.data(for: req),
-                   let img = UIImage(data: data) {
-                    let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                    self.cachedArtwork = art
-                    var cur = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                guard let (data, _) = try? await URLSession.shared.data(for: req),
+                      !Task.isCancelled,
+                      let self,
+                      self.cachedArtUrl == targetUrl,
+                      let img = UIImage(data: data) else { return }
+                let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                self.cachedArtwork = art
+                if var cur = MPNowPlayingInfoCenter.default().nowPlayingInfo {
                     cur[MPMediaItemPropertyArtwork] = art
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = cur
                 }
@@ -181,6 +200,8 @@ final class NowPlayingController: ObservableObject {
     }
 
     func teardown() {
+        artworkTask?.cancel()
+        artworkTask = nil
         teardownCommandsOnly()
         cachedArtwork = nil
         cachedArtUrl = ""
@@ -194,6 +215,7 @@ private struct PlayerSurfaceRepresentable: UIViewRepresentable {
     let pipHolder: PipControllerHolder
     let aiMode: String
     let isPlaying: Bool
+    let videoWidth: CGFloat
 
     func makeUIView(context: Context) -> PlayerHostUIView {
         let view = PlayerHostUIView()
@@ -304,6 +326,11 @@ struct PlayerView: View {
     @State private var scrubTargetSec: Double = 0.0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var videoAspect: CGFloat = 16.0 / 9.0
+    @State private var videoWidth: CGFloat = 0.0
+    @State private var userPaused: Bool = false
+    @State private var hasDisappeared: Bool = false
+    @State private var initialBrightness: CGFloat? = nil
+    @State private var brightnessChangedByGesture: Bool = false
 
     // Gesture & Feedback state
     @State private var rate2xActive: Bool = false
@@ -316,6 +343,7 @@ struct PlayerView: View {
     // Subtitles state
     @State private var activeSubIndex: Int = -1
     @State private var parsedCues: [SubCue] = []
+    @State private var cuesUseGlobalTime: Bool = false
     @State private var subPollTask: Task<Void, Never>? = nil
     @State private var subDelaySec: Double = 0.0
     @State private var selectedExtSubUrl: String? = nil
@@ -342,7 +370,18 @@ struct PlayerView: View {
     @State private var showPartyChatSheet: Bool = false
     @State private var partyChatDraft: String = ""
     @State private var failObserver: NSObjectProtocol? = nil
+    @State private var stallObserver: NSObjectProtocol? = nil
     @State private var itemStatusObs: NSKeyValueObservation? = nil
+    @State private var timeControlObs: NSKeyValueObservation? = nil
+    @State private var audioInterruptionObserver: NSObjectProtocol? = nil
+    @State private var audioRouteObserver: NSObjectProtocol? = nil
+    @State private var appBgObserver: NSObjectProtocol? = nil
+    @State private var wasPlayingBeforeInterruption: Bool = false
+    @State private var stallRecoveryCount: Int = 0
+    @State private var lastStallNudgeAt: Date = .distantPast
+    @State private var streamRetryCount: Int = 0
+    @State private var lastStreamIdentity: String = ""
+    @State private var stallNudgeTask: Task<Void, Never>? = nil
 
     // Progress Save throttle
     @State private var lastSavedAt: Date = .distantPast
@@ -380,26 +419,28 @@ struct PlayerView: View {
 
     private var currentCueList: [SubCue] {
         guard activeSubIndex >= 0 || selectedExtSubUrl != nil else { return [] }
-        let t = localPosSec - subDelaySec
+        let baseTime = cuesUseGlobalTime ? globalPosSec : localPosSec
+        let t = baseTime - subDelaySec
         return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
     }
 
-    private var currentSkipButton: (key: String, label: String, target: Double)? {
+    private var currentSkipButton: (key: String, label: String, target: Double, isOutro: Bool)? {
+        guard upNextSeconds == nil else { return nil }
         let t = globalPosSec
         if launch.mode == "aniliberty", let ani = launch.aniliberty,
            launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
             let ep = ani.episodes[launch.aniIndex]
             if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
-                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop)
+                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop, false)
             }
             if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
-                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop)
+                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop, true)
             }
         }
         if let seg = vm.playerSkipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
             let key = "sk:\(seg.type):\(Int(seg.start))"
             let fallbackLbl = seg.type == "ed" ? "Пропустить эндинг" : (seg.type == "recap" ? "Пропустить повтор" : "Пропустить заставку")
-            return (key, seg.label ?? fallbackLbl, seg.end)
+            return (key, seg.label ?? fallbackLbl, seg.end, seg.type == "ed")
         }
         return nil
     }
@@ -434,7 +475,8 @@ struct PlayerView: View {
                     videoGravity: videoGravity,
                     pipHolder: pipHolder,
                     aiMode: vm.resolvedAiMode(for: launch),
-                    isPlaying: isPlaying
+                    isPlaying: isPlaying,
+                    videoWidth: videoWidth
                 )
                 .frame(width: stageSize.width, height: stageSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: useVividFrame ? 16 : 0, style: .continuous))
@@ -513,6 +555,7 @@ struct PlayerView: View {
                     onLeftVerticalDrag: { deltaY in
                         let newB = min(1.0, max(0.05, dragStartBrightness - Double(deltaY / max(220.0, geo.size.height * 0.6))))
                         UIScreen.main.brightness = CGFloat(newB)
+                        brightnessChangedByGesture = true
                         dragFeedbackText = "Яркость \(Int(newB * 100))%"
                     },
                     onRightVerticalDragStart: {
@@ -633,14 +676,13 @@ struct PlayerView: View {
                 }
 
                 // Skip Opening / Ending Button (always ABOVE Controls HUD so it is 100% tappable)
-                if let skip = currentSkipButton {
+                if upNextSeconds == nil, let skip = currentSkipButton {
                     VStack {
                         Spacer()
                         HStack {
                             Spacer()
                             GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
-                                autoSkippedSegments.insert(skip.key)
-                                performSeek(to: skip.target, toastIfGpuRestart: skip.label + "…")
+                                performSkip(key: skip.key, label: skip.label, target: skip.target, isOutro: skip.isOutro)
                             }
                             .padding(.trailing, 18)
                             .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 28)
@@ -703,19 +745,29 @@ struct PlayerView: View {
             )
         }
         .statusBarHidden(!showHud)
+        .persistentSystemOverlays(.hidden)
         .onAppear {
+            hasDisappeared = false
+            initialBrightness = UIScreen.main.brightness
+            brightnessChangedByGesture = false
+            UIApplication.shared.isIdleTimerDisabled = true
+            pipHolder.onDidStartPiP = {
+                vm.isPipActive = true
+            }
+            pipHolder.onDidStopPiP = {
+                vm.isPipActive = false
+                if hasDisappeared {
+                    saveCurrentProgress()
+                    nowPlaying.teardown()
+                    cleanupPlayer()
+                    vm.stopActiveTranscodeIfNeeded(useBackgroundTask: true)
+                }
+            }
             configureAudioSession()
+            installSystemObservers()
             setupPlayer(for: launch)
             startBackgroundTasks()
-            nowPlaying.attach(
-                onPlay: { player.play(); isPlaying = true },
-                onPause: { player.pause(); isPlaying = false },
-                onToggle: { togglePlayPause() },
-                onSeek: { sec in performSeek(to: sec) },
-                onSkip: { delta in seekRelative(by: delta) },
-                onNext: { if hasNextEpisode { playNextEpisode() } },
-                onPrev: { if hasPrevEpisode { playPrevEpisode() } }
-            )
+            attachNowPlaying()
         }
         .onChange(of: launch.id) { _ in
             if let prev = activeLaunchSnapshot {
@@ -730,16 +782,24 @@ struct PlayerView: View {
             nextEpPrewarmed = false
             setupPlayer(for: launch)
             startBackgroundTasks()
+            attachNowPlaying()
         }
         .onChange(of: vm.audioBoostEnabled) { _ in
             configureAudioSession()
         }
         .onDisappear {
+            hasDisappeared = true
             rate2xActive = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            if brightnessChangedByGesture, let orig = initialBrightness {
+                UIScreen.main.brightness = orig
+                brightnessChangedByGesture = false
+            }
             saveCurrentProgress()
-            if pipHolder.pipController?.isPictureInPictureActive != true {
+            if !pipHolder.isPipActiveNow {
                 nowPlaying.teardown()
                 cleanupPlayer()
+                vm.stopActiveTranscodeIfNeeded()
             }
         }
         .sheet(isPresented: $showEpisodesSheet) {
@@ -1578,23 +1638,269 @@ struct PlayerView: View {
         }
     }
 
+    private func attachNowPlaying() {
+        nowPlaying.attach(
+            onPlay: {
+                userPaused = false
+                player.play()
+                if playbackSpeed != 1.0 { player.rate = playbackSpeed }
+                isPlaying = true
+            },
+            onPause: {
+                userPaused = true
+                player.pause()
+                isPlaying = false
+            },
+            onToggle: { togglePlayPause() },
+            onSeek: { sec in performSeek(to: sec) },
+            onSkip: { delta in seekRelative(by: delta) },
+            onNext: { if hasNextEpisode { playNextEpisode() } },
+            onPrev: { if hasPrevEpisode { playPrevEpisode() } }
+        )
+    }
+
+    private func installSystemObservers() {
+        removeSystemObservers()
+        audioInterruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { notif in
+            guard let info = notif.userInfo,
+                  let typeVal = info[AVAudioSession.interruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            let optsVal = info[AVAudioSession.interruptionOptionKey] as? UInt ?? 0
+            let opts = AVAudioSession.InterruptionOptions(rawValue: optsVal)
+            Task { @MainActor in
+                switch type {
+                case .began:
+                    wasPlayingBeforeInterruption = isPlaying || (player.rate > 0.01)
+                    player.pause()
+                    isPlaying = false
+                case .ended:
+                    if opts.contains(.shouldResume) && wasPlayingBeforeInterruption && !userPaused {
+                        configureAudioSession()
+                        player.play()
+                        if playbackSpeed != 1.0 { player.rate = playbackSpeed }
+                        isPlaying = true
+                    }
+                    wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        audioRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { notif in
+            guard let info = notif.userInfo,
+                  let reasonVal = info[AVAudioSession.routeChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+            if reason == .oldDeviceUnavailable {
+                Task { @MainActor in
+                    userPaused = true
+                    player.pause()
+                    isPlaying = false
+                }
+            }
+        }
+
+        appBgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                saveCurrentProgress()
+                if pipHolder.isPipActiveNow {
+                    vm.isPipActive = true
+                    return
+                }
+                if !isPlaying || !pipHolder.isSupported {
+                    player.pause()
+                    isPlaying = false
+                    vm.stopActiveTranscodeIfNeeded(useBackgroundTask: true)
+                    return
+                }
+                // Give automatic inline PiP a brief grace window to activate before stopping server transcode
+                var bgId: UIBackgroundTaskIdentifier = .invalid
+                bgId = UIApplication.shared.beginBackgroundTask(withName: "PanderFlixBgCheck") {
+                    if bgId != .invalid {
+                        UIApplication.shared.endBackgroundTask(bgId)
+                        bgId = .invalid
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                if !pipHolder.isPipActiveNow {
+                    player.pause()
+                    isPlaying = false
+                    vm.stopActiveTranscodeIfNeeded(useBackgroundTask: true)
+                } else {
+                    vm.isPipActive = true
+                }
+                if bgId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgId)
+                    bgId = .invalid
+                }
+            }
+        }
+    }
+
+    private func removeSystemObservers() {
+        if let obs = audioInterruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            audioInterruptionObserver = nil
+        }
+        if let obs = audioRouteObserver {
+            NotificationCenter.default.removeObserver(obs)
+            audioRouteObserver = nil
+        }
+        if let obs = appBgObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appBgObserver = nil
+        }
+    }
+
+    private func performSkip(key: String, label: String, target: Double, isOutro: Bool, autoToast: String? = nil) {
+        autoSkippedSegments.insert(key)
+        let effDur = totalDurationSec
+        if isOutro && hasNextEpisode && effDur > 60.0 && target >= (effDur - 15.0) {
+            cancelUpNextCountdown(dismissed: true)
+            playNextEpisode()
+            return
+        }
+        performSeek(to: target, toastIfGpuRestart: autoToast == nil ? (label + "…") : nil)
+        if let t = autoToast { vm.showToast(t) }
+    }
+
+    private func attemptStallRecovery(for current: PlayerLaunch) {
+        guard activeLaunchSnapshot?.id == current.id, !userPaused else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastStallNudgeAt) >= 3.5 else { return }
+        lastStallNudgeAt = now
+        guard let item = player.currentItem else { return }
+        if stallRecoveryCount < 3 {
+            stallRecoveryCount += 1
+            if item.status == .readyToPlay {
+                if item.isPlaybackLikelyToKeepUp {
+                    player.playImmediately(atRate: playbackSpeed)
+                } else {
+                    let curSec = item.currentTime().seconds
+                    if curSec.isFinite && curSec > 0.3 && stallRecoveryCount >= 2 {
+                        let nudge = CMTime(seconds: max(0.0, curSec - 0.15), preferredTimescale: 600)
+                        player.seek(to: nudge, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                            Task { @MainActor in
+                                if !userPaused {
+                                    player.play()
+                                    if playbackSpeed != 1.0 { player.rate = playbackSpeed }
+                                }
+                            }
+                        }
+                    } else {
+                        player.play()
+                        if playbackSpeed != 1.0 { player.rate = playbackSpeed }
+                    }
+                }
+            } else {
+                player.play()
+            }
+        } else {
+            stallRecoveryCount = 0
+            attemptStreamReconnectOrFallback(for: current, errorMessage: "Поток остановился — переподключение…")
+        }
+    }
+
+    private func attemptStreamReconnectOrFallback(for current: PlayerLaunch, errorMessage: String?) {
+        guard activeLaunchSnapshot?.id == current.id else { return }
+        if current.isOnlineGpu {
+            if streamRetryCount < 2 {
+                streamRetryCount += 1
+                isBuffering = true
+                vm.showToast("Переподключение 4K (\(streamRetryCount)/2)…")
+                vm.triggerOnlineGpuUpgrade(
+                    for: current,
+                    targetQuality: current.gpuQuality,
+                    resumeOverride: globalPosSec,
+                    silentIfOffline: false
+                )
+            } else {
+                streamRetryCount = 0
+                isBuffering = false
+                vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+            }
+            return
+        }
+        if current.mode == "torrent" {
+            if streamRetryCount < 2 {
+                streamRetryCount += 1
+                isBuffering = true
+                vm.showToast("Переподключение потока (\(streamRetryCount)/2)…")
+                let file = current.torrentFiles.first(where: { $0.id == current.torrentFileId })
+                    ?? TorrentFileEntry(id: current.torrentFileId ?? 1, name: current.title, size: 0, season: nil, episode: current.episodeNum)
+                Task {
+                    await vm.startTorrentPlayback(
+                        item: current.item,
+                        hash: current.torrentHash,
+                        files: current.torrentFiles,
+                        file: file,
+                        audioIdx: current.audioIndex,
+                        seekSec: globalPosSec,
+                        quality: current.transcodeQuality,
+                        nightMode: current.nightMode
+                    )
+                }
+            } else {
+                streamRetryCount = 0
+                isBuffering = false
+                let msg = errorMessage ?? "Не удалось загрузить видеопоток"
+                playerErrorText = msg
+                vm.showToast("Ошибка потока: \(msg)")
+            }
+            return
+        }
+        isBuffering = false
+        let msg = errorMessage ?? "Не удалось загрузить видеопоток"
+        playerErrorText = msg
+        vm.showToast("Ошибка потока: \(msg)")
+    }
+
     private func setupPlayer(for current: PlayerLaunch) {
+        let prevLaunch = activeLaunchSnapshot
+        let sameEpisode = (prevLaunch?.item.stableUid == current.item.stableUid)
+            && (prevLaunch?.episodeNum == current.episodeNum)
+        let streamIdentity = "\(current.item.stableUid)|\(current.episodeNum ?? -1)|\(current.mode)|\(current.isOnlineGpu)"
+        if streamIdentity != lastStreamIdentity {
+            streamRetryCount = 0
+            lastStreamIdentity = streamIdentity
+        }
         cleanupObserversOnly()
         activeLaunchSnapshot = current
         rate2xActive = false
+        userPaused = false
         isBuffering = true
         playerErrorText = nil
-        autoSkippedSegments.removeAll()
+        if !sameEpisode {
+            autoSkippedSegments.removeAll()
+        }
         localPosSec = 0.0
-        itemDurationSec = current.durationSec
+        itemDurationSec = (current.mode == "torrent" || current.isOnlineGpu) ? 0.0 : current.durationSec
         activeSubIndex = current.subIndex
         selectedExtSubUrl = nil
         subDelaySec = 0.0
+        cuesUseGlobalTime = false
         showBufferingBanner = false
         stallDates.removeAll()
+        stallRecoveryCount = 0
+        lastStallNudgeAt = .distantPast
         parsedCues = []
         videoAspect = 16.0 / 9.0
-        Task { await vm.loadSkipSegments(for: current) }
+        videoWidth = 0.0
+        if !sameEpisode || vm.playerSkipSegments.isEmpty {
+            Task { await vm.loadSkipSegments(for: current) }
+        }
         if vm.activeParty?.is_host == true, let code = vm.activeParty?.code {
             Task {
                 let pb = vm.buildPartyPlayback(current)
@@ -1625,13 +1931,7 @@ struct PlayerView: View {
         player.replaceCurrentItem(with: playerItem)
 
         let relSeekSec = current.resumePosSec - current.seekOffsetSec
-        if relSeekSec > 1.5 && current.mode != "torrent" {
-            pendingResumeSeekSec = relSeekSec
-            let cm = CMTime(seconds: relSeekSec, preferredTimescale: 600)
-            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-        } else {
-            pendingResumeSeekSec = 0.0
-        }
+        pendingResumeSeekSec = (relSeekSec > 1.5 && current.mode != "torrent") ? relSeekSec : 0.0
         player.play()
         isPlaying = true
 
@@ -1648,12 +1948,7 @@ struct PlayerView: View {
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             let sec = time.seconds
             Task { @MainActor in
-                if pendingResumeSeekSec > 1.5, player.currentItem?.status == .readyToPlay {
-                    let target = pendingResumeSeekSec
-                    pendingResumeSeekSec = 0.0
-                    let cm = CMTime(seconds: target, preferredTimescale: 600)
-                    player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-                }
+                guard activeLaunchSnapshot?.id == current.id else { return }
                 if sec.isFinite && sec >= 0 {
                     localPosSec = sec
                     vm.activePlaybackPosSec = current.seekOffsetSec + sec
@@ -1670,12 +1965,19 @@ struct PlayerView: View {
                     if abs(videoAspect - nextVa) > 0.02 {
                         videoAspect = nextVa
                     }
+                    if abs(videoWidth - ps.width) > 1.0 {
+                        videoWidth = ps.width
+                    }
                 }
                 if let curItem = player.currentItem {
-                    let nowBuf = (curItem.status == .readyToPlay)
-                        && curItem.isPlaybackBufferEmpty
-                        && !curItem.isPlaybackLikelyToKeepUp
-                        && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                    let nowBuf: Bool = {
+                        if curItem.status == .unknown { return true }
+                        guard curItem.status == .readyToPlay else { return false }
+                        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                            return curItem.isPlaybackBufferEmpty || !curItem.isPlaybackLikelyToKeepUp
+                        }
+                        return false
+                    }()
                     if nowBuf {
                         if stallStartAt == nil {
                             stallStartAt = Date()
@@ -1697,6 +1999,9 @@ struct PlayerView: View {
                     isBuffering = nowBuf
                 }
                 isPlaying = (player.rate > 0.01)
+                if isPlaying && !isBuffering && sec > 25.0 && streamRetryCount > 0 {
+                    streamRetryCount = 0
+                }
                 if isPlaying && !rate2xActive && playbackSpeed != 1.0 && abs(player.rate - playbackSpeed) > 0.05 {
                     player.rate = playbackSpeed
                 }
@@ -1711,27 +2016,21 @@ struct PlayerView: View {
                             handledAni = true
                             let key = "op:\(current.aniIndex)"
                             if !autoSkippedSegments.contains(key) {
-                                autoSkippedSegments.insert(key)
-                                performSeek(to: op.stop)
-                                vm.showToast("Автопропуск заставки")
+                                performSkip(key: key, label: "Пропустить заставку", target: op.stop, isOutro: false, autoToast: "Автопропуск заставки")
                             }
                         } else if let ed = ep.resolvedEnding, g >= ed.start + 0.4 && g < ed.stop - 2.0 {
                             handledAni = true
                             let key = "ed:\(current.aniIndex)"
                             if !autoSkippedSegments.contains(key) {
-                                autoSkippedSegments.insert(key)
-                                performSeek(to: ed.stop)
-                                vm.showToast("Автопропуск эндинга")
+                                performSkip(key: key, label: "Пропустить эндинг", target: ed.stop, isOutro: true, autoToast: "Автопропуск эндинга")
                             }
                         }
                     }
                     if !handledAni, let seg = vm.playerSkipSegments.first(where: { g >= $0.start + 0.4 && g < $0.end - 2.0 }) {
                         let key = "sk:\(seg.type):\(Int(seg.start))"
                         if !autoSkippedSegments.contains(key) {
-                            autoSkippedSegments.insert(key)
-                            performSeek(to: seg.end)
                             let segLbl = seg.type == "ed" ? "эндинга" : (seg.type == "recap" ? "повтора" : "заставки")
-                            vm.showToast("Автопропуск \(segLbl)")
+                            performSkip(key: key, label: seg.label ?? "Пропустить", target: seg.end, isOutro: seg.type == "ed", autoToast: "Автопропуск \(segLbl)")
                         }
                     }
                 }
@@ -1767,37 +2066,69 @@ struct PlayerView: View {
             }
         }
 
-        itemStatusObs = playerItem.observe(\.status, options: [.new]) { item, _ in
-            if item.status == .failed {
-                let errMsg = item.error?.localizedDescription ?? "Не удалось загрузить видеопоток"
-                Task { @MainActor in
-                    isBuffering = false
-                    if current.isOnlineGpu {
-                        vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
-                    } else {
-                        playerErrorText = errMsg
-                        vm.showToast("Ошибка потока: \(errMsg)")
+        itemStatusObs = playerItem.observe(\.status, options: [.initial, .new]) { item, _ in
+            let st = item.status
+            let errMsg = item.error?.localizedDescription ?? "Не удалось загрузить видеопоток"
+            Task { @MainActor in
+                guard activeLaunchSnapshot?.id == current.id else { return }
+                if st == .failed {
+                    attemptStreamReconnectOrFallback(for: current, errorMessage: errMsg)
+                } else if st == .readyToPlay {
+                    playerErrorText = nil
+                    if pendingResumeSeekSec > 1.5 {
+                        let target = pendingResumeSeekSec
+                        pendingResumeSeekSec = 0.0
+                        let cm = CMTime(seconds: target, preferredTimescale: 600)
+                        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
                 }
-            } else if item.status == .readyToPlay {
-                Task { @MainActor in
-                    playerErrorText = nil
+            }
+        }
+
+        timeControlObs = player.observe(\.timeControlStatus, options: [.new]) { pl, _ in
+            let status = pl.timeControlStatus
+            let reason = pl.reasonForWaitingToPlay
+            Task { @MainActor in
+                guard activeLaunchSnapshot?.id == current.id else { return }
+                if status == .playing {
+                    stallNudgeTask?.cancel()
+                    stallNudgeTask = nil
+                    stallRecoveryCount = 0
+                } else if status == .waitingToPlayAtSpecifiedRate,
+                          (reason == .toMinimizeStalls || reason == .evaluatingBufferingRate),
+                          !userPaused {
+                    stallNudgeTask?.cancel()
+                    stallNudgeTask = Task {
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        guard !Task.isCancelled,
+                              activeLaunchSnapshot?.id == current.id,
+                              !userPaused,
+                              player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                        attemptStallRecovery(for: current)
+                    }
                 }
+            }
+        }
+
+        stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: playerItem, queue: .main) { _ in
+            Task { @MainActor in
+                guard activeLaunchSnapshot?.id == current.id else { return }
+                attemptStallRecovery(for: current)
             }
         }
 
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem, queue: .main) { _ in
             Task { @MainActor in
-                if current.isOnlineGpu {
-                    vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
-                }
+                guard activeLaunchSnapshot?.id == current.id else { return }
+                attemptStreamReconnectOrFallback(for: current, errorMessage: "Поток прерван")
             }
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { _ in
             Task { @MainActor in
+                guard activeLaunchSnapshot?.id == current.id else { return }
                 if current.isOnlineGpu && totalDurationSec > 60.0 && globalPosSec < (totalDurationSec - 25.0) {
-                    vm.fallbackFromOnlineGpu(for: current, curPosSec: globalPosSec)
+                    attemptStreamReconnectOrFallback(for: current, errorMessage: nil)
                     return
                 }
                 let effDur = effectiveDuration(for: current)
@@ -1837,8 +2168,16 @@ struct PlayerView: View {
             NotificationCenter.default.removeObserver(failObs)
             failObserver = nil
         }
+        if let stObs = stallObserver {
+            NotificationCenter.default.removeObserver(stObs)
+            stallObserver = nil
+        }
         itemStatusObs?.invalidate()
         itemStatusObs = nil
+        timeControlObs?.invalidate()
+        timeControlObs = nil
+        stallNudgeTask?.cancel()
+        stallNudgeTask = nil
         subPollTask?.cancel()
         subPollTask = nil
     }
@@ -1846,12 +2185,15 @@ struct PlayerView: View {
     private func cleanupPlayer() {
         cancelUpNextCountdown(dismissed: false)
         cleanupObserversOnly()
+        removeSystemObservers()
         hideHudTask?.cancel()
         sleepTask?.cancel()
         partyTask?.cancel()
         remoteTask?.cancel()
+        UIApplication.shared.isIdleTimerDisabled = false
         player.pause()
         player.replaceCurrentItem(with: nil)
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     private func startUpNextCountdown(seconds: Int) {
@@ -1883,9 +2225,11 @@ struct PlayerView: View {
     private func togglePlayPause() {
         rate2xActive = false
         if isPlaying {
+            userPaused = true
             player.pause()
             isPlaying = false
         } else {
+            userPaused = false
             player.play()
             if playbackSpeed != 1.0 { player.rate = playbackSpeed }
             isPlaying = true
@@ -1902,11 +2246,19 @@ struct PlayerView: View {
         let clamped = min(max(0.0, targetGlobalSec), max(1.0, totalDurationSec))
         if launch.mode == "torrent" || launch.isOnlineGpu {
             let localTarget = clamped - launch.seekOffsetSec
-            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
-                CMTimeGetSeconds($0.start) + CMTimeGetSeconds($0.duration)
+            let seekableEnd = (player.currentItem?.seekableTimeRanges.last?.timeRangeValue).map {
+                let s = CMTimeGetSeconds($0.start)
+                let d = CMTimeGetSeconds($0.duration)
+                return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
             } ?? 0.0
-            let playableEnd = max(bufferedEnd, (itemDurationSec.isFinite && itemDurationSec > 0.0) ? itemDurationSec : 0.0)
-            if localTarget >= 0.0 && localTarget <= playableEnd + 4.0 {
+            let bufferedEnd = (player.currentItem?.loadedTimeRanges.last?.timeRangeValue).map {
+                let s = CMTimeGetSeconds($0.start)
+                let d = CMTimeGetSeconds($0.duration)
+                return (s.isFinite && d.isFinite && d > 0) ? (s + d) : 0.0
+            } ?? 0.0
+            let playableEnd = max(seekableEnd, bufferedEnd)
+            let canSeekLocally = localTarget >= 0.0 && (playableEnd > 0.5 ? localTarget <= playableEnd + 4.0 : localTarget <= 2.0)
+            if canSeekLocally {
                 player.seek(to: CMTime(seconds: localTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 localPosSec = localTarget
             } else if launch.isOnlineGpu {
@@ -1922,7 +2274,7 @@ struct PlayerView: View {
                 let file = launch.torrentFiles.first(where: { $0.id == launch.torrentFileId })
                     ?? TorrentFileEntry(id: launch.torrentFileId ?? 1, name: launch.title, size: 0, season: nil, episode: launch.episodeNum)
                 Task {
-                    await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: clamped, quality: launch.transcodeQuality)
+                    await vm.startTorrentPlayback(item: launch.item, hash: launch.torrentHash, files: launch.torrentFiles, file: file, audioIdx: launch.audioIndex, seekSec: clamped, quality: launch.transcodeQuality, nightMode: launch.nightMode)
                 }
             }
         } else if let tvCh = launch.tvChannel {
@@ -2010,6 +2362,7 @@ struct PlayerView: View {
     private func loadSubtitles(index: Int, for current: PlayerLaunch) {
         subPollTask?.cancel()
         if current.mode == "offline", !current.offlineSubPath.isEmpty {
+            cuesUseGlobalTime = true
             if let txt = try? String(contentsOfFile: current.offlineSubPath, encoding: .utf8) {
                 parsedCues = current.offlineSubPath.lowercased().hasSuffix(".ass") || txt.contains("[Script Info]")
                     ? SubtitleParser.parseAss(txt)
@@ -2019,8 +2372,10 @@ struct PlayerView: View {
         }
         if let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }),
            let extU = tr.url, !extU.isEmpty {
+            cuesUseGlobalTime = true
             subPollTask = Task {
                 if let raw = try? await vm.api.fetchText(extU) {
+                    guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { return }
                     parsedCues = SubtitleParser.parseVtt(raw)
                 }
             }
@@ -2030,6 +2385,7 @@ struct PlayerView: View {
               let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }) else {
             return
         }
+        cuesUseGlobalTime = false
         let isAss = tr.isAssCodec
         subPollTask = Task {
             let url = vm.api.buildSubtitleUrl(
@@ -2042,12 +2398,14 @@ struct PlayerView: View {
             )
             if isAss {
                 if let raw = try? await vm.api.fetchText(url) {
+                    guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { return }
                     parsedCues = SubtitleParser.parseAss(raw)
                 }
             } else {
                 for attempt in 0..<45 {
                     if Task.isCancelled { break }
                     if let raw = try? await vm.api.fetchText(url) {
+                        guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { break }
                         let parsed = SubtitleParser.parseVtt(raw)
                         if !parsed.isEmpty { parsedCues = parsed }
                     }
@@ -2268,9 +2626,12 @@ struct PlayerView: View {
         guard let url = ext.url, !url.isEmpty else { return }
         selectedExtSubUrl = url
         activeSubIndex = -1
+        cuesUseGlobalTime = true
         subPollTask?.cancel()
+        let curId = activeLaunchSnapshot?.id
         subPollTask = Task {
             if let raw = try? await vm.api.fetchText(url) {
+                guard !Task.isCancelled, activeLaunchSnapshot?.id == curId else { return }
                 parsedCues = SubtitleParser.parseVtt(raw)
             }
         }
@@ -2307,9 +2668,10 @@ struct PlayerView: View {
     }
 
     private func saveCurrentProgress() {
-        let g = globalPosSec
+        let cur = activeLaunchSnapshot ?? launch
+        let g = cur.seekOffsetSec + localPosSec
         if g >= 2.0 {
-            vm.saveProgress(launch, pos: g, dur: totalDurationSec)
+            vm.saveProgress(cur, pos: g, dur: effectiveDuration(for: cur))
         }
     }
 

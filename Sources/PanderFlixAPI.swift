@@ -14,6 +14,7 @@ final class PanderFlixAPI {
     private let session: URLSession
     private let sessionLock = NSLock()
     private var _userSession: UserSession
+    var onUnauthorized: (@MainActor @Sendable () -> Void)? = nil
 
     var userSession: UserSession {
         sessionLock.lock()
@@ -249,18 +250,63 @@ final class PanderFlixAPI {
         return u
     }
 
-    private func request<T: Decodable>(_ path: String, method: String = "GET", jsonBody: [String: Any]? = nil) async throws -> T {
+    private func defaultTimeout(for path: String) -> TimeInterval {
+        if path.contains("/gpu/status") || path.contains("/admin/status") || path.contains("/telegram/status")
+            || path.contains("/offline/status") || path.contains("/remote/state") || path.contains("/stream/stop") {
+            return 6.0
+        }
+        if path.contains("/embed/gpu-start") || path.contains("/stream/start")
+            || path.contains("/torrent/open") || path.contains("/torrent/probe") {
+            return 60.0
+        }
+        return 25.0
+    }
+
+    private func shouldTriggerUnauthorized(for path: String) -> Bool {
+        if path.contains("/Users/AuthenticateByName") || path.contains("/pf-auth/register") {
+            return false
+        }
+        return !userSession.accessToken.isEmpty
+    }
+
+    private func executeData(for req: URLRequest, path: String) async throws -> (Data, URLResponse) {
+        let maxAttempts = 2
+        var lastData: Data = Data()
+        var lastResp: URLResponse?
+        for attempt in 0..<maxAttempts {
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse {
+                if (http.statusCode == 502 || http.statusCode == 503) && attempt + 1 < maxAttempts && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    continue
+                }
+                if http.statusCode == 401 && shouldTriggerUnauthorized(for: path) {
+                    if let hook = onUnauthorized {
+                        Task { @MainActor in hook() }
+                    }
+                }
+            }
+            lastData = data
+            lastResp = resp
+            return (data, resp)
+        }
+        if let r = lastResp { return (lastData, r) }
+        throw PanderFlixError(message: "Сервер временно недоступен")
+    }
+
+    private func request<T: Decodable>(_ path: String, method: String = "GET", jsonBody: [String: Any]? = nil, timeout: TimeInterval? = nil) async throws -> T {
         guard let url = URL(string: resolveUrl(path)) else {
             throw PanderFlixError(message: "Неверный URL сервера")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.timeoutInterval = timeout ?? defaultTimeout(for: path)
         for (k, v) in authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
         if let body = jsonBody {
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await executeData(for: req, path: path)
         let dec = JSONDecoder()
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             if let errObj = try? dec.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
@@ -271,16 +317,17 @@ final class PanderFlixAPI {
         return try dec.decode(T.self, from: data)
     }
 
-    private func requestEncodable<B: Encodable, T: Decodable>(_ path: String, body: B) async throws -> T {
+    private func requestEncodable<B: Encodable, T: Decodable>(_ path: String, body: B, timeout: TimeInterval? = nil) async throws -> T {
         guard let url = URL(string: resolveUrl(path)) else {
             throw PanderFlixError(message: "Неверный URL сервера")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = timeout ?? defaultTimeout(for: path)
         for (k, v) in authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await executeData(for: req, path: path)
         let dec = JSONDecoder()
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             if let errObj = try? dec.decode(GenericOkResponse.self, from: data), let msg = errObj.error ?? errObj.message, !msg.isEmpty {
@@ -580,7 +627,7 @@ final class PanderFlixAPI {
     }
 
     func fetchGpuStatus() async -> GpuStatusResponse {
-        (try? await request("/pf-cinema/api/gpu/status")) ?? GpuStatusResponse(ok: true, online: false)
+        (try? await request("/pf-cinema/api/gpu/status", timeout: 6.0)) ?? GpuStatusResponse(ok: true, online: false)
     }
 
     func startOnlineGpuStream(
@@ -608,7 +655,7 @@ final class PanderFlixAPI {
            let sArr = try? JSONSerialization.jsonObject(with: sData) {
             body["subtitle_tracks"] = sArr
         }
-        return try await request("/pf-cinema/api/embed/gpu-start", method: "POST", jsonBody: body)
+        return try await request("/pf-cinema/api/embed/gpu-start", method: "POST", jsonBody: body, timeout: 60.0)
     }
 
     func wakeGpuWorker() async throws -> GenericOkResponse {
@@ -723,11 +770,11 @@ final class PanderFlixAPI {
             "fps60": fps60,
         ]
         if !preferVoice.isEmpty { body["prefer_voice"] = preferVoice }
-        return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body)
+        return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body, timeout: 60.0)
     }
 
     func stopStreams() async {
-        let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/stop", method: "POST", jsonBody: [:])
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/stop", method: "POST", jsonBody: [:], timeout: 6.0)
     }
 
     func sendToTv(item: CatalogItem, release: TorrentRelease? = nil) async throws {
