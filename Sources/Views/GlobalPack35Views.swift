@@ -769,35 +769,33 @@ struct UnifiedCalendarView: View {
         return map
     }
 
+    private struct CalendarBucket: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+        let items: [CatalogItem]
+    }
+
+    private func buildFeedBuckets(cal: CalendarResponse?) -> [CalendarBucket] {
+        let raw: [CalendarBucket] = [
+            CalendarBucket(id: "series_up", title: "Ваши сериалы (скоро)", icon: "tv.fill", items: cal?.series_upcoming ?? []),
+            CalendarBucket(id: "today", title: "Аниме · Сегодня", icon: "sparkles", items: cal?.today ?? []),
+            CalendarBucket(id: "on_air", title: "Сериалы в эфире", icon: "dot.radiowaves.left.and.right", items: cal?.series_on_air ?? []),
+            CalendarBucket(id: "movies_up", title: "Скоро в кино", icon: "film.fill", items: cal?.movies_upcoming ?? []),
+            CalendarBucket(id: "tomorrow", title: "Аниме · Завтра", icon: "calendar", items: cal?.tomorrow ?? []),
+            CalendarBucket(id: "yesterday", title: "Аниме · Вчера", icon: "clock.arrow.circlepath", items: cal?.yesterday ?? []),
+        ]
+        return raw.filter { !$0.items.isEmpty }
+    }
+
     var body: some View {
         if vm.calendarLoading && vm.calendarData == nil {
             HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 220)
         } else {
             let cal = vm.calendarData
-            let buckets: [(String, String, [CatalogItem])] = [
-                ("Ваши сериалы (скоро)", "tv.fill", cal?.series_upcoming ?? []),
-                ("Аниме · Сегодня", "sparkles", cal?.today ?? []),
-                ("Сериалы в эфире", "dot.radiowaves.left.and.right", cal?.series_on_air ?? []),
-                ("Скоро в кино", "film.fill", cal?.movies_upcoming ?? []),
-                ("Аниме · Завтра", "calendar", cal?.tomorrow ?? []),
-                ("Аниме · Вчера", "clock.arrow.circlepath", cal?.yesterday ?? []),
-            ].filter { !$0.2.isEmpty }
-
+            let buckets = buildFeedBuckets(cal: cal)
             VStack(alignment: .leading, spacing: 14) {
-                // Segmented Mode Toggle: Лента | Неделя Пн–Вс
-                HStack(spacing: 6) {
-                    calendarTabButton(title: "Лента", icon: "rectangle.stack.fill", active: calMode == "feed") {
-                        withAnimation(.easeInOut(duration: 0.18)) { calMode = "feed" }
-                    }
-                    calendarTabButton(title: "Неделя Пн–Вс", icon: "calendar", active: calMode == "week") {
-                        withAnimation(.easeInOut(duration: 0.18)) { calMode = "week" }
-                    }
-                }
-                .padding(4)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
-                .padding(.horizontal, 16)
-
+                calendarModeToggle
                 if buckets.isEmpty {
                     Text("Расписание выходов пока пусто")
                         .font(.system(size: 14))
@@ -805,95 +803,125 @@ struct UnifiedCalendarView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 32)
                 } else if calMode == "feed" {
-                    ForEach(buckets, id: \.0) { bTitle, bIcon, bItems in
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 7) {
-                                Image(systemName: bIcon)
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(PfColors.accent)
-                                    .frame(width: 26, height: 26)
-                                    .background(PfColors.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                Text(bTitle)
-                                    .font(.system(size: 17.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                Text("\(bItems.count)")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(PfColors.textSecondary)
-                            }
-                            .padding(.horizontal, 16)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(alignment: .top, spacing: 12) {
-                                    ForEach(bItems, id: \.stableUid) { item in
-                                        calendarPosterCard(item: item)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                        }
-                    }
+                    calendarFeedSection(buckets: buckets)
                 } else {
-                    let weekMap = buildWeekBuckets(cal: cal)
-                    let todayIdx = Self.todayMondayIndex()
-
-                    // 7-Day Mon-Sun Strip
-                    HStack(spacing: 6) {
-                        ForEach(0..<7, id: \.self) { dIdx in
-                            let cnt = weekMap[dIdx]?.count ?? 0
-                            let isSel = selectedWeekdayIdx == dIdx
-                            let isToday = dIdx == todayIdx
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) { selectedWeekdayIdx = dIdx }
-                            } label: {
-                                VStack(spacing: 4) {
-                                    Text(weekdayShort[dIdx])
-                                        .font(.system(size: 12, weight: .heavy))
-                                        .foregroundStyle(isSel ? .white : (isToday ? PfColors.accent : PfColors.textSecondary))
-                                    Text("\(cnt)")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(isSel ? .white : .white.opacity(cnt > 0 ? 0.85 : 0.35))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(isSel ? PfColors.accent.opacity(0.88) : Color.white.opacity(isToday ? 0.12 : 0.06))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(isSel ? Color.white.opacity(0.45) : (isToday ? PfColors.accent.opacity(0.60) : Color.white.opacity(0.12)), lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-
-                    let dayItems = weekMap[selectedWeekdayIdx] ?? []
-                    if dayItems.isEmpty {
-                        Text("На \(weekdayShort[selectedWeekdayIdx]) релизов не запланировано")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(PfColors.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 28)
-                    } else {
-                        let gridCols = [
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                        ]
-                        LazyVGrid(columns: gridCols, spacing: 14) {
-                            ForEach(dayItems, id: \.stableUid) { item in
-                                calendarPosterCard(item: item, width: 108)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
+                    calendarWeekSection(cal: cal)
                 }
             }
         }
+    }
+
+    private var calendarModeToggle: some View {
+        HStack(spacing: 6) {
+            calendarTabButton(title: "Лента", icon: "rectangle.stack.fill", active: calMode == "feed") {
+                withAnimation(.easeInOut(duration: 0.18)) { calMode = "feed" }
+            }
+            calendarTabButton(title: "Неделя Пн–Вс", icon: "calendar", active: calMode == "week") {
+                withAnimation(.easeInOut(duration: 0.18)) { calMode = "week" }
+            }
+        }
+        .padding(4)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func calendarFeedSection(buckets: [CalendarBucket]) -> some View {
+        ForEach(buckets) { bucket in
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: bucket.icon)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(PfColors.accent)
+                        .frame(width: 26, height: 26)
+                        .background(PfColors.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Text(bucket.title)
+                        .font(.system(size: 17.5, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("\(bucket.items.count)")
+                        .font(.system(size: 12, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+                .padding(.horizontal, 16)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(bucket.items, id: \.stableUid) { item in
+                            calendarPosterCard(item: item)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func calendarWeekSection(cal: CalendarResponse?) -> some View {
+        let weekMap = buildWeekBuckets(cal: cal)
+        let todayIdx = Self.todayMondayIndex()
+
+        HStack(spacing: 6) {
+            ForEach(0..<7, id: \.self) { dIdx in
+                calendarDayPill(
+                    dayIndex: dIdx,
+                    count: weekMap[dIdx]?.count ?? 0,
+                    isSelected: selectedWeekdayIdx == dIdx,
+                    isToday: dIdx == todayIdx
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+
+        let dayItems = weekMap[selectedWeekdayIdx] ?? []
+        if dayItems.isEmpty {
+            Text("На \(weekdayShort[selectedWeekdayIdx]) релизов не запланировано")
+                .font(.system(size: 13.5))
+                .foregroundStyle(PfColors.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 28)
+        } else {
+            let gridCols = [
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10),
+            ]
+            LazyVGrid(columns: gridCols, spacing: 14) {
+                ForEach(dayItems, id: \.stableUid) { item in
+                    calendarPosterCard(item: item, width: 108)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    @ViewBuilder
+    private func calendarDayPill(dayIndex: Int, count: Int, isSelected: Bool, isToday: Bool) -> some View {
+        let bgFill: Color = isSelected ? PfColors.accent.opacity(0.88) : Color.white.opacity(isToday ? 0.12 : 0.06)
+        let strokeCol: Color = isSelected ? Color.white.opacity(0.45) : (isToday ? PfColors.accent.opacity(0.60) : Color.white.opacity(0.12))
+        let dayTextCol: Color = isSelected ? .white : (isToday ? PfColors.accent : PfColors.textSecondary)
+        let cntTextCol: Color = isSelected ? .white : .white.opacity(count > 0 ? 0.85 : 0.35)
+
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) { selectedWeekdayIdx = dayIndex }
+        } label: {
+            VStack(spacing: 4) {
+                Text(weekdayShort[dayIndex])
+                    .font(.system(size: 12, weight: .heavy))
+                    .foregroundStyle(dayTextCol)
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(cntTextCol)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(bgFill))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeCol, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

@@ -14,7 +14,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.artifactbundle.zip -o /tmp/xcodegen.zip; then
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bundle
+            XCG_BIN=$(find /tmp/xcodegen_bundle -type f -name xcodegen | head -n 1)
+            if [ -n "$XCG_BIN" ]; then
+              chmod +x "$XCG_BIN"
+              sudo cp "$XCG_BIN" /usr/local/bin/xcodegen
+              xcodegen --version
+              exit 0
+            fi
+          fi
+          brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
