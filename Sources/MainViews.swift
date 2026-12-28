@@ -367,6 +367,7 @@ struct HomeView: View {
     @State private var showBattleSheet = false
     @State private var showTvCfgSheet = false
     @State private var showFlowReels = false
+    @State private var showGroupMatchSheet = false
     @State private var showKidsPinUnlock = false
     @State private var showKidsPinSetup = false
     @State private var updateBannerDismissed = false
@@ -632,6 +633,31 @@ struct HomeView: View {
                         }
                         .buttonStyle(.plain)
 
+                        Button {
+                            showGroupMatchSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Кино-мэтч")
+                                    .font(.system(size: 12.5, weight: .heavy))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color(hexString: "#10B981").opacity(0.88), Color(hexString: "#06B6D4").opacity(0.88)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: Capsule()
+                            )
+                            .overlay(Capsule().stroke(Color.white.opacity(0.42), lineWidth: 1))
+                            .shadow(color: Color(hexString: "#10B981").opacity(0.35), radius: 8, y: 2)
+                        }
+                        .buttonStyle(.plain)
+
                         ForEach(catTabs, id: \.0) { tabKey, title in
                             let chipIcon: String? = (tabKey == "tv_live") ? "tv" : (tabKey == "curated" ? "square.grid.2x2.fill" : nil)
                             FilterChip(title: title, icon: chipIcon, active: vm.homeCategoryTab == tabKey) {
@@ -742,6 +768,16 @@ struct HomeView: View {
                     }
                 }
 
+                // MUBI-Style Film of the Day ("Фильм дня · PanderFlix")
+                if let fotd = vm.filmOfTheDay, fotd.item != nil {
+                    FilmOfTheDayCard(
+                        data: fotd,
+                        api: vm.api,
+                        onWatch: { it in vm.quickPlaySmart(it) },
+                        onDetail: { it in vm.openDetail(it) }
+                    )
+                }
+
                 // CineVerse v2.6.0: Live TV "Сейчас в эфире" Shelf
                 HomeLiveTvShelf(channels: vm.homeLiveTvChannels) {
                     vm.switchHomeCategory(tab: "tv_live")
@@ -843,70 +879,7 @@ struct HomeView: View {
                 } else if vm.homeCategoryTab == "curated" {
                     CuratedCollectionsView()
                 } else if vm.homeCategoryTab == "calendar" {
-                    if vm.calendarLoading && vm.calendarData == nil {
-                        HStack { Spacer(); ProgressView().tint(PfColors.accent); Spacer() }.frame(height: 220)
-                    } else {
-                        let cal = vm.calendarData
-                        let buckets: [(String, [CatalogItem])] = [
-                            ("Ваши сериалы (скоро)", cal?.series_upcoming ?? []),
-                            ("Аниме · Сегодня", cal?.today ?? []),
-                            ("Аниме · Завтра", cal?.tomorrow ?? []),
-                            ("Аниме · Вчера", cal?.yesterday ?? []),
-                        ].filter { !$0.1.isEmpty }
-                        if buckets.isEmpty {
-                            Text("Расписание выходов серий пока пусто")
-                                .font(.system(size: 14))
-                                .foregroundStyle(PfColors.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 32)
-                        } else {
-                            ForEach(buckets, id: \.0) { bTitle, bItems in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(bTitle)
-                                        .font(.system(size: 18, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 16)
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        LazyHStack(alignment: .top, spacing: 12) {
-                                            ForEach(bItems, id: \.stableUid) { item in
-                                                Button { vm.openDetail(item) } label: {
-                                                    VStack(alignment: .leading, spacing: 4) {
-                                                        PosterCardView(item: item, api: vm.api, width: 128, listBadge: vm.badgeFor(item))
-                                                        let nextEp = (item.next_episode?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                                        let airDt = (item.air_date ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                                        let epTit = (item.episode_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                                        if !nextEp.isEmpty || !airDt.isEmpty {
-                                                            HStack(spacing: 4) {
-                                                                if !nextEp.isEmpty {
-                                                                    BadgeText(text: "Эп. \(nextEp)", color: PfColors.accent)
-                                                                }
-                                                                if !airDt.isEmpty {
-                                                                    Text(airDt)
-                                                                        .font(.system(size: 10, weight: .semibold))
-                                                                        .foregroundStyle(PfColors.accent)
-                                                                        .lineLimit(1)
-                                                                }
-                                                            }
-                                                            .frame(width: 128, alignment: .leading)
-                                                        }
-                                                        if !epTit.isEmpty {
-                                                            Text(epTit)
-                                                                .font(.system(size: 10.5))
-                                                                .foregroundStyle(PfColors.textSecondary)
-                                                                .lineLimit(1)
-                                                                .frame(width: 128, alignment: .leading)
-                                                        }
-                                                    }
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                        }
-                                        .padding(.horizontal, 16)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    UnifiedCalendarView()
                 } else if vm.homeCategoryTab == "tv_live" {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -1344,6 +1317,11 @@ struct HomeView: View {
         }
         .fullScreenCover(isPresented: $showFlowReels) {
             FlowReelsView()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showGroupMatchSheet) {
+            GroupMatchSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -1912,7 +1890,7 @@ struct SearchView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            // Segmented Mode Toggle: Поиск | ✨ По сюжету
+            // Segmented Mode Toggle: Поиск | По сюжету
             HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) { searchMode = "classic" }
@@ -2865,6 +2843,7 @@ struct DetailView: View {
     @State private var revealedFactIndices: Set<Int> = []
     @State private var showRecapSheet: Bool = false
     @State private var activeJournalArticle: TitleInsightArticle? = nil
+    @State private var hideFillers: Bool = false
     @State private var torrentsCollapsed: Bool = true
     private let aniQualities = ["1080p", "720p", "480p"]
 
@@ -3280,6 +3259,15 @@ struct DetailView: View {
                                         }
                                     }
 
+                                    let inTop4 = vm.isInTop4(item)
+                                    GlassPillButton(
+                                        title: inTop4 ? "В Топ-4" : "Закрепить в Топ-4",
+                                        icon: inTop4 ? "pin.fill" : "pin",
+                                        activeTint: inTop4 ? Color(hexString: "#FBBF24") : nil
+                                    ) {
+                                        vm.toggleTop4(item)
+                                    }
+
                                     let fav = vm.isFavorited(item)
                                     GlassPillButton(
                                         title: fav ? "В избранном" : "В избранное",
@@ -3627,6 +3615,7 @@ struct DetailView: View {
                 selectedLocalSeason = 1
                 packSeasonFilter = "all"
                 revealedFactIndices = []
+                hideFillers = false
             }
             .onChange(of: vm.detailSelectedEmbedStudio) { _ in
                 selectedEmbedSeason = 1
@@ -3953,9 +3942,26 @@ struct DetailView: View {
         let seasonNums = seasonGroups.keys.sorted()
         let multiSeason = (item.type != "movie") && (seasonNums.count > 1)
         let activeSeason = seasonNums.contains(selectedEmbedSeason) ? selectedEmbedSeason : (seasonNums.first ?? 1)
-        let visibleRows: [IndexedEmbedEp] = multiSeason
+        let fillerSet = Set(vm.detailInsights?.filler_episodes ?? [])
+        let baseRows: [IndexedEmbedEp] = multiSeason
             ? (seasonGroups[activeSeason] ?? [])
             : indexedEps
+        let visibleRows: [IndexedEmbedEp] = hideFillers && !fillerSet.isEmpty
+            ? baseRows.filter { !fillerSet.contains($0.ep.ordinal ?? ($0.origIdx + 1)) }
+            : baseRows
+
+        if !fillerSet.isEmpty && item.type != "movie" {
+            HStack(spacing: 8) {
+                FilterChip(
+                    title: hideFillers ? "Филлеры скрыты (\(fillerSet.count))" : "Скрыть филлеры (\(fillerSet.count))",
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    active: hideFillers
+                ) {
+                    hideFillers.toggle()
+                }
+                Spacer()
+            }
+        }
 
         if multiSeason {
             SeasonTabsBar(
@@ -3982,45 +3988,60 @@ struct DetailView: View {
                 let ord = ep.ordinal ?? (idx + 1)
                 let watched = vm.isEpisodeWatched(item, epNum: ord)
                 let isCurrent = !watched && (currentEpisodeNum == ord)
+                let isFiller = fillerSet.contains(ord)
+                let showCanonTag = !fillerSet.isEmpty && item.type != "movie"
                 let lbl = (item.type == "movie")
                     ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
                     : "\(ord)"
                 Button {
                     vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: sortedEps)
                 } label: {
-                    HStack(spacing: 6) {
-                        Text(lbl)
-                            .font(.system(size: 13.5, weight: .heavy))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, item.type == "movie" ? 8 : 0)
-                            .frame(minWidth: item.type == "movie" ? nil : 30, minHeight: 28)
-                            .background(
-                                Color.white.opacity(isCurrent ? 0.16 : 0.10),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-
-                        Spacer(minLength: 2)
-
-                        if watched {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 15.5, weight: .semibold))
-                                .foregroundStyle(emerald)
-                                .padding(3)
-                                .background(emerald.opacity(0.16), in: Circle())
-                        } else if isCurrent {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9.5, weight: .bold))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(lbl)
+                                .font(.system(size: 13.5, weight: .heavy))
+                                .monospacedDigit()
                                 .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(cyan, in: Circle())
-                                .shadow(color: cyan.opacity(0.70), radius: 6)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Color.white.opacity(0.32))
-                                .frame(width: 22, height: 22)
+                                .lineLimit(1)
+                                .padding(.horizontal, item.type == "movie" ? 8 : 0)
+                                .frame(minWidth: item.type == "movie" ? nil : 30, minHeight: 28)
+                                .background(
+                                    Color.white.opacity(isCurrent ? 0.16 : 0.10),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+
+                            Spacer(minLength: 2)
+
+                            if watched {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(emerald)
+                                    .padding(3)
+                                    .background(emerald.opacity(0.16), in: Circle())
+                            } else if isCurrent {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 22, height: 22)
+                                    .background(cyan, in: Circle())
+                                    .shadow(color: cyan.opacity(0.70), radius: 6)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.32))
+                                    .frame(width: 22, height: 22)
+                            }
+                        }
+                        if showCanonTag {
+                            Text(isFiller ? "Филлер" : "Канон")
+                                .font(.system(size: 9, weight: .heavy))
+                                .foregroundStyle(isFiller ? Color(hexString: "#FBBF24") : emerald)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (isFiller ? Color(hexString: "#FBBF24") : emerald).opacity(0.18),
+                                    in: Capsule()
+                                )
                         }
                     }
                     .padding(.vertical, 6)
@@ -4107,20 +4128,38 @@ struct DetailView: View {
                 }
             }
         }
+        let fillerSet = Set(vm.detailInsights?.filler_episodes ?? [])
+        if !fillerSet.isEmpty {
+            HStack(spacing: 8) {
+                FilterChip(
+                    title: hideFillers ? "Филлеры скрыты (\(fillerSet.count))" : "Скрыть филлеры (\(fillerSet.count))",
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    active: hideFillers
+                ) {
+                    hideFillers.toggle()
+                }
+                Spacer()
+            }
+        }
+        let indexedAni = Array(ani.episodes.enumerated()).filter { _, ep in
+            !hideFillers || !fillerSet.contains(ep.ordinal)
+        }
         let epCols = [GridItem(.adaptive(minimum: 102, maximum: 136), spacing: 8)]
         LazyVGrid(columns: epCols, spacing: 8) {
-            ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
-                aniEpTile(ani: ani, idx: idx, ep: ep)
+            ForEach(indexedAni, id: \.element.id) { idx, ep in
+                aniEpTile(ani: ani, idx: idx, ep: ep, fillerSet: fillerSet)
             }
         }
     }
 
     @ViewBuilder
-    private func aniEpTile(ani: AniLibertySource, idx: Int, ep: AniEpisode) -> some View {
+    private func aniEpTile(ani: AniLibertySource, idx: Int, ep: AniEpisode, fillerSet: Set<Int>) -> some View {
         let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
         let saved = vm.offline.findCompleted(dlId) != nil
         let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
         let isCurrent = !watched && (currentEpisodeNum == ep.ordinal)
+        let isFiller = fillerSet.contains(ep.ordinal)
+        let showCanonTag = !fillerSet.isEmpty
         let prog = vm.episodeProgressRatio(item, epNum: ep.ordinal)
         let emerald = Color(hexString: "#34D399")
         let cyan = Color(hexString: "#22D3EE")
@@ -4178,6 +4217,23 @@ struct DetailView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
+
+            if showCanonTag {
+                HStack {
+                    Text(isFiller ? "Филлер" : "Канон")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(isFiller ? Color(hexString: "#FBBF24") : emerald)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            (isFiller ? Color(hexString: "#FBBF24") : emerald).opacity(0.18),
+                            in: Capsule()
+                        )
+                    Spacer()
+                }
+                .padding(.horizontal, 7)
+                .padding(.bottom, 5)
+            }
 
             if !watched && prog > 0.02 {
                 GeometryReader { pGeo in

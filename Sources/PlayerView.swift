@@ -343,6 +343,10 @@ struct PlayerView: View {
     @State private var playerErrorText: String? = nil
     @State private var isScrubbing: Bool = false
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
+    @State private var aspectFrameMode: String = "original" // "original" | "fill" | "imax"
+    @State private var whatDidTheySayTask: Task<Void, Never>? = nil
+    @State private var showSaveMomentSheet: Bool = false
+    @Environment(\.openURL) private var openURL
     @State private var videoAspect: CGFloat = 16.0 / 9.0
     @State private var videoWidth: CGFloat = 0.0
     @State private var userPaused: Bool = false
@@ -423,7 +427,7 @@ struct PlayerView: View {
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var isAnySheetPresented: Bool {
-        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
+        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
     }
 
     private var launchSyncKey: String {
@@ -484,6 +488,7 @@ struct PlayerView: View {
                     isPlaying: isPlaying,
                     videoWidth: videoWidth
                 )
+                .scaleEffect(aspectFrameMode == "imax" ? 1.08 : 1.0)
                 .frame(width: stageSize.width, height: stageSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: useVividFrame ? 16 : 0, style: .continuous))
                 .overlay(
@@ -707,6 +712,10 @@ struct PlayerView: View {
                     VStack(spacing: 0) {
                         topControlBar(availWidth: hudAvailW, isLandscape: isLandscape)
                         Spacer(minLength: 8)
+                        if !isPlaying && !isBuffering && !launch.isOnlineGpuWarming && launch.tvChannel == nil {
+                            pauseInSightStrip
+                                .padding(.bottom, 8)
+                        }
                         if !launch.isOnlineGpuWarming {
                             bottomControlBar(isLandscape: isLandscape)
                         }
@@ -851,6 +860,9 @@ struct PlayerView: View {
                 }
             }
         }
+        .onChange(of: vm.dialogueBoostLevel) { _ in
+            configureAudioSession()
+        }
         .sheet(isPresented: $showMoreSettingsSheet) {
             PlayerMoreSettingsSheet(
                 launch: launch,
@@ -863,7 +875,7 @@ struct PlayerView: View {
                 onlineGpuUpgrading: vm.onlineGpuUpgrading,
                 playbackSpeed: playbackSpeed,
                 ambientLightMode: vm.ambientLightMode,
-                videoGravity: videoGravity,
+                aspectFrameMode: aspectFrameMode,
                 autoSkipEnabled: vm.autoSkipEnabled,
                 sleepEndOfEpisode: sleepEndOfEpisode,
                 sleepSelectedPresetMinutes: sleepSelectedPresetMinutes,
@@ -912,8 +924,8 @@ struct PlayerView: View {
                 onSelectAmbient: { modeKey in
                     vm.setAmbientLightMode(modeKey)
                 },
-                onSelectGravity: { gravity in
-                    videoGravity = gravity
+                onSelectAspectMode: { modeKey in
+                    applyAspectFrameMode(modeKey)
                 },
                 onToggleAutoSkip: {
                     vm.toggleAutoSkip()
@@ -1020,6 +1032,23 @@ struct PlayerView: View {
             )
             .environmentObject(vm)
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .modifier(LiquidGlassSheetBackgroundModifier())
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showSaveMomentSheet) {
+            SaveMomentSheet(
+                launch: launch,
+                posSec: globalPosSec,
+                onSave: { note, quote in
+                    showSaveMomentSheet = false
+                    vm.addSavedMoment(launch: launch, posSec: globalPosSec, note: note, quote: quote)
+                },
+                onDismiss: {
+                    showSaveMomentSheet = false
+                }
+            )
+            .presentationDetents([.medium])
             .presentationDragIndicator(.visible)
             .modifier(LiquidGlassSheetBackgroundModifier())
             .preferredColorScheme(.dark)
@@ -1496,16 +1525,24 @@ struct PlayerView: View {
                         )
                     }
 
-                    // Watch Party Reactions + Chat (only when active)
+                    // Watch Party Reactions + Chat (SF Symbols inside Liquid Glass capsules)
                     if vm.activeParty != nil {
-                        ForEach(["❤️", "😂", "😮", "🔥"], id: \.self) { em in
+                        let reactionSpecs: [(token: String, icon: String, tint: Color)] = [
+                            ("love", "heart.fill", Color(hexString: "#FB7185")),
+                            ("laugh", "face.smiling.fill", Color(hexString: "#FBBF24")),
+                            ("wow", "sparkles", Color(hexString: "#38BDF8")),
+                            ("fire", "flame.fill", Color(hexString: "#FB923C")),
+                        ]
+                        ForEach(reactionSpecs, id: \.token) { spec in
                             Button {
-                                vm.sendPartyEmoji(em)
+                                vm.sendPartyEmoji(spec.token)
                             } label: {
-                                Text(em)
-                                    .font(.system(size: 16))
+                                Image(systemName: spec.icon)
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(spec.tint)
                                     .frame(width: 32, height: 32)
                                     .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().stroke(spec.tint.opacity(0.45), lineWidth: 0.9))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1519,8 +1556,42 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Share Moment (?t=sec) & Handoff 2.0 Device Picker
+                    // Player 3.5 Quick Pills: What Did They Say (-10s), Dialogue Boost 3-level, Aspect Mode, Save Scene
                     if launch.tvChannel == nil {
+                        HudIconPill(icon: "gobackward.10", label: "Что сказал?") {
+                            triggerWhatDidTheySay()
+                        }
+                    }
+
+                    let boostLabel = vm.dialogueBoostLevel == 2 ? "Речь Макс" : (vm.dialogueBoostLevel == 1 ? "Речь +" : "Речь")
+                    HudIconPill(
+                        icon: "speaker.wave.3.fill",
+                        label: boostLabel,
+                        active: vm.dialogueBoostLevel > 0
+                    ) {
+                        vm.cycleDialogueBoostLevel()
+                        configureAudioSession()
+                    }
+
+                    let aspectLabel = aspectFrameMode == "imax" ? "IMAX" : (aspectFrameMode == "fill" ? "Без полос" : "Оригинал")
+                    HudIconPill(
+                        icon: "aspectratio",
+                        label: aspectLabel,
+                        active: aspectFrameMode != "original"
+                    ) {
+                        let nextMode = aspectFrameMode == "original" ? "fill" : (aspectFrameMode == "fill" ? "imax" : "original")
+                        applyAspectFrameMode(nextMode)
+                        let lbl = nextMode == "imax" ? "IMAX (1.08x)" : (nextMode == "fill" ? "Без полос" : "Оригинал")
+                        vm.showToast("Формат кадра: \(lbl)")
+                    }
+
+                    // Save Moment, Share Moment (?t=sec) & Handoff 2.0 Device Picker
+                    if launch.tvChannel == nil {
+                        HudIconPill(icon: "bookmark.fill", label: "Сцена") {
+                            hideHudTask?.cancel()
+                            hideHudTask = nil
+                            showSaveMomentSheet = true
+                        }
                         HudIconPill(icon: "link", label: "Момент") {
                             let encUid = launch.item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? launch.item.stableUid
                             let tSec = max(0, Int(globalPosSec))
@@ -1635,15 +1706,136 @@ struct PlayerView: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
     }
 
+    // MARK: - Player 3.5 Helpers (What Did They Say, Aspect Mode, InSight on Pause)
+
+    private func applyAspectFrameMode(_ mode: String) {
+        aspectFrameMode = mode
+        videoGravity = (mode == "fill") ? .resizeAspectFill : .resizeAspect
+    }
+
+    private func triggerWhatDidTheySay() {
+        seekRelative(by: -10.0)
+        whatDidTheySayTask?.cancel()
+        whatDidTheySayTask = nil
+
+        let subsCurrentlyOff = (activeSubIndex < 0 && selectedExtSubUrl == nil)
+        if subsCurrentlyOff {
+            var targetIdx: Int? = nil
+            if !launch.offlineSubPath.isEmpty {
+                targetIdx = 0
+            } else if let ru = launch.subtitleTracks.first(where: {
+                let l = $0.resolvedLang.lowercased()
+                return l == "ru" || l == "rus" || ($0.title ?? "").lowercased().contains("рус")
+            }) {
+                targetIdx = ru.resolvedIndex
+            } else if let first = launch.subtitleTracks.first {
+                targetIdx = first.resolvedIndex
+            }
+
+            if let idx = targetIdx {
+                selectSubtitle(idx)
+                flashSeekBadge("-10с · субтитры на 15с")
+                whatDidTheySayTask = Task {
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        if activeSubIndex == idx && selectedExtSubUrl == nil {
+                            selectSubtitle(-1)
+                        }
+                    }
+                }
+                return
+            }
+        }
+        flashSeekBadge("-10с · субтитры на 15с")
+    }
+
+    @ViewBuilder
+    private var pauseInSightStrip: some View {
+        let sameTitle = (vm.activeDetailItem?.stableUid == launch.item.stableUid)
+        let castList = sameTitle ? Array((vm.detailExtras?.cast ?? []).prefix(5)) : []
+        let ostList = sameTitle ? Array((vm.detailInsights?.soundtrack ?? []).prefix(2)) : []
+        let hasMeta = !castList.isEmpty || !ostList.isEmpty || launch.item.numericRating > 0
+        if hasMeta {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "eye.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(Color(hexString: "#38BDF8"))
+                        Text("InSight")
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundStyle(.white)
+                        if launch.item.numericRating > 0 {
+                            Text("· \(launch.item.ratingText)")
+                                .font(.system(size: 11, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color(hexString: "#FBBF24"))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color(hexString: "#38BDF8").opacity(0.45), lineWidth: 0.9))
+
+                    ForEach(castList, id: \.self) { actor in
+                        HStack(spacing: 4) {
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(PfColors.textSecondary)
+                            Text(actor)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+                    }
+
+                    ForEach(ostList) { tr in
+                        let trName = pfStripEmojis(tr.title ?? tr.query ?? "OST")
+                        Button {
+                            if let uStr = tr.url, let u = URL(string: uStr) {
+                                openURL(u)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Color(hexString: "#22D3EE"))
+                                Text(trName.isEmpty ? "OST" : trName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5.5)
+                            .background(Color(hexString: "#06B6D4").opacity(0.24), in: Capsule())
+                            .overlay(Capsule().stroke(Color(hexString: "#22D3EE").opacity(0.55), lineWidth: 0.9))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
     // MARK: - Player Lifecycle & Seeking
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        let mode: AVAudioSession.Mode = vm.audioBoostEnabled ? .spokenAudio : .moviePlayback
+        let lvl = vm.dialogueBoostLevel
+        let mode: AVAudioSession.Mode = (lvl >= 1) ? .spokenAudio : .moviePlayback
         try? session.setCategory(.playback, mode: mode, options: [])
         try? session.setActive(true)
-        if vm.audioBoostEnabled && player.volume < 1.0 {
+        if lvl >= 1 && player.volume < 1.0 {
             player.volume = 1.0
+        }
+        if let curItem = player.currentItem {
+            curItem.audioTimePitchAlgorithm = (lvl >= 2) ? .spectral : .timeDomain
         }
     }
 
@@ -3800,7 +3992,7 @@ private struct PlayerMoreSettingsSheet: View {
     let onlineGpuUpgrading: Bool
     let playbackSpeed: Float
     let ambientLightMode: String
-    let videoGravity: AVLayerVideoGravity
+    let aspectFrameMode: String
     let autoSkipEnabled: Bool
     let sleepEndOfEpisode: Bool
     let sleepSelectedPresetMinutes: Int
@@ -3812,7 +4004,7 @@ private struct PlayerMoreSettingsSheet: View {
     let onToggleAnime4k: () -> Void
     let onSelectSpeed: (Float) -> Void
     let onSelectAmbient: (String) -> Void
-    let onSelectGravity: (AVLayerVideoGravity) -> Void
+    let onSelectAspectMode: (String) -> Void
     let onToggleAutoSkip: () -> Void
     let onToggleNightMode: () -> Void
     let onSelectSleepTimer: (_ minutes: Int, _ endOfEp: Bool) -> Void
@@ -3936,15 +4128,18 @@ private struct PlayerMoreSettingsSheet: View {
                 Divider().overlay(Color.white.opacity(0.10))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Масштаб", systemImage: "aspectratio")
+                    Label("Формат кадра", systemImage: "aspectratio")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.white)
                     HStack(spacing: 8) {
-                        chipButton(title: "По экрану", active: videoGravity == .resizeAspect) {
-                            onSelectGravity(.resizeAspect)
+                        chipButton(title: "Оригинал", active: aspectFrameMode == "original") {
+                            onSelectAspectMode("original")
                         }
-                        chipButton(title: "Заполнить экран", active: videoGravity == .resizeAspectFill) {
-                            onSelectGravity(.resizeAspectFill)
+                        chipButton(title: "Без полос", active: aspectFrameMode == "fill") {
+                            onSelectAspectMode("fill")
+                        }
+                        chipButton(title: "IMAX", active: aspectFrameMode == "imax") {
+                            onSelectAspectMode("imax")
                         }
                         Spacer(minLength: 0)
                     }

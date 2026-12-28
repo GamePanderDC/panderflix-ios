@@ -1249,4 +1249,91 @@ final class PanderFlixAPI {
     func fetchJournalArticle(slug: String) async throws -> JournalArticleResponse {
         try await request("/pf-cinema/api/journal/article?slug=\(enc(slug))")
     }
+
+    // MARK: - PanderFlix 3.5 Global Pack APIs
+
+    func fetchFilmOfTheDay() async -> FilmOfTheDayResponse? {
+        try? await request("/pf-cinema/api/film-of-the-day")
+    }
+
+    func createGroupMatch(type: String = "all") async throws -> GroupMatchResponse {
+        try await request("/pf-cinema/api/match/create", method: "POST", jsonBody: ["type": type])
+    }
+
+    func fetchGroupMatchState(code: String) async throws -> GroupMatchResponse {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return try await request("/pf-cinema/api/match/state?code=\(enc(clean))")
+    }
+
+    func voteGroupMatch(code: String, uid: String, liked: Bool) async throws -> GroupMatchResponse {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return try await request("/pf-cinema/api/match/vote", method: "POST", jsonBody: [
+            "code": clean,
+            "uid": uid,
+            "liked": liked,
+        ])
+    }
+
+    func fetchProfileTop4() async -> [CatalogItem] {
+        let res: ProfileTop4Response? = try? await request("/pf-cinema/api/profile/top4")
+        return res?.items ?? []
+    }
+
+    func toggleProfileTop4(item: CatalogItem) async throws -> [CatalogItem] {
+        let itemDict: [String: Any] = [
+            "uid": item.stableUid,
+            "title": item.displayTitle,
+            "poster": item.nonEmptyPoster ?? "",
+            "backdrop": item.nonEmptyBackdrop ?? "",
+            "year": item.yearText,
+            "rating": item.ratingText,
+            "type": item.type ?? "movie",
+        ]
+        let res: ProfileTop4Response = try await request("/pf-cinema/api/profile/top4", method: "POST", jsonBody: [
+            "action": "toggle",
+            "item": itemDict,
+        ])
+        return res.items ?? []
+    }
+
+    func fetchProfileDiary() async -> [DiaryEntry] {
+        let res: ProfileDiaryResponse? = try? await request("/pf-cinema/api/profile/diary")
+        return res?.entries ?? []
+    }
+
+    func fetchSavedMoments() async -> [SavedMomentItem] {
+        let res: SavedMomentsResponse? = try? await request("/pf-cinema/api/moments")
+        return res?.moments ?? []
+    }
+
+    func addSavedMoment(
+        item: CatalogItem,
+        episodeNum: Int?,
+        positionSec: Double,
+        note: String,
+        quote: String
+    ) async throws -> [SavedMomentItem] {
+        var body: [String: Any] = [
+            "action": "add",
+            "uid": item.stableUid,
+            "title": item.displayTitle,
+            "poster": item.nonEmptyPoster ?? "",
+            "backdrop": item.nonEmptyBackdrop ?? "",
+            "type": item.type ?? "movie",
+            "position_sec": max(0.0, positionSec),
+            "note": note.trimmingCharacters(in: .whitespacesAndNewlines),
+            "quote": quote.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if let ep = episodeNum, ep > 0 { body["episode_num"] = ep }
+        let res: SavedMomentsResponse = try await request("/pf-cinema/api/moments", method: "POST", jsonBody: body)
+        return res.moments ?? []
+    }
+
+    func deleteSavedMoment(id: String) async throws -> [SavedMomentItem] {
+        let res: SavedMomentsResponse = try await request("/pf-cinema/api/moments", method: "POST", jsonBody: [
+            "action": "delete",
+            "id": id,
+        ])
+        return res.moments ?? []
+    }
 }

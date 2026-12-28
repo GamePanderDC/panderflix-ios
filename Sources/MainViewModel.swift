@@ -178,6 +178,13 @@ final class MainViewModel: ObservableObject {
     @Published var detailRecapLoading: Bool = false
     @Published var remoteSessions: [RemoteSessionDevice] = []
     @Published var remoteSessionsLoading: Bool = false
+    @Published var filmOfTheDay: FilmOfTheDayResponse? = nil
+    @Published var groupMatchState: GroupMatchResponse? = nil
+    @Published var groupMatchLoading: Bool = false
+    @Published var profileTop4: [CatalogItem] = []
+    @Published var profileDiary: [DiaryEntry] = []
+    @Published var savedMoments: [SavedMomentItem] = []
+    @Published var dialogueBoostLevel: Int = 0
     @Published var smartRouletteItems: [CatalogItem] = []
     @Published var smartRouletteLoading: Bool = false
     @Published var swipeSession: SwipeSessionResponse? = nil
@@ -270,6 +277,7 @@ final class MainViewModel: ObservableObject {
         self.ambientLightMode = store.ambientLightMode
         self.showRemainingTime = store.showRemainingTime
         self.audioBoostEnabled = store.audioBoostEnabled
+        self.dialogueBoostLevel = store.dialogueBoostLevel
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
         self.kidsMode = store.kidsMode
@@ -353,6 +361,12 @@ final class MainViewModel: ObservableObject {
         } catch {
             if syncShiki { showToast("Не удалось синхронизировать профиль") }
         }
+        async let t4 = api.fetchProfileTop4()
+        async let diary = api.fetchProfileDiary()
+        async let moms = api.fetchSavedMoments()
+        profileTop4 = await t4
+        profileDiary = await diary
+        savedMoments = await moms
     }
 
     func updateItemListEntry(_ item: CatalogItem, status: String? = nil, score: Int? = nil, episodes: Int? = nil, note: String? = nil, remove: Bool = false) {
@@ -621,6 +635,14 @@ final class MainViewModel: ObservableObject {
         }
         if curatedCollections.isEmpty && !curatedLoading {
             Task { await loadCuratedCollections(force: false) }
+        }
+        Task {
+            if let fotd = await api.fetchFilmOfTheDay(), fotd.item != nil {
+                filmOfTheDay = fotd
+            }
+        }
+        if profileTop4.isEmpty {
+            Task { profileTop4 = await api.fetchProfileTop4() }
         }
     }
 
@@ -1180,9 +1202,20 @@ final class MainViewModel: ObservableObject {
     }
 
     func toggleAudioBoost() {
-        audioBoostEnabled.toggle()
-        store.audioBoostEnabled = audioBoostEnabled
-        showToast(audioBoostEnabled ? "Усиление диалогов: Вкл" : "Усиление диалогов: Выкл")
+        setDialogueBoostLevel(dialogueBoostLevel > 0 ? 0 : 1)
+    }
+
+    func cycleDialogueBoostLevel() {
+        setDialogueBoostLevel((dialogueBoostLevel + 1) % 3)
+    }
+
+    func setDialogueBoostLevel(_ level: Int) {
+        let clean = min(2, max(0, level))
+        dialogueBoostLevel = clean
+        audioBoostEnabled = clean > 0
+        store.dialogueBoostLevel = clean
+        let label = clean == 2 ? "Речь Макс" : (clean == 1 ? "Речь +" : "Выкл")
+        showToast("Усиление диалогов: \(label)")
     }
 
     func manualMarkShikiEpisode(item: CatalogItem, episodeNum: Int) {
@@ -3834,6 +3867,105 @@ final class MainViewModel: ObservableObject {
                 let res = try await api.fetchRecap(item, season: season, episode: episode)
                 if activeDetailItem?.stableUid == targetUid {
                     detailRecap = res
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - PanderFlix 3.5 Global Pack Actions
+
+    func isInTop4(_ item: CatalogItem) -> Bool {
+        profileTop4.contains { $0.stableUid == item.stableUid }
+    }
+
+    func toggleTop4(_ item: CatalogItem) {
+        Task {
+            do {
+                let updated = try await api.toggleProfileTop4(item: item)
+                profileTop4 = updated
+                let nowIn = updated.contains { $0.stableUid == item.stableUid }
+                showToast(nowIn ? "Закреплено в Топ-4 профиля" : "Убрано из Топ-4")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func addSavedMoment(launch: PlayerLaunch, posSec: Double, note: String, quote: String) {
+        Task {
+            do {
+                let list = try await api.addSavedMoment(
+                    item: launch.item,
+                    episodeNum: launch.episodeNum,
+                    positionSec: posSec,
+                    note: note,
+                    quote: quote
+                )
+                savedMoments = list
+                showToast("Сцена сохранена (\(formatSecondsClock(posSec)))")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func deleteSavedMoment(id: String) {
+        Task {
+            do {
+                let list = try await api.deleteSavedMoment(id: id)
+                savedMoments = list
+                showToast("Момент удалён")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func openSavedMoment(_ moment: SavedMomentItem) {
+        let cat = moment.toCatalogItem()
+        if let pos = moment.position_sec, pos > 3.0 {
+            showToast("Момент на \(formatSecondsClock(pos))")
+        }
+        openDetail(cat)
+    }
+
+    func createGroupMatch(type: String) {
+        groupMatchLoading = true
+        Task {
+            defer { groupMatchLoading = false }
+            do {
+                groupMatchState = try await api.createGroupMatch(type: type)
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func joinOrRefreshGroupMatch(code: String, silent: Bool = false) {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard clean.count >= 4 else { return }
+        if !silent { groupMatchLoading = true }
+        Task {
+            defer { if !silent { groupMatchLoading = false } }
+            do {
+                groupMatchState = try await api.fetchGroupMatchState(code: clean)
+            } catch {
+                if !silent { showToast(error.localizedDescription) }
+            }
+        }
+    }
+
+    func voteGroupMatch(uid: String, liked: Bool) {
+        guard let code = groupMatchState?.code, !code.isEmpty else { return }
+        Task {
+            do {
+                let res = try await api.voteGroupMatch(code: code, uid: uid, liked: liked)
+                let prevMatchCnt = groupMatchState?.matches?.count ?? 0
+                groupMatchState = res
+                if (res.matches?.count ?? 0) > prevMatchCnt {
+                    showToast("Есть совпадение!")
                 }
             } catch {
                 showToast(error.localizedDescription)

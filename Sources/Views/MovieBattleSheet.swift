@@ -62,7 +62,7 @@ struct MovieBattleSheet: View {
     }
 
     private var roundTitle: String {
-        if roundItems.count <= 2 { return "🏆 ФИНАЛ" }
+        if roundItems.count <= 2 { return "ФИНАЛ" }
         if roundItems.count <= 4 { return "Полуфинал" }
         return "1/4 финала"
     }
@@ -185,7 +185,7 @@ struct MovieBattleSheet: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white.opacity(0.35))
-                    roundStepBadge(title: "🏆 ФИНАЛ", step: 2, isGold: true)
+                    roundStepBadge(title: "ФИНАЛ", step: 2, isGold: true)
                 }
 
                 HStack {

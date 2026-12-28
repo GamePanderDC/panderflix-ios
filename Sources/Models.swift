@@ -105,6 +105,8 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var user_score: Int? = nil
     var match_pct: Int? = nil
     var why_match: String? = nil
+    var release_date: String? = nil
+    var airing_today: Bool? = nil
 
     var stableUid: String {
         if let u = uid, !u.isEmpty { return u }
@@ -845,6 +847,8 @@ struct CalendarResponse: Codable, Sendable {
     var tomorrow: [CatalogItem]?
     var yesterday: [CatalogItem]?
     var series_upcoming: [CatalogItem]?
+    var movies_upcoming: [CatalogItem]? = nil
+    var series_on_air: [CatalogItem]? = nil
 }
 
 struct PersonInfo: Codable, Hashable, Sendable {
@@ -2017,12 +2021,27 @@ struct TitleInsightCollection: Codable, Identifiable, Hashable, Sendable {
     var count: Int?
 }
 
+struct TitleSoundtrackItem: Codable, Identifiable, Hashable, Sendable {
+    var title: String?
+    var query: String?
+    var url: String?
+
+    var id: String { "\(title ?? "")_\(url ?? query ?? "")" }
+
+    enum CodingKeys: String, CodingKey {
+        case title, query, url
+    }
+}
+
 struct TitleInsightsResponse: Codable, Hashable, Sendable {
     var ok: Bool?
     var reasons: [String]?
     var badges: [TitleInsightBadge]?
     var articles: [TitleInsightArticle]?
     var collections: [TitleInsightCollection]?
+    var awards: [String]? = nil
+    var soundtrack: [TitleSoundtrackItem]? = nil
+    var filler_episodes: [Int]? = nil
 }
 
 struct RecapBullet: Codable, Identifiable, Hashable, Sendable {
@@ -2065,4 +2084,106 @@ struct RemoteSessionsResponse: Codable, Sendable {
     var ok: Bool?
     var sessions: [RemoteSessionDevice]?
     var handoff: HandoffEntry?
+}
+
+// MARK: - PanderFlix 3.5 Global Pack Models
+
+struct FilmOfTheDayResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var date: String?
+    var laurel: String?
+    var awards: [String]?
+    var item: CatalogItem?
+}
+
+struct GroupMatchResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var code: String?
+    var type: String?
+    var participants: [String]?
+    var deck: [CatalogItem]?
+    var my_votes: [String: Bool]?
+    var matches: [CatalogItem]?
+}
+
+struct ProfileTop4Response: Codable, Sendable {
+    var ok: Bool?
+    var items: [CatalogItem]?
+}
+
+struct DiaryEntry: Codable, Identifiable, Hashable, Sendable {
+    var uid: String?
+    var title: String?
+    var poster: String?
+    var year: FlexString?
+    var type: String?
+    var status: String?
+    var score: Int?
+    var note: String?
+    var ts: Double?
+    var date: String?
+
+    var id: String { "\(uid ?? "")_\(Int(ts ?? 0))_\(date ?? "")" }
+
+    var stableUid: String {
+        if let u = uid, !u.isEmpty { return u }
+        return "\(type ?? "movie"):\((title ?? "").lowercased())"
+    }
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: stableUid,
+            id: stableUid,
+            type: type ?? "movie",
+            title: title,
+            year: year,
+            poster: poster,
+            user_status: status,
+            user_score: score
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case uid, title, poster, year, type, status, score, note, ts, date
+    }
+}
+
+struct ProfileDiaryResponse: Codable, Sendable {
+    var ok: Bool?
+    var entries: [DiaryEntry]?
+}
+
+struct SavedMomentItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var uid: String?
+    var title: String?
+    var poster: String?
+    var backdrop: String?
+    var type: String?
+    var episode_num: Int?
+    var position_sec: Double?
+    var note: String?
+    var quote: String?
+    var created_at: Double?
+
+    var stableUid: String {
+        if let u = uid, !u.isEmpty { return u }
+        return "\(type ?? "movie"):\((title ?? "").lowercased())"
+    }
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: stableUid,
+            id: stableUid,
+            type: type ?? "movie",
+            title: title,
+            poster: poster,
+            backdrop: backdrop
+        )
+    }
+}
+
+struct SavedMomentsResponse: Codable, Sendable {
+    var ok: Bool?
+    var moments: [SavedMomentItem]?
 }

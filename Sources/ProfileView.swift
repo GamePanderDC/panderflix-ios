@@ -61,6 +61,7 @@ struct ProfileView: View {
                     .frame(height: 260)
                 } else {
                     profileHeaderCard
+                    ProfileTop4Card(items: vm.profileTop4)
                     inviteReferralCard
                     communitySocialCard
                     statsStrip
@@ -69,6 +70,10 @@ struct ProfileView: View {
                         statusFilterStrip
                         typeAndSearchControls
                         itemsSection
+                    } else if vm.profileSubTab == "diary" {
+                        ProfileDiarySection(entries: vm.profileDiary)
+                    } else if vm.profileSubTab == "moments" {
+                        ProfileMomentsSection(moments: vm.savedMoments)
                     } else if vm.profileSubTab == "collections" {
                         collectionsSection
                     } else {
@@ -391,6 +396,12 @@ struct ProfileView: View {
             HStack(spacing: 8) {
                 FilterChip(title: "Списки", active: vm.profileSubTab == "lists") {
                     vm.profileSubTab = "lists"
+                }
+                FilterChip(title: "Дневник (\(vm.profileDiary.count))", icon: "book.closed.fill", active: vm.profileSubTab == "diary") {
+                    vm.profileSubTab = "diary"
+                }
+                FilterChip(title: "Моменты (\(vm.savedMoments.count))", icon: "bookmark.fill", active: vm.profileSubTab == "moments") {
+                    vm.profileSubTab = "moments"
                 }
                 FilterChip(title: "Коллекции (\(vm.userCollections.count))", active: vm.profileSubTab == "collections") {
                     vm.profileSubTab = "collections"

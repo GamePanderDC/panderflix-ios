@@ -186,6 +186,20 @@ final class SessionStore {
         set { d.set(newValue, forKey: "pf_audio_boost") }
     }
 
+    var dialogueBoostLevel: Int {
+        get {
+            if d.object(forKey: "pf_dialogue_boost_lvl") == nil {
+                return d.bool(forKey: "pf_audio_boost") ? 1 : 0
+            }
+            return min(2, max(0, d.integer(forKey: "pf_dialogue_boost_lvl")))
+        }
+        set {
+            let clean = min(2, max(0, newValue))
+            d.set(clean, forKey: "pf_dialogue_boost_lvl")
+            d.set(clean > 0, forKey: "pf_audio_boost")
+        }
+    }
+
     var kidsMode: Bool {
         get { d.bool(forKey: "pf_kids_mode") }
         set { d.set(newValue, forKey: "pf_kids_mode") }

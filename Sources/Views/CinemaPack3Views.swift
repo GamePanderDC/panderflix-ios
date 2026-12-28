@@ -710,16 +710,44 @@ struct DetailInsightsCard: View {
     let insights: TitleInsightsResponse
     let onOpenArticle: (TitleInsightArticle) -> Void
     let onOpenCollection: ((TitleInsightCollection) -> Void)?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let reasons = (insights.reasons ?? []).map(pfStripEmojis).filter { !$0.isEmpty }
         let badges = (insights.badges ?? []).filter { !$0.label.isEmpty }
         let articles = insights.articles ?? []
         let collections = insights.collections ?? []
+        let awards = (insights.awards ?? []).map(pfStripEmojis).filter { !$0.isEmpty }
+        let soundtrack = (insights.soundtrack ?? []).filter { !(($0.url ?? "").isEmpty) || !(($0.title ?? "").isEmpty) }
 
-        if !reasons.isEmpty || !badges.isEmpty || !articles.isEmpty || !collections.isEmpty {
+        if !reasons.isEmpty || !badges.isEmpty || !articles.isEmpty || !collections.isEmpty || !awards.isEmpty || !soundtrack.isEmpty {
             LiquidGlassCard(cornerRadius: 20) {
                 VStack(alignment: .leading, spacing: 12) {
+                    if !awards.isEmpty {
+                        let gold = Color(hexString: "#FBBF24")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(awards.prefix(6), id: \.self) { aw in
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "trophy.fill")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(gold)
+                                            .frame(width: 20, height: 20)
+                                            .background(gold.opacity(0.22), in: Circle())
+                                        Text(aw)
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .padding(.leading, 4)
+                                    .padding(.trailing, 10)
+                                    .padding(.vertical, 4)
+                                    .background(gold.opacity(0.14), in: Capsule())
+                                    .overlay(Capsule().stroke(gold.opacity(0.55), lineWidth: 0.9))
+                                }
+                            }
+                        }
+                    }
+
                     if !badges.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
@@ -825,6 +853,54 @@ struct DetailInsightsCard: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if !soundtrack.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(Color(hexString: "#22D3EE"))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color(hexString: "#06B6D4").opacity(0.20), in: Circle())
+                                    .overlay(Circle().stroke(Color(hexString: "#22D3EE").opacity(0.45), lineWidth: 0.9))
+                                Text("Саундтрек и OST")
+                                    .font(.system(size: 14.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(soundtrack.prefix(6)) { tr in
+                                        let trTitle = pfStripEmojis(tr.title ?? tr.query ?? "Саундтрек")
+                                        Button {
+                                            if let rawUrl = tr.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                               !rawUrl.isEmpty,
+                                               let dest = URL(string: rawUrl) {
+                                                openURL(dest)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "headphones")
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundStyle(Color(hexString: "#22D3EE"))
+                                                Text(trTitle.isEmpty ? "OST" : trTitle)
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                                Image(systemName: "arrow.up.right")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(PfColors.textSecondary)
+                                            }
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 7)
+                                            .background(Color(hexString: "#06B6D4").opacity(0.15), in: Capsule())
+                                            .overlay(Capsule().stroke(Color(hexString: "#22D3EE").opacity(0.45), lineWidth: 0.9))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
                         }
                     }
