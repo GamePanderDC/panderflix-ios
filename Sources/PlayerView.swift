@@ -412,6 +412,20 @@ struct PlayerView: View {
     @State private var lastSavedAt: Date = .distantPast
     @State private var activeLaunchSnapshot: PlayerLaunch? = nil
 
+    // InSight AI 2.0 (Frame capture + Cast/Anime + OP/ED & Shazam Music)
+    @State private var insightVideoOutput: AVPlayerItemVideoOutput? = nil
+    @State private var insightMeta: InSightMetaResponse? = nil
+    @State private var insightMetaKey: String = ""
+    @State private var insightInFrame: [InSightCastPerson] = []
+    @State private var insightAnalyzingFrame: Bool = false
+    @State private var insightTrack: InSightTrack? = nil
+    @State private var insightRecognizingMusic: Bool = false
+    @State private var insightMetaTask: Task<Void, Never>? = nil
+    @State private var insightFrameTask: Task<Void, Never>? = nil
+    @State private var insightMusicTask: Task<Void, Never>? = nil
+    @State private var insightLastAnalyzedBucket: Int = -1
+    @State private var selectedInSightPerson: InSightCastPerson? = nil
+
     // Sheets & Resume & Up Next Countdown
     @State private var showMoreSettingsSheet: Bool = false
     @State private var showVoiceoverSheet: Bool = false
@@ -427,7 +441,7 @@ struct PlayerView: View {
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var isAnySheetPresented: Bool {
-        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
+        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet || (selectedInSightPerson != nil)
     }
 
     private var launchSyncKey: String {
@@ -862,6 +876,49 @@ struct PlayerView: View {
         }
         .onChange(of: vm.dialogueBoostLevel) { _ in
             configureAudioSession()
+        }
+        .onChange(of: isPlaying) { playingNow in
+            if playingNow {
+                insightFrameTask?.cancel()
+                insightFrameTask = nil
+                insightAnalyzingFrame = false
+                if !insightRecognizingMusic {
+                    insightMusicTask?.cancel()
+                    insightMusicTask = nil
+                }
+            } else {
+                triggerInSightOnPause()
+            }
+        }
+        .sheet(item: $selectedInSightPerson) { person in
+            InSightPersonCreditsSheet(
+                person: person,
+                onOpenTitle: { targetItem in
+                    selectedInSightPerson = nil
+                    saveCurrentProgress()
+                    vm.closePlayer()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        vm.openDetail(targetItem)
+                    }
+                },
+                onSearchCatalog: { query in
+                    selectedInSightPerson = nil
+                    saveCurrentProgress()
+                    vm.closePlayer()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        vm.selectTab(.search)
+                        Task { await vm.runSearch(query: query) }
+                    }
+                },
+                onDismiss: {
+                    selectedInSightPerson = nil
+                }
+            )
+            .environmentObject(vm)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .modifier(LiquidGlassSheetBackgroundModifier())
+            .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showMoreSettingsSheet) {
             PlayerMoreSettingsSheet(
@@ -1750,77 +1807,200 @@ struct PlayerView: View {
         flashSeekBadge("-10с · субтитры на 15с")
     }
 
-    @ViewBuilder
-    private var pauseInSightStrip: some View {
-        let sameTitle = (vm.activeDetailItem?.stableUid == launch.item.stableUid)
-        let castList = sameTitle ? Array((vm.detailExtras?.cast ?? []).prefix(5)) : []
-        let ostList = sameTitle ? Array((vm.detailInsights?.soundtrack ?? []).prefix(2)) : []
-        let hasMeta = !castList.isEmpty || !ostList.isEmpty || launch.item.numericRating > 0
-        if hasMeta {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "eye.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(Color(hexString: "#38BDF8"))
-                        Text("InSight")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundStyle(.white)
-                        if launch.item.numericRating > 0 {
-                            Text("· \(launch.item.ratingText)")
-                                .font(.system(size: 11, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(Color(hexString: "#FBBF24"))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color(hexString: "#38BDF8").opacity(0.45), lineWidth: 0.9))
+    private func resolvedSeasonForLaunch(_ cur: PlayerLaunch) -> Int? {
+        if cur.mode == "local", cur.localEpisodes.indices.contains(cur.localEpIndex),
+           let s = cur.localEpisodes[cur.localEpIndex].ParentIndexNumber, s > 0 {
+            return s
+        }
+        let hay = "\(cur.subtitle) \(cur.torrentFileName)"
+        if let range = hay.range(of: #"(?i)\bS0*(\d{1,2})\b"#, options: .regularExpression) {
+            let digits = hay[range].filter { $0.isNumber }
+            if let s = Int(digits), s > 0 { return s }
+        }
+        let tp = (cur.item.type ?? "").lowercased()
+        if (tp == "series" || tp == "anime") || (cur.episodeNum ?? 0) > 0 {
+            return 1
+        }
+        return nil
+    }
 
-                    ForEach(castList, id: \.self) { actor in
-                        HStack(spacing: 4) {
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(PfColors.textSecondary)
-                            Text(actor)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5.5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
-                    }
+    private var insightFallbackCast: [InSightCastPerson] {
+        guard vm.activeDetailItem?.stableUid == launch.item.stableUid else { return [] }
+        if let chars = vm.detailExtras?.characters, !chars.isEmpty {
+            return chars.prefix(12).compactMap { ch in
+                let nm = ((ch.actor ?? "").isEmpty ? (ch.character ?? "") : (ch.actor ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !nm.isEmpty else { return nil }
+                let ph = ((ch.photo ?? "").isEmpty ? ch.actor_photo : ch.photo)
+                return InSightCastPerson(name: nm, character: ch.character, photo: ph, is_guest: false, kind: "actor", confidence: nil)
+            }
+        }
+        return (vm.detailExtras?.cast ?? []).prefix(10).map { nm in
+            InSightCastPerson(name: nm, character: nil, photo: nil, is_guest: false, kind: "actor", confidence: nil)
+        }
+    }
 
-                    ForEach(ostList) { tr in
-                        let trName = pfStripEmojis(tr.title ?? tr.query ?? "OST")
-                        Button {
-                            if let uStr = tr.url, let u = URL(string: uStr) {
-                                openURL(u)
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "music.note")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(Color(hexString: "#22D3EE"))
-                                Text(trName.isEmpty ? "OST" : trName)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(Color(hexString: "#06B6D4").opacity(0.24), in: Capsule())
-                            .overlay(Capsule().stroke(Color(hexString: "#22D3EE").opacity(0.55), lineWidth: 0.9))
-                        }
-                        .buttonStyle(.plain)
-                    }
+    private func preloadInSightMeta(for current: PlayerLaunch) {
+        guard current.tvChannel == nil, !current.isOnlineGpuWarming else { return }
+        let season = resolvedSeasonForLaunch(current)
+        let key = "\(current.item.stableUid)|\(season ?? 0)|\(current.episodeNum ?? 0)"
+        if key == insightMetaKey && insightMeta != nil { return }
+        insightMetaKey = key
+        insightMetaTask?.cancel()
+        let shikiOverride = resolvedShikiIdForLaunch
+        insightMetaTask = Task {
+            let res = await vm.api.fetchInSightMeta(
+                item: current.item,
+                season: season,
+                episode: current.episodeNum,
+                shikiIdOverride: shikiOverride
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if insightMetaKey == key {
+                    insightMeta = res
                 }
             }
-            .transition(.opacity)
         }
+    }
+
+    private func triggerInSightOnPause() {
+        let current = vm.playerLaunch ?? launch
+        guard current.tvChannel == nil,
+              !current.isOnlineGpuWarming,
+              !isBuffering,
+              globalPosSec >= 0.8 else {
+            return
+        }
+        preloadInSightMeta(for: current)
+
+        let bucket = Int(globalPosSec / 2.0)
+        if bucket == insightLastAnalyzedBucket && (!insightInFrame.isEmpty || insightTrack != nil) {
+            return
+        }
+        insightLastAnalyzedBucket = bucket
+
+        let season = resolvedSeasonForLaunch(current)
+        let posSnapshot = globalPosSec
+        let segsSnapshot = vm.playerSkipSegments.isEmpty ? current.initialSkipSegments : vm.playerSkipSegments
+        let shikiOverride = resolvedShikiIdForLaunch
+        let castSnapshot = (insightMeta?.cast?.isEmpty == false) ? (insightMeta?.cast ?? []) : insightFallbackCast
+        let vo = insightVideoOutput
+
+        // (a) Instant 0ms Anime OP/ED or cached Shazam track lookup
+        insightMusicTask?.cancel()
+        insightMusicTask = Task {
+            let res = await vm.api.recognizeInSightMusic(
+                launch: current,
+                season: season,
+                posSec: posSnapshot,
+                skipSegments: segsSnapshot,
+                shikiIdOverride: shikiOverride,
+                forceShazam: false
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard !isPlaying else { return }
+                if res?.found == true, let tr = res?.track {
+                    insightTrack = tr
+                } else {
+                    insightTrack = nil
+                }
+            }
+        }
+
+        // (b) Live frame capture + actor/anime character recognition
+        insightFrameTask?.cancel()
+        insightAnalyzingFrame = true
+        insightFrameTask = Task {
+            let frameB64 = await InSightFrameCapturer.captureCurrentFrameJpegBase64(
+                player: player,
+                videoOutput: vo
+            )
+            guard !Task.isCancelled else {
+                await MainActor.run { insightAnalyzingFrame = false }
+                return
+            }
+            guard let b64 = frameB64, !b64.isEmpty else {
+                await MainActor.run { insightAnalyzingFrame = false }
+                return
+            }
+            let res = await vm.api.analyzeInSightFrame(
+                frameBase64: b64,
+                launch: current,
+                season: season,
+                cast: castSnapshot,
+                shikiIdOverride: shikiOverride
+            )
+            guard !Task.isCancelled else {
+                await MainActor.run { insightAnalyzingFrame = false }
+                return
+            }
+            await MainActor.run {
+                insightAnalyzingFrame = false
+                guard !isPlaying else { return }
+                if let matches = res?.in_frame {
+                    insightInFrame = matches
+                }
+            }
+        }
+    }
+
+    private func triggerInSightShazam() {
+        let current = vm.playerLaunch ?? launch
+        guard !insightRecognizingMusic else { return }
+        let season = resolvedSeasonForLaunch(current)
+        let posSnapshot = globalPosSec
+        let segsSnapshot = vm.playerSkipSegments.isEmpty ? current.initialSkipSegments : vm.playerSkipSegments
+        let shikiOverride = resolvedShikiIdForLaunch
+
+        insightMusicTask?.cancel()
+        insightRecognizingMusic = true
+        insightMusicTask = Task {
+            let res = await vm.api.recognizeInSightMusic(
+                launch: current,
+                season: season,
+                posSec: posSnapshot,
+                skipSegments: segsSnapshot,
+                shikiIdOverride: shikiOverride,
+                forceShazam: true
+            )
+            guard !Task.isCancelled else {
+                await MainActor.run { insightRecognizingMusic = false }
+                return
+            }
+            await MainActor.run {
+                insightRecognizingMusic = false
+                if res?.found == true, let tr = res?.track {
+                    insightTrack = tr
+                } else {
+                    vm.showToast("Трек на этом фрагменте не распознан")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pauseInSightStrip: some View {
+        let castList = (insightMeta?.cast?.isEmpty == false) ? (insightMeta?.cast ?? []) : insightFallbackCast
+        InSightPauseStripView(
+            ratingText: launch.item.ratingText,
+            numericRating: launch.item.numericRating,
+            inFramePeople: insightInFrame,
+            castPeople: castList,
+            analyzingFrame: insightAnalyzingFrame,
+            recognizedTrack: insightTrack,
+            recognizingMusic: insightRecognizingMusic,
+            api: vm.api,
+            onSelectPerson: { person in
+                selectedInSightPerson = person
+            },
+            onRecognizeMusic: {
+                triggerInSightShazam()
+            },
+            onOpenTrackUrl: { url in
+                openURL(url)
+            }
+        )
     }
 
     // MARK: - Player Lifecycle & Seeking
@@ -2109,7 +2289,11 @@ struct PlayerView: View {
         playerErrorText = nil
         if !sameEpisode {
             autoSkippedSegments.removeAll()
+            insightInFrame = []
+            insightTrack = nil
+            insightLastAnalyzedBucket = -1
         }
+        preloadInSightMeta(for: current)
         clockHost.clock.localPosSec = 0.0
         clockHost.clock.bufferedEndSec = 0.0
         clockHost.clock.itemDurationSec = (current.mode == "torrent" || current.isOnlineGpu) ? 0.0 : current.durationSec
@@ -2166,6 +2350,9 @@ struct PlayerView: View {
         playerItem.preferredForwardBufferDuration = 35.0
         playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         playerItem.preferredPeakBitRate = 0
+        let vo = InSightFrameCapturer.makeVideoOutput()
+        playerItem.add(vo)
+        insightVideoOutput = vo
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: playerItem)
 
@@ -2431,9 +2618,21 @@ struct PlayerView: View {
         pendingRemoteSeekTarget = nil
         subPollTask?.cancel()
         subPollTask = nil
+        insightFrameTask?.cancel()
+        insightFrameTask = nil
+        insightMusicTask?.cancel()
+        insightMusicTask = nil
+        insightAnalyzingFrame = false
+        insightRecognizingMusic = false
+        if let vo = insightVideoOutput {
+            player.currentItem?.remove(vo)
+            insightVideoOutput = nil
+        }
     }
 
     private func cleanupPlayer() {
+        insightMetaTask?.cancel()
+        insightMetaTask = nil
         cancelUpNextCountdown(dismissed: false)
         cleanupObserversOnly()
         removeSystemObservers()

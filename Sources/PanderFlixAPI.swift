@@ -1336,4 +1336,95 @@ final class PanderFlixAPI {
         ])
         return res.moments ?? []
     }
+
+    // MARK: - InSight AI 2.0 APIs
+
+    func fetchInSightMeta(
+        item: CatalogItem,
+        season: Int?,
+        episode: Int?,
+        shikiIdOverride: String? = nil
+    ) async -> InSightMetaResponse? {
+        let effShiki = (shikiIdOverride?.isEmpty == false ? shikiIdOverride! : item.shikiIdText)
+        var parts: [String] = [
+            "uid=\(enc(item.stableUid))",
+            "type=\(enc(item.type ?? "movie"))",
+            "title=\(enc(item.displayTitle))",
+        ]
+        if let orig = item.original_title, !orig.isEmpty {
+            parts.append("orig=\(enc(orig))")
+        }
+        if let s = season, s > 0 {
+            parts.append("season=\(s)")
+        }
+        if let e = episode, e > 0 {
+            parts.append("episode=\(e)")
+        }
+        if !item.tmdbIdText.isEmpty {
+            parts.append("tmdb_id=\(enc(item.tmdbIdText))")
+        }
+        if !effShiki.isEmpty {
+            parts.append("shiki_id=\(enc(effShiki))")
+        }
+        return try? await request("/pf-cinema/api/insight/meta?\(parts.joined(separator: "&"))")
+    }
+
+    func recognizeInSightMusic(
+        launch: PlayerLaunch,
+        season: Int?,
+        posSec: Double,
+        skipSegments: [SkipSegment],
+        shikiIdOverride: String? = nil,
+        forceShazam: Bool = false
+    ) async -> InSightMusicResponse? {
+        let item = launch.item
+        let effShiki = (shikiIdOverride?.isEmpty == false ? shikiIdOverride! : item.shikiIdText)
+        let segsPayload: [[String: Any]] = skipSegments.map { seg in
+            [
+                "start": seg.start,
+                "end": seg.end,
+                "type": seg.type,
+            ]
+        }
+        var body: [String: Any] = [
+            "uid": item.stableUid,
+            "type": item.type ?? "movie",
+            "pos_sec": max(0.0, posSec),
+            "seek_offset": max(0.0, launch.seekOffsetSec),
+            "sid": launch.sessionId,
+            "stream_url": launch.streamUrl,
+            "shiki_id": effShiki,
+            "title": item.displayTitle,
+            "orig": item.original_title ?? "",
+            "skip_segments": segsPayload,
+            "force_shazam": forceShazam,
+        ]
+        if let s = season, s > 0 { body["season"] = s }
+        if let e = launch.episodeNum, e > 0 { body["episode"] = e }
+        return try? await request("/pf-cinema/api/insight/music", method: "POST", jsonBody: body)
+    }
+
+    func analyzeInSightFrame(
+        frameBase64: String,
+        launch: PlayerLaunch,
+        season: Int?,
+        cast: [InSightCastPerson],
+        shikiIdOverride: String? = nil
+    ) async -> InSightFrameResponse? {
+        let item = launch.item
+        let effShiki = (shikiIdOverride?.isEmpty == false ? shikiIdOverride! : item.shikiIdText)
+        var body: [String: Any] = [
+            "frame_b64": frameBase64,
+            "uid": item.stableUid,
+            "type": item.type ?? "movie",
+            "tmdb_id": item.tmdbIdText,
+            "shiki_id": effShiki,
+            "title": item.displayTitle,
+            "orig": item.original_title ?? "",
+            "cast": Array(cast.prefix(30)).map { $0.toJsonDict() },
+        ]
+        if let s = season, s > 0 { body["season"] = s }
+        if let e = launch.episodeNum, e > 0 { body["episode"] = e }
+        return try? await request("/pf-cinema/api/insight/frame", method: "POST", jsonBody: body)
+    }
 }

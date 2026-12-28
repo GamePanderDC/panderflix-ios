@@ -2187,3 +2187,69 @@ struct SavedMomentsResponse: Codable, Sendable {
     var ok: Bool?
     var moments: [SavedMomentItem]?
 }
+
+// MARK: - InSight AI 2.0 (Live Frame Actor/Anime Recognition + OP/ED & Shazam Music)
+
+struct InSightCastPerson: Codable, Identifiable, Hashable, Sendable {
+    var name: String
+    var character: String?
+    var photo: String?
+    var is_guest: Bool?
+    var kind: String?
+    var confidence: Int?
+
+    var id: String {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let c = (character ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(n)|\(c)"
+    }
+
+    func toJsonDict() -> [String: Any] {
+        var d: [String: Any] = ["name": name]
+        if let ch = character, !ch.isEmpty { d["character"] = ch }
+        if let ph = photo, !ph.isEmpty { d["photo"] = ph }
+        if let g = is_guest { d["is_guest"] = g }
+        if let k = kind, !k.isEmpty { d["kind"] = k }
+        return d
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, character, photo, is_guest, kind, confidence
+    }
+}
+
+struct InSightTrack: Codable, Hashable, Sendable {
+    var title: String?
+    var artist: String?
+    var album: String?
+    var cover: String?
+    var label: String?
+    var source: String?
+    var yandex_url: String?
+}
+
+struct InSightThemes: Codable, Hashable, Sendable {
+    var openings: [String]?
+    var endings: [String]?
+}
+
+struct InSightMetaResponse: Codable, Sendable {
+    var ok: Bool?
+    var vision_online: Bool?
+    var cast: [InSightCastPerson]?
+    var themes: InSightThemes?
+}
+
+struct InSightMusicResponse: Codable, Sendable {
+    var ok: Bool?
+    var found: Bool?
+    var track: InSightTrack?
+    var elapsed_ms: Int?
+}
+
+struct InSightFrameResponse: Codable, Sendable {
+    var ok: Bool?
+    var in_frame: [InSightCastPerson]?
+    var engine: String?
+    var elapsed_ms: Int?
+}
