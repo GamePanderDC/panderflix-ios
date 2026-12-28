@@ -855,6 +855,32 @@ struct PersonInfo: Codable, Hashable, Sendable {
     var name: String
     var photo: String?
     var bio: String?
+    var seiyu: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case name, photo, bio, seiyu
+    }
+
+    init(name: String, photo: String? = nil, bio: String? = nil, seiyu: String? = nil) {
+        self.name = name
+        self.photo = photo
+        self.bio = bio
+        self.seiyu = seiyu
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.photo = try? c.decodeIfPresent(String.self, forKey: .photo)
+        self.bio = try? c.decodeIfPresent(String.self, forKey: .bio)
+        if let s = try? c.decodeIfPresent(String.self, forKey: .seiyu), !s.isEmpty {
+            self.seiyu = s
+        } else if let arr = try? c.decodeIfPresent([String].self, forKey: .seiyu), !arr.isEmpty {
+            self.seiyu = arr.joined(separator: ", ")
+        } else {
+            self.seiyu = nil
+        }
+    }
 }
 
 struct PersonCreditsResponse: Codable, Identifiable, Sendable {
@@ -2197,11 +2223,13 @@ struct InSightCastPerson: Codable, Identifiable, Hashable, Sendable {
     var is_guest: Bool?
     var kind: String?
     var confidence: Int?
+    var char_id: String? = nil
 
     var id: String {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let c = (character ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(n)|\(c)"
+        let cid = (char_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(n)|\(c)|\(cid)"
     }
 
     func toJsonDict() -> [String: Any] {
@@ -2210,11 +2238,12 @@ struct InSightCastPerson: Codable, Identifiable, Hashable, Sendable {
         if let ph = photo, !ph.isEmpty { d["photo"] = ph }
         if let g = is_guest { d["is_guest"] = g }
         if let k = kind, !k.isEmpty { d["kind"] = k }
+        if let cid = char_id, !cid.isEmpty { d["char_id"] = cid }
         return d
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, character, photo, is_guest, kind, confidence
+        case name, character, photo, is_guest, kind, confidence, char_id
     }
 }
 

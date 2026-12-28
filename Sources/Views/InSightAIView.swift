@@ -493,6 +493,12 @@ struct InSightPersonCreditsSheet: View {
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(PfColors.accent)
                                 }
+                                if let seiyu = credits?.person?.seiyu, !seiyu.isEmpty {
+                                    Text("Сэйю: \(seiyu)")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(Color(hexString: "#A78BFA"))
+                                        .lineLimit(2)
+                                }
                                 HStack(spacing: 6) {
                                     if let conf = person.confidence, conf > 0 {
                                         Text("В кадре · \(conf)%")
@@ -532,7 +538,7 @@ struct InSightPersonCreditsSheet: View {
                             }
                             .frame(height: 140)
                         } else if let items = credits?.items, !items.isEmpty {
-                            Text("Фильмография (\(items.count))")
+                            Text(person.kind == "anime" ? "Аниме с персонажем (\(items.count))" : "Фильмография (\(items.count))")
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 16)
@@ -578,7 +584,12 @@ struct InSightPersonCreditsSheet: View {
         }
         .task {
             loading = true
-            let res = try? await vm.api.fetchPersonCredits(name: person.name, role: "cast")
+            let apiRole = (person.kind == "anime") ? "anime_character" : "cast"
+            let res = try? await vm.api.fetchPersonCredits(
+                name: person.name,
+                role: apiRole,
+                charId: person.char_id
+            )
             credits = res
             loading = false
         }

@@ -179,8 +179,12 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/calendar")
     }
 
-    func fetchPersonCredits(name: String, role: String = "cast") async throws -> PersonCreditsResponse {
-        try await request("/pf-cinema/api/person-credits?name=\(enc(name))&role=\(enc(role))")
+    func fetchPersonCredits(name: String, role: String = "cast", charId: String? = nil) async throws -> PersonCreditsResponse {
+        var path = "/pf-cinema/api/person-credits?name=\(enc(name))&role=\(enc(role))"
+        if let cid = charId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            path += "&char_id=\(enc(cid))"
+        }
+        return try await request(path)
     }
 
     func saveTitleSourcePref(uid: String, mode: String, voice: String = "", studio: String = "") async {

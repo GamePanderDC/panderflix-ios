@@ -379,14 +379,10 @@ struct HomeView: View {
     @State private var heroIndex: Int = 0
 
     var body: some View {
-        ScrollViewReader { scrollProxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    Color.clear
-                        .frame(height: 0)
-                        .id("homeTopAnchor")
-                    // Header
-                    HStack(spacing: 5) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                // Header
+                HStack(spacing: 5) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PanderFlix")
                             .font(.system(size: 21.5, weight: .heavy))
@@ -888,12 +884,10 @@ struct HomeView: View {
                 } else if vm.homeCategoryTab == "tv_live" {
                     let qLow = tvQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     let tvList = vm.liveTvChannels.filter { ch in
-                        let pTxt = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")"
-                        let isMovieNow = pTxt.range(of: "фильм|кино|боевик|комед|драм|трилл|фантаст|ужас|детектив|сериал", options: [.regularExpression, .caseInsensitive]) != nil
                         return (!vm.kidsMode || vm.isChannelKidsSafe(ch)) &&
                             (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
                             (!vm.liveTvDvrOnly || (ch.dvr ?? false)) &&
-                            (!vm.liveTvMovieNowOnly || isMovieNow) &&
+                            (!vm.liveTvMovieNowOnly || pfIsMovieChannel(ch)) &&
                             (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
                             (qLow.isEmpty || ch.name.lowercased().contains(qLow) || (ch.number ?? "").contains(qLow))
                     }
@@ -901,33 +895,53 @@ struct HomeView: View {
                     let visibleTvList = Array(tvList.prefix(tvVisibleLimit))
 
                     VStack(alignment: .leading, spacing: 12) {
-                        // Row 1: Clean Title + Channel Count + Gear + Refresh
+                        // Row 1: Back to Home + Title + Channel Count + Gear + Refresh
                         HStack(spacing: 8) {
+                            Button {
+                                vm.switchHomeCategory(tab: "all")
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                    Text("Главная")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6.5)
+                                .background(Color(hexString: "#10192D").opacity(0.92), in: Capsule())
+                                .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 0.9))
+                            }
+                            .buttonStyle(.plain)
+
                             Text("ТВ-каналы и EPG")
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                             if !tvList.isEmpty {
                                 Text("\(tvList.count)")
-                                    .font(.system(size: 11.5, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .monospacedDigit()
                                     .foregroundStyle(PfColors.accent)
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, 7.5)
                                     .padding(.vertical, 3)
                                     .background(PfColors.accent.opacity(0.18), in: Capsule())
                                     .overlay(Capsule().stroke(PfColors.accent.opacity(0.45), lineWidth: 0.8))
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            Spacer(minLength: 6)
+                            Spacer(minLength: 4)
                             Button {
                                 tvM3uDraft = vm.liveTvCustomM3u
                                 tvEpgDraft = vm.liveTvCustomEpg
                                 showTvCfgSheet = true
                             } label: {
                                 Image(systemName: "gearshape.fill")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
-                                    .background(.ultraThinMaterial, in: Circle())
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(hexString: "#10192D").opacity(0.92), in: Circle())
                                     .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
                             }
                             .buttonStyle(.plain)
@@ -935,10 +949,10 @@ struct HomeView: View {
                                 Task { await vm.loadLiveTv(force: true) }
                             } label: {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(PfColors.accent)
-                                    .frame(width: 34, height: 34)
-                                    .background(.ultraThinMaterial, in: Circle())
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(hexString: "#10192D").opacity(0.92), in: Circle())
                                     .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 0.8))
                             }
                             .buttonStyle(.plain)
@@ -996,8 +1010,8 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PfColors.glassBorder, lineWidth: 1))
+                        .background(Color(hexString: "#10192D").opacity(0.94), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
                         .padding(.horizontal, 16)
 
                         if vm.liveTvLoading && vm.liveTvChannels.isEmpty {
@@ -1018,175 +1032,14 @@ struct HomeView: View {
                                 .padding(.horizontal, 16)
                             }
                             LazyVStack(spacing: 12) {
-                                ForEach(visibleTvList) { ch in
-                                    LiquidGlassCard(cornerRadius: 18) {
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            Button {
-                                                vm.playLiveTvChannel(ch)
-                                            } label: {
-                                                VStack(alignment: .leading, spacing: 9) {
-                                                    HStack(spacing: 10) {
-                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 160) {
-                                                            AsyncImage(url: lu) { img in
-                                                                img.resizable().scaledToFit()
-                                                            } placeholder: { Color.white.opacity(0.12) }
-                                                            .frame(width: 48, height: 32)
-                                                            .padding(2)
-                                                            .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
-                                                        }
-                                                        VStack(alignment: .leading, spacing: 1) {
-                                                            HStack(spacing: 5) {
-                                                                if let num = ch.number, !num.isEmpty {
-                                                                    Text(num)
-                                                                        .font(.system(size: 11, weight: .bold))
-                                                                        .monospacedDigit()
-                                                                        .foregroundStyle(PfColors.textSecondary)
-                                                                }
-                                                                HStack(spacing: 3) {
-                                                                    Circle()
-                                                                        .fill(Color(hexString: "#FF453A"))
-                                                                        .frame(width: 5, height: 5)
-                                                                    Text("LIVE")
-                                                                        .font(.system(size: 9, weight: .heavy))
-                                                                        .foregroundStyle(Color(hexString: "#FCA5A5"))
-                                                                }
-                                                                .padding(.horizontal, 5.5)
-                                                                .padding(.vertical, 1.5)
-                                                                .background(Color(hexString: "#EF4444").opacity(0.20), in: Capsule())
-                                                                .overlay(Capsule().stroke(Color(hexString: "#EF4444").opacity(0.45), lineWidth: 0.7))
-                                                            }
-                                                            Text(ch.name)
-                                                                .font(.system(size: 15.5, weight: .bold))
-                                                                .foregroundStyle(.white)
-                                                                .lineLimit(1)
-                                                        }
-                                                        Spacer()
-                                                        if ch.dvr ?? false {
-                                                            Label("Архив", systemImage: "clock.arrow.circlepath")
-                                                                .font(.system(size: 10, weight: .bold))
-                                                                .foregroundStyle(Color(hexString: "#93C5FD"))
-                                                                .padding(.horizontal, 6)
-                                                                .padding(.vertical, 3)
-                                                                .background(PfColors.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
-                                                        }
-                                                        Button {
-                                                            vm.toggleLiveTvFav(chId: ch.id)
-                                                        } label: {
-                                                            Image(systemName: (ch.is_favorite ?? false) ? "star.fill" : "star")
-                                                                .foregroundStyle((ch.is_favorite ?? false) ? .yellow : PfColors.textSecondary)
-                                                        }
-                                                        .buttonStyle(.plain)
-                                                    }
-
-                                                    if let pNow = ch.program_now {
-                                                        ZStack(alignment: .bottomLeading) {
-                                                            Group {
-                                                                if let th = pNow.thumb, !th.isEmpty, let tu = vm.api.resolveImageUrl(th, width: 640) {
-                                                                    AsyncImage(url: tu) { img in
-                                                                        img.resizable().scaledToFill()
-                                                                    } placeholder: {
-                                                                        Color(hexString: "#0F172A")
-                                                                    }
-                                                                } else {
-                                                                    ZStack {
-                                                                        LinearGradient(colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                                                        if let lg = ch.logo, !lg.isEmpty, let lu = vm.api.resolveImageUrl(lg, width: 160) {
-                                                                            AsyncImage(url: lu) { img in
-                                                                                img.resizable().scaledToFit()
-                                                                            } placeholder: { EmptyView() }
-                                                                            .frame(width: 82, height: 52)
-                                                                            .opacity(0.35)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            .frame(maxWidth: .infinity)
-                                                            .frame(height: 170)
-                                                            .clipped()
-                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                                                            Image(systemName: "play.fill")
-                                                                .font(.system(size: 16))
-                                                                .foregroundStyle(.white)
-                                                                .frame(width: 42, height: 42)
-                                                                .background(Color.black.opacity(0.6), in: Circle())
-                                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                                                            VStack(alignment: .leading, spacing: 6) {
-                                                                let locStart = pfTvLocalHm(pNow.start_ts, fallback: pNow.start)
-                                                                let locStop = pfTvLocalHm(pNow.stop_ts, fallback: pNow.stop)
-                                                                let timeLabel = (!locStart.isEmpty && !locStop.isEmpty) ? "\(locStart) – \(locStop)" : locStart
-                                                                if !timeLabel.isEmpty {
-                                                                    Text(timeLabel)
-                                                                        .font(.system(size: 11, weight: .bold))
-                                                                        .monospacedDigit()
-                                                                        .foregroundStyle(.white)
-                                                                        .padding(.horizontal, 7)
-                                                                        .padding(.vertical, 2.5)
-                                                                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
-                                                                        .padding(.leading, 8)
-                                                                }
-                                                                let liveProg: Double = {
-                                                                    if let st = pNow.start_ts, let sp = pNow.stop_ts, st > 0, sp > st {
-                                                                        let nowS = Int64(Date().timeIntervalSince1970)
-                                                                        return min(1.0, max(0.0, Double(nowS - st) / Double(max(60, sp - st))))
-                                                                    }
-                                                                    return min(1.0, max(0.0, pNow.progress ?? 0.0))
-                                                                }()
-                                                                ProgressView(value: liveProg)
-                                                                    .tint(PfColors.accent)
-                                                            }
-                                                        }
-                                                        Text(pNow.title ?? "")
-                                                            .font(.system(size: 14.5, weight: .bold))
-                                                            .foregroundStyle(.white)
-                                                            .lineLimit(1)
-                                                        if let pNxt = ch.program_next {
-                                                            let dynRem: Int? = {
-                                                                if let sp = pNow.stop_ts, sp > 0 {
-                                                                    let r = Int((sp - Int64(Date().timeIntervalSince1970)) / 60)
-                                                                    if r >= 0 { return r }
-                                                                }
-                                                                return pNow.remain_min
-                                                            }()
-                                                            let remStr = dynRem.map { " · Через \($0) мин" } ?? ""
-                                                            Text("\(pfTvLocalHm(pNxt.start_ts, fallback: pNxt.start))\(remStr)")
-                                                                .font(.system(size: 12))
-                                                                .monospacedDigit()
-                                                                .foregroundStyle(PfColors.textSecondary)
-                                                            Text(pNxt.title ?? "")
-                                                                .font(.system(size: 12.5))
-                                                                .foregroundStyle(.white.opacity(0.84))
-                                                                .lineLimit(1)
-                                                        }
-                                                    } else {
-                                                        Text("Прямой эфир HLS")
-                                                            .font(.system(size: 12))
-                                                            .foregroundStyle(PfColors.textSecondary)
-                                                    }
-                                                }
-                                            }
-                                            .buttonStyle(.plain)
-
-                                            Divider().background(Color.white.opacity(0.12))
-                                            Button {
-                                                vm.openLiveTvEpg(ch)
-                                            } label: {
-                                                HStack {
-                                                    Text("Программа передач")
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                        .foregroundStyle(.white.opacity(0.9))
-                                                    Spacer()
-                                                    Image(systemName: "chevron.right")
-                                                        .font(.system(size: 12, weight: .bold))
-                                                        .foregroundStyle(PfColors.textSecondary)
-                                                }
-                                                .padding(.vertical, 2)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .padding(13)
-                                    }
+                                ForEach(visibleTvList, id: \.id) { ch in
+                                    LiveTvChannelCardView(
+                                        ch: ch,
+                                        api: vm.api,
+                                        onPlay: { vm.playLiveTvChannel(ch) },
+                                        onToggleFav: { vm.toggleLiveTvFav(chId: ch.id) },
+                                        onOpenEpg: { vm.openLiveTvEpg(ch) }
+                                    )
                                 }
                                 if tvList.count > tvVisibleLimit {
                                     let remain = tvList.count - tvVisibleLimit
@@ -1205,7 +1058,7 @@ struct HomeView: View {
                                         }
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 13)
-                                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .background(Color(hexString: "#10192D").opacity(0.94), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                                 .stroke(PfColors.accent.opacity(0.45), lineWidth: 1)
@@ -1215,6 +1068,7 @@ struct HomeView: View {
                                     .padding(.top, 4)
                                 }
                             }
+                            .transaction { $0.animation = nil }
                             .padding(.horizontal, 16)
                         }
                     }
@@ -1345,24 +1199,21 @@ struct HomeView: View {
                 }
             }
             .padding(.bottom, 128)
-            }
-            .refreshable {
-                await vm.refreshHome()
-            }
-            .onChange(of: vm.homeCategoryTab) { newTab in
-                if newTab == "tv_live" {
-                    tvVisibleLimit = 40
-                }
-                withAnimation(Animation.easeOut(duration: 0.22)) {
-                    scrollProxy.scrollTo("homeTopAnchor", anchor: .top)
-                }
-            }
-            .onChange(of: tvQuery) { _ in tvVisibleLimit = 40 }
-            .onChange(of: vm.liveTvGroup) { _ in tvVisibleLimit = 40 }
-            .onChange(of: vm.liveTvDvrOnly) { _ in tvVisibleLimit = 40 }
-            .onChange(of: vm.liveTvMovieNowOnly) { _ in tvVisibleLimit = 40 }
-            .onChange(of: vm.liveTvFavOnly) { _ in tvVisibleLimit = 40 }
         }
+        .id(vm.homeCategoryTab)
+        .refreshable {
+            await vm.refreshHome()
+        }
+        .onChange(of: vm.homeCategoryTab) { newTab in
+            if newTab == "tv_live" {
+                tvVisibleLimit = 40
+            }
+        }
+        .onChange(of: tvQuery) { _ in tvVisibleLimit = 40 }
+        .onChange(of: vm.liveTvGroup) { _ in tvVisibleLimit = 40 }
+        .onChange(of: vm.liveTvDvrOnly) { _ in tvVisibleLimit = 40 }
+        .onChange(of: vm.liveTvMovieNowOnly) { _ in tvVisibleLimit = 40 }
+        .onChange(of: vm.liveTvFavOnly) { _ in tvVisibleLimit = 40 }
         .sheet(isPresented: $showProfileSheet) {
             ProfilePrefsSheet()
                 .environmentObject(vm)
@@ -1458,6 +1309,218 @@ struct HomeView: View {
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
+    }
+}
+
+private let pfTvMovieKeywords: [String] = [
+    "фильм", "кино", "боевик", "комед", "драм", "трилл", "фантаст", "ужас", "детектив", "сериал"
+]
+
+private func pfIsMovieChannel(_ ch: LiveTvChannel) -> Bool {
+    let hay = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")".lowercased()
+    for kw in pfTvMovieKeywords {
+        if hay.contains(kw) { return true }
+    }
+    return false
+}
+
+private struct LiveTvChannelCardView: View {
+    let ch: LiveTvChannel
+    let api: PanderFlixAPI
+    let onPlay: () -> Void
+    let onToggleFav: () -> Void
+    let onOpenEpg: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onPlay) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 10) {
+                        if let lg = ch.logo, !lg.isEmpty, let lu = api.resolveImageUrl(lg, width: 160) {
+                            AsyncImage(url: lu) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFit()
+                                } else {
+                                    Color.white.opacity(0.12)
+                                }
+                            }
+                            .frame(width: 48, height: 32)
+                            .padding(2)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 5) {
+                                if let num = ch.number, !num.isEmpty {
+                                    Text(num)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(PfColors.textSecondary)
+                                }
+                                HStack(spacing: 3) {
+                                    Circle()
+                                        .fill(Color(hexString: "#FF453A"))
+                                        .frame(width: 5, height: 5)
+                                    Text("LIVE")
+                                        .font(.system(size: 9, weight: .heavy))
+                                        .foregroundStyle(Color(hexString: "#FCA5A5"))
+                                }
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Color(hexString: "#EF4444").opacity(0.20), in: Capsule())
+                                .overlay(Capsule().stroke(Color(hexString: "#EF4444").opacity(0.45), lineWidth: 0.7))
+                            }
+                            Text(ch.name)
+                                .font(.system(size: 15.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        if ch.dvr ?? false {
+                            Label("Архив", systemImage: "clock.arrow.circlepath")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color(hexString: "#93C5FD"))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(PfColors.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Button(action: onToggleFav) {
+                            Image(systemName: (ch.is_favorite ?? false) ? "star.fill" : "star")
+                                .foregroundStyle((ch.is_favorite ?? false) ? .yellow : PfColors.textSecondary)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let pNow = ch.program_now {
+                        ZStack(alignment: .bottomLeading) {
+                            ZStack {
+                                Color(hexString: "#0F172A")
+                                if let th = pNow.thumb, !th.isEmpty, let tu = api.resolveImageUrl(th, width: 640) {
+                                    AsyncImage(url: tu) { phase in
+                                        if case .success(let img) = phase {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            Color(hexString: "#0F172A")
+                                        }
+                                    }
+                                } else {
+                                    LinearGradient(
+                                        colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    if let lg = ch.logo, !lg.isEmpty, let lu = api.resolveImageUrl(lg, width: 160) {
+                                        AsyncImage(url: lu) { phase in
+                                            if case .success(let img) = phase {
+                                                img.resizable().scaledToFit()
+                                            }
+                                        }
+                                        .frame(width: 82, height: 52)
+                                        .opacity(0.35)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 170)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.black.opacity(0.6), in: Circle())
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                let locStart = pfTvLocalHm(pNow.start_ts, fallback: pNow.start)
+                                let locStop = pfTvLocalHm(pNow.stop_ts, fallback: pNow.stop)
+                                let timeLabel = (!locStart.isEmpty && !locStop.isEmpty) ? "\(locStart) – \(locStop)" : locStart
+                                if !timeLabel.isEmpty {
+                                    Text(timeLabel)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .padding(.leading, 8)
+                                }
+                                let liveProg: Double = {
+                                    if let st = pNow.start_ts, let sp = pNow.stop_ts, st > 0, sp > st {
+                                        let nowS = Int64(Date().timeIntervalSince1970)
+                                        return min(1.0, max(0.0, Double(nowS - st) / Double(max(60, sp - st))))
+                                    }
+                                    return min(1.0, max(0.0, pNow.progress ?? 0.0))
+                                }()
+                                ProgressView(value: liveProg)
+                                    .tint(PfColors.accent)
+                            }
+                        }
+                        .frame(height: 170)
+
+                        Text(pNow.title ?? "")
+                            .font(.system(size: 14.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let pNxt = ch.program_next {
+                            let dynRem: Int? = {
+                                if let sp = pNow.stop_ts, sp > 0 {
+                                    let r = Int((sp - Int64(Date().timeIntervalSince1970)) / 60)
+                                    if r >= 0 { return r }
+                                }
+                                return pNow.remain_min
+                            }()
+                            let remStr = dynRem.map { " · Через \($0) мин" } ?? ""
+                            Text("\(pfTvLocalHm(pNxt.start_ts, fallback: pNxt.start))\(remStr)")
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                                .foregroundStyle(PfColors.textSecondary)
+                            Text(pNxt.title ?? "")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.white.opacity(0.84))
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text("Прямой эфир HLS")
+                            .font(.system(size: 12))
+                            .foregroundStyle(PfColors.textSecondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Divider().background(Color.white.opacity(0.12))
+            Button(action: onOpenEpg) {
+                HStack {
+                    Text("Программа передач")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(PfColors.textSecondary)
+                }
+                .padding(.vertical, 2)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(13)
+        .background {
+            ZStack {
+                shape.fill(Color(hexString: "#10192D").opacity(0.94))
+                shape.fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.08), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+            }
+        }
+        .overlay(shape.stroke(PfColors.glassBorder, lineWidth: 1))
     }
 }
 

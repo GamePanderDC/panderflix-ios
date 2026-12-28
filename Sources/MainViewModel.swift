@@ -301,6 +301,7 @@ final class MainViewModel: ObservableObject {
     }
 
     func selectTab(_ tab: AppTab) {
+        let wasHome = (selectedTab == .home)
         selectedTab = tab
         switch tab {
         case .local:
@@ -314,7 +315,9 @@ final class MainViewModel: ObservableObject {
                 if let fv = try? await api.fetchFavorites() { favorites = fv }
             }
         case .home:
-            if homeSections.isEmpty && !homeLoading {
+            if wasHome && homeCategoryTab != "all" {
+                switchHomeCategory(tab: "all")
+            } else if homeSections.isEmpty && !homeLoading {
                 Task { await refreshHome() }
             }
         case .downloads:
