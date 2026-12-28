@@ -1667,9 +1667,9 @@ struct PlayerView: View {
             queue: .main
         ) { notif in
             guard let info = notif.userInfo,
-                  let typeVal = info[AVAudioSession.interruptionTypeKey] as? UInt,
+                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
-            let optsVal = info[AVAudioSession.interruptionOptionKey] as? UInt ?? 0
+            let optsVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let opts = AVAudioSession.InterruptionOptions(rawValue: optsVal)
             Task { @MainActor in
                 switch type {
@@ -1697,7 +1697,7 @@ struct PlayerView: View {
             queue: .main
         ) { notif in
             guard let info = notif.userInfo,
-                  let reasonVal = info[AVAudioSession.routeChangeReasonKey] as? UInt,
+                  let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
             if reason == .oldDeviceUnavailable {
                 Task { @MainActor in
