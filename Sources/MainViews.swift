@@ -366,6 +366,9 @@ struct HomeView: View {
     @State private var showConciergeSheet = false
     @State private var showBattleSheet = false
     @State private var showTvCfgSheet = false
+    @State private var showFlowReels = false
+    @State private var showKidsPinUnlock = false
+    @State private var showKidsPinSetup = false
     @State private var updateBannerDismissed = false
     @State private var tvM3uDraft = ""
     @State private var tvEpgDraft = ""
@@ -397,6 +400,38 @@ struct HomeView: View {
                     }
                     .layoutPriority(1)
                     Spacer(minLength: 4)
+
+                    // 1-Click Kids Mode Toggle Pill (+ Parent PIN guard on OFF)
+                    Button {
+                        if vm.kidsMode {
+                            if !vm.kidsPin.isEmpty {
+                                showKidsPinUnlock = true
+                            } else {
+                                vm.applyKidsSettings(mode: false, tier: vm.kidsTier, newAge: 0)
+                            }
+                        } else {
+                            vm.applyKidsSettings(mode: true, tier: "5-8", newAge: 8)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: vm.kidsMode ? (vm.kidsPin.isEmpty ? "face.smiling.fill" : "lock.fill") : "face.smiling")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Дети")
+                                .font(.system(size: 11.5, weight: .heavy))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(
+                            Capsule().fill(vm.kidsMode ? Color(hexString: "#10B981").opacity(0.90) : Color.white.opacity(0.11))
+                        )
+                        .overlay(
+                            Capsule().stroke(vm.kidsMode ? Color(hexString: "#6EE7B7").opacity(0.85) : Color.white.opacity(0.20), lineWidth: 1)
+                        )
+                        .shadow(color: vm.kidsMode ? Color(hexString: "#10B981").opacity(0.45) : .clear, radius: 8)
+                    }
+                    .buttonStyle(.plain)
 
                     if vm.rollingRandom {
                         ProgressView()
@@ -438,6 +473,41 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
+
+                // Active Kids Mode Compact Control Strip (Parent PIN setup/remove)
+                if vm.kidsMode {
+                    HStack(spacing: 10) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(Color(hexString: "#34D399"))
+                        Text("Режим «Дети» активен · до \(vm.ageLimit > 0 ? vm.ageLimit : 8)+")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            showKidsPinSetup = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: vm.kidsPin.isEmpty ? "lock.open" : "lock.fill")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text(vm.kidsPin.isEmpty ? "Задать PIN" : "PIN вкл.")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(hexString: "#10B981").opacity(0.32), in: Capsule())
+                            .overlay(Capsule().stroke(Color(hexString: "#34D399").opacity(0.65), lineWidth: 0.9))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(Color(hexString: "#10B981").opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hexString: "#34D399").opacity(0.45), lineWidth: 1))
+                    .padding(.horizontal, 16)
+                }
 
                 // App Update Banner
                 if !updateBannerDismissed, let upd = vm.availableIosUpdate {
@@ -537,6 +607,31 @@ struct HomeView: View {
                 ]
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        Button {
+                            showFlowReels = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "flame.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Поток")
+                                    .font(.system(size: 12.5, weight: .heavy))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color(hexString: "#A855F7").opacity(0.90), Color(hexString: "#0EA5E9").opacity(0.90)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: Capsule()
+                            )
+                            .overlay(Capsule().stroke(Color.white.opacity(0.42), lineWidth: 1))
+                            .shadow(color: Color(hexString: "#A855F7").opacity(0.38), radius: 8, y: 2)
+                        }
+                        .buttonStyle(.plain)
+
                         ForEach(catTabs, id: \.0) { tabKey, title in
                             let chipIcon: String? = (tabKey == "tv_live") ? "tv" : (tabKey == "curated" ? "square.grid.2x2.fill" : nil)
                             FilterChip(title: title, icon: chipIcon, active: vm.homeCategoryTab == tabKey) {
@@ -885,7 +980,8 @@ struct HomeView: View {
                         let tvList = vm.liveTvChannels.filter { ch in
                             let pTxt = "\(ch.program_now?.title ?? "") \(ch.program_now?.description ?? "") \(ch.group ?? "")"
                             let isMovieNow = pTxt.range(of: "фильм|кино|боевик|комед|драм|трилл|фантаст|ужас|детектив|сериал", options: [.regularExpression, .caseInsensitive]) != nil
-                            return (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
+                            return (!vm.kidsMode || vm.isChannelKidsSafe(ch)) &&
+                                (!vm.liveTvFavOnly || (ch.is_favorite ?? false)) &&
                                 (!vm.liveTvDvrOnly || (ch.dvr ?? false)) &&
                                 (!vm.liveTvMovieNowOnly || isMovieNow) &&
                                 (vm.liveTvGroup == "Все" || (ch.group ?? "Эфир") == vm.liveTvGroup) &&
@@ -1245,6 +1341,35 @@ struct HomeView: View {
             MovieBattleSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
+        }
+        .fullScreenCover(isPresented: $showFlowReels) {
+            FlowReelsView()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showKidsPinUnlock) {
+            KidsPinSheet(
+                mode: .unlock,
+                currentPin: vm.kidsPin,
+                onUnlocked: {
+                    vm.applyKidsSettings(mode: false, tier: vm.kidsTier, newAge: 0)
+                },
+                onSavePin: { pin in
+                    vm.setKidsPin(pin)
+                }
+            )
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showKidsPinSetup) {
+            KidsPinSheet(
+                mode: .setup,
+                currentPin: vm.kidsPin,
+                onUnlocked: {},
+                onSavePin: { pin in
+                    vm.setKidsPin(pin)
+                }
+            )
+            .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showTvCfgSheet) {
             NavigationStack {
@@ -1762,6 +1887,7 @@ struct LocalLibraryView: View {
 struct SearchView: View {
     @EnvironmentObject var vm: MainViewModel
     @State private var query: String = ""
+    @State private var searchMode: String = "classic" // "classic" | "vibe"
     @State private var debounceTask: Task<Void, Never>? = nil
 
     private let cols = [
@@ -1775,20 +1901,101 @@ struct SearchView: View {
         ("anime", "Аниме"),
     ]
 
+    private let vibePrompts: [String] = [
+        "Уютное аниме на вечер",
+        "Мрачный детектив с неожиданным финалом",
+        "Космос, одиночество и философия",
+        "Фильм со сломом реальности",
+        "Лёгкая комедия для компании",
+        "Киберпанк, неон и дождь",
+    ]
+
     var body: some View {
         VStack(spacing: 12) {
+            // Segmented Mode Toggle: Поиск | ✨ По сюжету
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { searchMode = "classic" }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text("Поиск")
+                            .font(.system(size: 13.5, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(searchMode == "classic" ? PfColors.accent.opacity(0.88) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { searchMode = "vibe" }
+                    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if q.count >= 2 && vm.vibeResults.isEmpty {
+                        Task { await vm.runVibeSearch(query: q) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text("По сюжету")
+                            .font(.system(size: 13.5, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                searchMode == "vibe"
+                                    ? LinearGradient(
+                                        colors: [Color(hexString: "#A855F7").opacity(0.90), Color(hexString: "#0EA5E9").opacity(0.90)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                    : LinearGradient(colors: [.clear, .clear], startPoint: .leading, endPoint: .trailing)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(4)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(PfColors.textSecondary)
-                TextField("Фильмы, сериалы, аниме, актёры…", text: $query)
+                Image(systemName: searchMode == "vibe" ? "sparkles" : "magnifyingglass")
+                    .foregroundStyle(searchMode == "vibe" ? Color(hexString: "#C084FC") : PfColors.textSecondary)
+                TextField(
+                    searchMode == "vibe" ? "Опишите сюжет, вайб или настроение…" : "Фильмы, сериалы, аниме, актёры…",
+                    text: $query
+                )
                     .font(.system(size: 15))
                     .foregroundStyle(.white)
                     .submitLabel(.search)
                     .onSubmit {
-                        Task { await vm.runSearch(query: query) }
+                        if searchMode == "vibe" {
+                            Task { await vm.runVibeSearch(query: query) }
+                        } else {
+                            Task { await vm.runSearch(query: query) }
+                        }
                     }
                     .onChange(of: query) { val in
                         debounceTask?.cancel()
+                        if searchMode == "vibe" {
+                            if val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                vm.vibeResults = []
+                                vm.vibeMatchedThemes = []
+                            }
+                            return
+                        }
                         debounceTask = Task {
                             try? await Task.sleep(nanoseconds: 420_000_000)
                             if !Task.isCancelled {
@@ -1800,9 +2007,24 @@ struct SearchView: View {
                     Button {
                         query = ""
                         vm.searchResults = []
+                        vm.vibeResults = []
+                        vm.vibeMatchedThemes = []
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(PfColors.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if searchMode == "vibe" {
+                    Button {
+                        Task { await vm.runVibeSearch(query: query) }
+                    } label: {
+                        Text("Найти")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color(hexString: "#A855F7").opacity(0.88), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1810,10 +2032,15 @@ struct SearchView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(searchMode == "vibe" ? Color(hexString: "#A855F7").opacity(0.50) : PfColors.glassBorder, lineWidth: 1)
+            )
             .padding(.horizontal, 16)
-            .padding(.top, 12)
 
+            if searchMode == "vibe" {
+                vibeSearchContent
+            } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(searchTypes, id: \.key) { st in
@@ -2063,9 +2290,162 @@ struct SearchView: View {
                     }
                 }
             }
+            }
         }
         .onAppear {
             vm.ensureSearchSuggestions()
+        }
+    }
+
+    @ViewBuilder
+    private var vibeSearchContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Clickable Vibe Prompt Chips
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Идеи запросов")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(PfColors.textSecondary)
+                        .padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(vibePrompts, id: \.self) { prompt in
+                                Button {
+                                    query = prompt
+                                    Task { await vm.runVibeSearch(query: prompt) }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(Color(hexString: "#C084FC"))
+                                        Text(prompt)
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().stroke(Color(hexString: "#A855F7").opacity(0.40), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                if !vm.vibeMatchedThemes.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(vm.vibeMatchedThemes, id: \.self) { th in
+                                let cleanTh = pfStripEmojis(th)
+                                if !cleanTh.isEmpty {
+                                    BadgeText(text: "#\(cleanTh)", color: Color(hexString: "#22D3EE"))
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                if vm.vibeLoading {
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 10) {
+                            ProgressView().tint(Color(hexString: "#C084FC")).scaleEffect(1.2)
+                            Text("ИИ подбирает тайтлы по атмосфере…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 44)
+                } else if vm.vibeResults.isEmpty {
+                    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    VStack(spacing: 8) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 36))
+                            .foregroundStyle(Color(hexString: "#C084FC").opacity(0.8))
+                        Text(trimmed.count >= 2 ? "По этому описанию ничего не нашлось — попробуйте другой запрос" : "Опишите сюжет или выберите идею выше")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(PfColors.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(vm.vibeResults, id: \.stableUid) { item in
+                            Button {
+                                vm.openDetail(item)
+                            } label: {
+                                LiquidGlassCard(cornerRadius: 18) {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        FallbackAsyncImage(
+                                            primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 260),
+                                            fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 260)
+                                        )
+                                        .frame(width: 74, height: 110)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.9))
+
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack(alignment: .top, spacing: 6) {
+                                                Text(item.displayTitle)
+                                                    .font(.system(size: 15, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(2)
+                                                    .multilineTextAlignment(.leading)
+                                                Spacer(minLength: 4)
+                                                if let pct = item.match_pct, pct > 0 {
+                                                    let matchColor = pct >= 85 ? Color(hexString: "#34D399") : Color(hexString: "#22D3EE")
+                                                    Text("\(pct)%")
+                                                        .font(.system(size: 11.5, weight: .heavy))
+                                                        .monospacedDigit()
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 8)
+                                                        .padding(.vertical, 3.5)
+                                                        .background(matchColor.opacity(0.28), in: Capsule())
+                                                        .overlay(Capsule().stroke(matchColor.opacity(0.80), lineWidth: 1))
+                                                }
+                                            }
+
+                                            HStack(spacing: 6) {
+                                                BadgeText(text: item.typeDisplay, color: Color.white.opacity(0.5))
+                                                if !item.yearText.isEmpty {
+                                                    BadgeText(text: item.yearText, color: Color.white.opacity(0.5))
+                                                }
+                                                if item.numericRating > 0 {
+                                                    BadgeText(text: "★ \(item.ratingText)", color: PfColors.accent)
+                                                }
+                                            }
+
+                                            if let whyRaw = item.why_match, !pfStripEmojis(whyRaw).isEmpty {
+                                                Text(pfStripEmojis(whyRaw))
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .foregroundStyle(Color(hexString: "#BAE6FD"))
+                                                    .multilineTextAlignment(.leading)
+                                                    .lineLimit(3)
+                                            } else if let ov = item.overview, !ov.isEmpty {
+                                                Text(ov)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(PfColors.textSecondary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                    }
+                                    .padding(11)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.bottom, 102)
         }
     }
 }
@@ -2482,6 +2862,9 @@ struct DetailView: View {
     @State private var revScore: Int = 0
     @State private var revSpoiler: Bool = false
     @State private var revealedSpoilerIds: Set<String> = []
+    @State private var revealedFactIndices: Set<Int> = []
+    @State private var showRecapSheet: Bool = false
+    @State private var activeJournalArticle: TitleInsightArticle? = nil
     @State private var torrentsCollapsed: Bool = true
     private let aniQualities = ["1080p", "720p", "480p"]
 
@@ -2880,6 +3263,11 @@ struct DetailView: View {
                                         GlassPillButton(title: "Трейлер", icon: "film.fill") {
                                             vm.playTrailer(item)
                                         }
+                                        if item.type == "series" || item.type == "anime" {
+                                            GlassPillButton(title: "Что было ранее", icon: "clock.arrow.circlepath") {
+                                                showRecapSheet = true
+                                            }
+                                        }
                                         if !vm.detailUnreleased {
                                             GlassPillButton(title: "На ТВ", icon: "tv") {
                                                 vm.sendToTv(item)
@@ -2975,6 +3363,25 @@ struct DetailView: View {
                                 }
                             }
                         }
+                    }
+
+                    // Editorial Insights: "3 причины посмотреть" + Badges + In-App Киножурнал
+                    if let ins = vm.detailInsights {
+                        DetailInsightsCard(
+                            insights: ins,
+                            onOpenArticle: { art in
+                                activeJournalArticle = art
+                            },
+                            onOpenCollection: { col in
+                                dismiss()
+                                vm.openCollectionTab(
+                                    tab: col.id,
+                                    title: pfStripEmojis(col.title ?? col.id),
+                                    subtitle: "Подборка PanderFlix",
+                                    returnTo: "all"
+                                )
+                            }
+                        )
                     }
 
                     // Local Server Series Episodes (with strictly ascending Season 1..N tabs)
@@ -3219,9 +3626,26 @@ struct DetailView: View {
                 selectedEmbedSeason = 1
                 selectedLocalSeason = 1
                 packSeasonFilter = "all"
+                revealedFactIndices = []
             }
             .onChange(of: vm.detailSelectedEmbedStudio) { _ in
                 selectedEmbedSeason = 1
+            }
+            .sheet(isPresented: $showRecapSheet) {
+                RecapSheetView(
+                    item: item,
+                    season: max(1, selectedEmbedSeason),
+                    episode: max(2, currentEpisodeNum ?? 2)
+                )
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+            }
+            .sheet(item: $activeJournalArticle) { art in
+                JournalArticleSheet(articleRef: art) { mentioned in
+                    vm.openDetail(mentioned)
+                }
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
             }
         }
     }
@@ -3937,11 +4361,48 @@ struct DetailView: View {
                     .padding(.horizontal, 16)
                 if !facts.isEmpty {
                     LiquidGlassCard(cornerRadius: 16) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(facts, id: \.self) { fc in
-                                Text("• \(fc)")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white.opacity(0.86))
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(facts.enumerated()), id: \.offset) { idx, fc in
+                                let isSpoilerFact = fc.range(
+                                    of: "спойлер|финал|концовк|умр|умер|погиб|убийц|предат|твист|смерт|выжил|оказал|на самом деле|раскрыва|поворот|тайна|камео|пасхалк|в конце",
+                                    options: [.regularExpression, .caseInsensitive]
+                                ) != nil
+                                let revealed = revealedFactIndices.contains(idx)
+
+                                if isSpoilerFact && !revealed {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.22)) {
+                                            revealedFactIndices.insert(idx)
+                                        }
+                                    } label: {
+                                        ZStack {
+                                            Text("• \(fc)")
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(.white.opacity(0.80))
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .blur(radius: 6)
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "eye.slash.fill")
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundStyle(Color(hexString: "#FBBF24"))
+                                                Text("Спойлер · Нажмите, чтобы открыть")
+                                                    .font(.system(size: 11.5, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                            }
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .overlay(Capsule().stroke(Color(hexString: "#FBBF24").opacity(0.55), lineWidth: 1))
+                                        }
+                                        .padding(.vertical, 2)
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Text("• \(fc)")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.white.opacity(0.86))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
                         .padding(12)

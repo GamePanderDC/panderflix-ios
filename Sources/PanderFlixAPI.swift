@@ -976,20 +976,48 @@ final class PanderFlixAPI {
         (try? await request("/pf-cinema/api/handoff") as HandoffResponse)?.handoff
     }
 
-    func sendHandoff(item: CatalogItem, mode: String, episodeNum: Int?, posSec: Double, playback: WatchPartyPlayback) async throws {
+    func sendHandoff(
+        item: CatalogItem,
+        mode: String,
+        episodeNum: Int?,
+        posSec: Double,
+        playback: WatchPartyPlayback,
+        voiceover: String? = nil,
+        panderVision4k: Bool = false,
+        targetDevice: String? = nil
+    ) async throws {
         struct Req: Encodable {
+            let uid: String
             let item: CatalogItem
             let mode: String
             let episode_num: Int?
             let position_sec: Double
             let playback: WatchPartyPlayback
+            let voiceover: String?
+            let pander_vision_4k: Bool
             let source_device: String
+            let target_device: String?
         }
         var copy = item
         copy.uid = item.stableUid
+        let cleanVoice = (voiceover ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTarget = (targetDevice ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let _: GenericOkResponse = try await requestEncodable("/pf-cinema/api/handoff", body: Req(
-            item: copy, mode: mode, episode_num: episodeNum, position_sec: posSec, playback: playback, source_device: "iPhone / iPad"
+            uid: item.stableUid,
+            item: copy,
+            mode: mode,
+            episode_num: episodeNum,
+            position_sec: posSec,
+            playback: playback,
+            voiceover: cleanVoice.isEmpty ? nil : cleanVoice,
+            pander_vision_4k: panderVision4k,
+            source_device: "iPhone / iPad",
+            target_device: cleanTarget.isEmpty ? nil : cleanTarget
         ))
+    }
+
+    func fetchRemoteSessions() async -> RemoteSessionsResponse? {
+        try? await request("/pf-cinema/api/remote/sessions")
     }
 
     func clearHandoff() async {
@@ -1189,5 +1217,36 @@ final class PanderFlixAPI {
         guard !uid.isEmpty else { return nil }
         let res: Res? = try? await request("/pf-cinema/api/item?uid=\(enc(uid))")
         return res?.item
+    }
+
+    // MARK: - PanderFlix 3.0 Cinema Pack APIs
+
+    func fetchFlowFeed(type: String = "all", kids: Bool = false) async throws -> [FlowReelItem] {
+        let q = "/pf-cinema/api/flow?type=\(enc(type))&kids=\(kids ? "1" : "0")"
+        let res: FlowFeedResponse = try await request(q)
+        return res.items ?? []
+    }
+
+    func searchByVibe(query: String, kids: Bool = false) async throws -> VibeSearchResponse {
+        try await request("/pf-cinema/api/search/vibe", method: "POST", jsonBody: [
+            "query": query,
+            "kids": kids,
+        ])
+    }
+
+    func fetchTitleInsights(_ item: CatalogItem, genresOverride: [String]? = nil) async -> TitleInsightsResponse? {
+        let gList = (genresOverride?.isEmpty == false ? genresOverride : item.genres) ?? []
+        let genresJoined = gList.joined(separator: ",")
+        let q = "/pf-cinema/api/title/insights?uid=\(enc(item.stableUid))&title=\(enc(item.displayTitle))&orig=\(enc(item.original_title ?? ""))&type=\(enc(item.type ?? ""))&genres=\(enc(genresJoined))&rating=\(enc(item.ratingText))&year=\(enc(item.yearText))"
+        return try? await request(q)
+    }
+
+    func fetchRecap(_ item: CatalogItem, season: Int = 1, episode: Int = 2) async throws -> RecapResponse {
+        let q = "/pf-cinema/api/recap?uid=\(enc(item.stableUid))&season=\(max(1, season))&episode=\(max(1, episode))&title=\(enc(item.displayTitle))&orig=\(enc(item.original_title ?? ""))&type=\(enc(item.type ?? ""))"
+        return try await request(q)
+    }
+
+    func fetchJournalArticle(slug: String) async throws -> JournalArticleResponse {
+        try await request("/pf-cinema/api/journal/article?slug=\(enc(slug))")
     }
 }

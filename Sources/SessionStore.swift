@@ -185,4 +185,19 @@ final class SessionStore {
         get { d.bool(forKey: "pf_audio_boost") }
         set { d.set(newValue, forKey: "pf_audio_boost") }
     }
+
+    var kidsMode: Bool {
+        get { d.bool(forKey: "pf_kids_mode") }
+        set { d.set(newValue, forKey: "pf_kids_mode") }
+    }
+
+    var kidsPin: String {
+        get { d.string(forKey: "pf_kids_pin") ?? "" }
+        set { d.set(newValue, forKey: "pf_kids_pin") }
+    }
+
+    var ageLimit: Int {
+        get { d.integer(forKey: "pf_age_limit") }
+        set { d.set(newValue, forKey: "pf_age_limit") }
+    }
 }

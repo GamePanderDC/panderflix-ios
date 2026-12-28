@@ -411,6 +411,7 @@ struct PlayerView: View {
     // Sheets & Resume & Up Next Countdown
     @State private var showMoreSettingsSheet: Bool = false
     @State private var showVoiceoverSheet: Bool = false
+    @State private var showHandoffSheet: Bool = false
     @State private var showEpisodesSheet: Bool = false
     @State private var showTvZapSheet: Bool = false
     @State private var tvZapQuery: String = ""
@@ -422,7 +423,7 @@ struct PlayerView: View {
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var isAnySheetPresented: Bool {
-        showMoreSettingsSheet || showVoiceoverSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
+        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
     }
 
     private var launchSyncKey: String {
@@ -942,7 +943,9 @@ struct PlayerView: View {
                 },
                 onSendHandoff: {
                     showMoreSettingsSheet = false
-                    vm.sendHandoff(launch, posSec: globalPosSec)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showHandoffSheet = true
+                    }
                 },
                 onWatchParty: {
                     showMoreSettingsSheet = false
@@ -998,6 +1001,24 @@ struct PlayerView: View {
                     showVoiceoverSheet = false
                 }
             )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .modifier(LiquidGlassSheetBackgroundModifier())
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showHandoffSheet) {
+            HandoffDevicePickerSheet(
+                launch: launch,
+                posSec: globalPosSec,
+                onSendToDevice: { targetDev in
+                    showHandoffSheet = false
+                    vm.sendHandoff(launch, posSec: globalPosSec, targetDevice: targetDev)
+                },
+                onDismiss: {
+                    showHandoffSheet = false
+                }
+            )
+            .environmentObject(vm)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .modifier(LiquidGlassSheetBackgroundModifier())
@@ -1495,6 +1516,22 @@ struct PlayerView: View {
                         ) {
                             showPartyChatSheet = true
                             vm.clearPartyChatUnread()
+                        }
+                    }
+
+                    // Share Moment (?t=sec) & Handoff 2.0 Device Picker
+                    if launch.tvChannel == nil {
+                        HudIconPill(icon: "link", label: "Момент") {
+                            let encUid = launch.item.stableUid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? launch.item.stableUid
+                            let tSec = max(0, Int(globalPosSec))
+                            let shareStr = "https://kino.gamepander.ru/watch/\(encUid)?t=\(tSec)"
+                            UIPasteboard.general.string = shareStr
+                            vm.showToast("Ссылка на момент \(formatSecondsClock(Double(tSec))) скопирована")
+                        }
+                        HudIconPill(icon: "tv.and.hifispeaker.fill", label: "На ТВ") {
+                            hideHudTask?.cancel()
+                            hideHudTask = nil
+                            showHandoffSheet = true
                         }
                     }
 

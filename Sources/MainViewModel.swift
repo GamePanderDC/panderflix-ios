@@ -166,6 +166,18 @@ final class MainViewModel: ObservableObject {
     @Published var ageLimit: Int = 0
     @Published var kidsMode: Bool = false
     @Published var kidsTier: String = "5-8"
+    @Published var kidsPin: String = ""
+    @Published var flowItems: [FlowReelItem] = []
+    @Published var flowLoading: Bool = false
+    @Published var flowType: String = "all"
+    @Published var vibeMatchedThemes: [String] = []
+    @Published var vibeResults: [CatalogItem] = []
+    @Published var vibeLoading: Bool = false
+    @Published var detailInsights: TitleInsightsResponse? = nil
+    @Published var detailRecap: RecapResponse? = nil
+    @Published var detailRecapLoading: Bool = false
+    @Published var remoteSessions: [RemoteSessionDevice] = []
+    @Published var remoteSessionsLoading: Bool = false
     @Published var smartRouletteItems: [CatalogItem] = []
     @Published var smartRouletteLoading: Bool = false
     @Published var swipeSession: SwipeSessionResponse? = nil
@@ -260,6 +272,9 @@ final class MainViewModel: ObservableObject {
         self.audioBoostEnabled = store.audioBoostEnabled
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
+        self.kidsMode = store.kidsMode
+        self.kidsPin = store.kidsPin
+        self.ageLimit = store.ageLimit
 
         if isLoggedIn {
             Task { await refreshHome() }
@@ -588,9 +603,11 @@ final class MainViewModel: ObservableObject {
                     hdAlerts = Set(ha)
                     store.hdAlerts = hdAlerts
                 }
-                ageLimit = up.age_limit ?? 0
-                kidsMode = up.kids_mode ?? false
+                ageLimit = up.age_limit ?? store.ageLimit
+                kidsMode = up.kids_mode ?? store.kidsMode
                 kidsTier = (up.kids_tier ?? "").isEmpty ? "5-8" : (up.kids_tier ?? "5-8")
+                store.ageLimit = ageLimit
+                store.kidsMode = kidsMode
             }
         }
         await syncPendingOfflineProgress()
@@ -771,6 +788,9 @@ final class MainViewModel: ObservableObject {
         detailLocalEpisodes = []
         detailShikiRate = nil
         detailListEntry = nil
+        detailInsights = nil
+        detailRecap = nil
+        detailRecapLoading = false
         detailFastDubBadge = ""
         detailNextUnwatchedEp = nil
         detailUnreleased = false
@@ -792,11 +812,17 @@ final class MainViewModel: ObservableObject {
                 }
             }
 
-            // 2. Extras (backdrop, genres, director, cast, franchise, similar)
+            // 2. Extras (backdrop, genres, director, cast, franchise, similar) + Editorial Insights
             Task {
                 if let ex = try? await api.fetchExtras(item),
                    activeDetailItem?.stableUid == targetUid {
                     detailExtras = ex
+                }
+            }
+            Task {
+                if let ins = await api.fetchTitleInsights(item),
+                   activeDetailItem?.stableUid == targetUid {
+                    detailInsights = ins
                 }
             }
 
@@ -3576,13 +3602,40 @@ final class MainViewModel: ObservableObject {
         )
     }
 
-    func sendHandoff(_ launch: PlayerLaunch, posSec: Double) {
+    func loadRemoteSessions() async {
+        remoteSessionsLoading = true
+        defer { remoteSessionsLoading = false }
+        if let res = await api.fetchRemoteSessions() {
+            remoteSessions = res.sessions ?? []
+        }
+    }
+
+    func sendHandoff(_ launch: PlayerLaunch, posSec: Double, targetDevice: String? = nil) {
         Task {
             let pb = buildPartyPlayback(launch)
             let effMode = launch.mode == "hls" ? "embed" : launch.mode
+            let activeVoice: String = {
+                if !launch.embedStudio.isEmpty { return launch.embedStudio }
+                if let aniName = launch.aniliberty?.name, !aniName.isEmpty { return aniName }
+                if let tr = launch.audioTracks.first(where: { $0.resolvedIndex == launch.audioIndex }) {
+                    return (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
+                }
+                return ""
+            }()
+            let isPv4k = launch.isOnlineGpu || launch.transcodeQuality.lowercased() == "4k"
             do {
-                try await api.sendHandoff(item: launch.item, mode: effMode, episodeNum: launch.episodeNum, posSec: posSec, playback: pb)
-                showToast("Передано на ТВ / браузер")
+                try await api.sendHandoff(
+                    item: launch.item,
+                    mode: effMode,
+                    episodeNum: launch.episodeNum,
+                    posSec: posSec,
+                    playback: pb,
+                    voiceover: activeVoice,
+                    panderVision4k: isPv4k,
+                    targetDevice: targetDevice
+                )
+                let dest = (targetDevice ?? "").isEmpty ? "ТВ / браузер" : targetDevice!
+                showToast("Передано на \(dest)")
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -3705,14 +3758,85 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func setKidsPin(_ pin: String) {
+        let clean = pin.filter(\.isNumber)
+        kidsPin = clean
+        store.kidsPin = clean
+        showToast(clean.isEmpty ? "Родительский PIN удалён" : "Родительский PIN установлен")
+    }
+
     func applyKidsSettings(mode: Bool, tier: String, newAge: Int) {
         kidsMode = mode
         kidsTier = tier
         ageLimit = newAge
+        store.kidsMode = mode
+        store.ageLimit = newAge
+        flowItems = []
+        vibeResults = []
+        vibeMatchedThemes = []
         Task {
             if let _ = try? await api.saveUserPrefs(voice: defaultVoice, quality: defaultQuality, origSub: preferOrigSub, transcodeProfile: defaultTranscodeProfile, ageLimit: newAge, kidsMode: mode, kidsTier: tier) {
                 await refreshHome()
-                showToast(mode ? "Детский режим (\(tier))" : (newAge > 0 ? "Ограничение до \(newAge)+" : "Режим 18+ без ограничений"))
+                showToast(mode ? "Детский режим включён (до \(newAge > 0 ? newAge : 8)+)" : (newAge > 0 ? "Ограничение до \(newAge)+" : "Детский режим выключен"))
+            }
+        }
+    }
+
+    func isChannelKidsSafe(_ ch: LiveTvChannel) -> Bool {
+        let hay = "\(ch.name) \(ch.group ?? "") \(ch.program_now?.title ?? "")".lowercased()
+        let blocked = ["18+", "adult", "взрос", "xxx", "эротик", "ужас", "horror", "криминал", "боевик", "нст"]
+        if blocked.contains(where: { hay.contains($0) }) { return false }
+        let kidsHints = ["дет", "мульт", "карусель", "солнце", "дисней", "disney", "nick", "cartoon", "kids", "tiiji", "tiji", "gulli", "рыжий", "малыш", "сказк", "познав", "природ", "животн", "discovery", "national geographic", "наук"]
+        return kidsHints.contains(where: { hay.contains($0) })
+    }
+
+    func loadFlow(type: String? = nil, force: Bool = false) async {
+        let targetType = type ?? flowType
+        let typeChanged = targetType != flowType
+        flowType = targetType
+        if flowLoading && !typeChanged { return }
+        if !force && !typeChanged && !flowItems.isEmpty { return }
+        flowLoading = true
+        defer { flowLoading = false }
+        do {
+            let items = try await api.fetchFlowFeed(type: targetType, kids: kidsMode)
+            flowItems = items
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func runVibeSearch(query: String) async {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else {
+            vibeResults = []
+            vibeMatchedThemes = []
+            return
+        }
+        vibeLoading = true
+        defer { vibeLoading = false }
+        do {
+            let res = try await api.searchByVibe(query: clean, kids: kidsMode)
+            vibeMatchedThemes = res.matched_themes ?? []
+            vibeResults = res.items ?? []
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func loadDetailRecap(for item: CatalogItem, season: Int = 1, episode: Int = 2) {
+        let targetUid = item.stableUid
+        detailRecapLoading = true
+        detailRecap = nil
+        Task {
+            defer { detailRecapLoading = false }
+            do {
+                let res = try await api.fetchRecap(item, season: season, episode: episode)
+                if activeDetailItem?.stableUid == targetUid {
+                    detailRecap = res
+                }
+            } catch {
+                showToast(error.localizedDescription)
             }
         }
     }
@@ -3844,8 +3968,10 @@ final class MainViewModel: ObservableObject {
     }
 
     var homeLiveTvChannels: [LiveTvChannel] {
-        guard !liveTvChannels.isEmpty else { return [] }
-        let scored: [(ch: LiveTvChannel, score: Int, idx: Int)] = liveTvChannels.enumerated().map { idx, ch in
+        let basePool = kidsMode ? liveTvChannels.filter { isChannelKidsSafe($0) } : liveTvChannels
+        let pool = basePool.isEmpty ? liveTvChannels : basePool
+        guard !pool.isEmpty else { return [] }
+        let scored: [(ch: LiveTvChannel, score: Int, idx: Int)] = pool.enumerated().map { idx, ch in
             var sc = 0
             if ch.is_favorite == true { sc += 140 }
             let hasProg = !(ch.program_now?.title ?? "").isEmpty

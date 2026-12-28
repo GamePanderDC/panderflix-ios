@@ -103,6 +103,8 @@ struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var top10_rank: Int? = nil
     var user_status: String? = nil
     var user_score: Int? = nil
+    var match_pct: Int? = nil
+    var why_match: String? = nil
 
     var stableUid: String {
         if let u = uid, !u.isEmpty { return u }
@@ -1771,4 +1773,296 @@ extension Color {
         let b = Double(int & 0xFF) / 255.0
         self.init(red: r, green: g, blue: b)
     }
+}
+
+// MARK: - PanderFlix 3.0 Cinema Pack Models
+
+func pfStripEmojis(_ raw: String) -> String {
+    let filtered = raw.unicodeScalars.filter { sc in
+        if sc.value == 0xFE0F || sc.value == 0xFE0E || sc.value == 0x200D { return false }
+        if sc.properties.isEmojiPresentation { return false }
+        if sc.properties.generalCategory == .otherSymbol && sc.value >= 0x2600 { return false }
+        return true
+    }
+    let str = String(String.UnicodeScalarView(filtered))
+    return str
+        .replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func pfSfSymbol(for iconKey: String?, fallback: String = "sparkles") -> String {
+    switch (iconKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "flame", "fire", "hot", "trending": return "flame.fill"
+    case "bolt", "zap", "fast", "4k", "gpu": return "bolt.fill"
+    case "star", "rating", "top": return "star.fill"
+    case "trophy", "award", "oscar": return "trophy.fill"
+    case "crown", "king", "best": return "crown.fill"
+    case "film", "movie", "cinema": return "film.fill"
+    case "tv", "series", "live": return "tv.fill"
+    case "heart", "love", "romance": return "heart.fill"
+    case "clock", "time", "recap", "evening": return "clock.fill"
+    case "shield", "kids", "safe": return "checkmark.shield.fill"
+    case "book", "journal", "article": return "book.closed.fill"
+    case "headphones", "audio", "voice": return "headphones"
+    case "bell", "alert": return "bell.fill"
+    case "eye", "watch": return "eye.fill"
+    case "sparkles", "magic", "ai", "vibe": return "sparkles"
+    case "diamond", "gem", "cult": return "suit.diamond.fill"
+    case "check", "seal", "verified": return "checkmark.seal.fill"
+    default: return fallback
+    }
+}
+
+func pfToneColor(for tone: String?) -> Color {
+    switch (tone ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "emerald", "green", "success": return Color(hexString: "#34D399")
+    case "violet", "purple", "anime": return Color(hexString: "#A855F7")
+    case "amber", "gold", "yellow", "orange": return Color(hexString: "#FBBF24")
+    case "rose", "red", "pink", "hot": return Color(hexString: "#FB7185")
+    case "cyan", "sky", "teal": return Color(hexString: "#22D3EE")
+    default: return Color(hexString: "#38BDF8")
+    }
+}
+
+struct TitleInsightBadge: Codable, Identifiable, Hashable, Sendable {
+    var icon: String?
+    var tone: String?
+    var label: String
+
+    var id: String { "\(icon ?? "")_\(tone ?? "")_\(label)" }
+
+    init(icon: String? = nil, tone: String? = nil, label: String) {
+        self.icon = icon
+        self.tone = tone
+        self.label = pfStripEmojis(label)
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let raw = try? single.decode(String.self) {
+            self.icon = nil
+            self.tone = nil
+            self.label = pfStripEmojis(raw)
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        self.tone = try c.decodeIfPresent(String.self, forKey: .tone)
+        let rawLabel = (try? c.decodeIfPresent(String.self, forKey: .label))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .text))
+            ?? ""
+        self.label = pfStripEmojis(rawLabel)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(icon, forKey: .icon)
+        try c.encodeIfPresent(tone, forKey: .tone)
+        try c.encode(label, forKey: .label)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case icon, tone, label, text
+    }
+}
+
+struct JournalArticleSection: Codable, Identifiable, Hashable, Sendable {
+    var heading: String?
+    var body: String?
+
+    var id: String { "\(heading ?? "")_\((body ?? "").prefix(24))" }
+
+    enum CodingKeys: String, CodingKey {
+        case heading, body
+    }
+}
+
+struct JournalArticleDetail: Codable, Identifiable, Hashable, Sendable {
+    var slug: String?
+    var title: String?
+    var tag: String?
+    var category: String?
+    var read_min: Int?
+    var date: String?
+    var lead: String?
+    var cover_url: String?
+    var sections: [JournalArticleSection]?
+    var items: [CatalogItem]?
+
+    var id: String { slug ?? title ?? "article" }
+
+    enum CodingKeys: String, CodingKey {
+        case slug, title, tag, category, read_min, date, lead, cover_url, sections, items
+    }
+}
+
+struct JournalArticleResponse: Codable, Sendable {
+    var ok: Bool?
+    var article: JournalArticleDetail?
+}
+
+struct FlowReelItem: Codable, Identifiable, Hashable, Sendable {
+    var uid: String?
+    var title: String?
+    var original_title: String?
+    var type: String?
+    var year: FlexString?
+    var rating: FlexString?
+    var genres: [String]?
+    var overview: String?
+    var poster: String?
+    var backdrop: String?
+    var shiki_id: FlexString?
+    var tmdb_id: FlexString?
+    var imdb_id: String?
+    var aniliberty_alias: String?
+    var reasons: [String]?
+    var badge_hook: String?
+
+    var id: String { stableUid }
+
+    var stableUid: String {
+        if let u = uid, !u.isEmpty { return u }
+        return "\(type ?? "movie"):\((title ?? "").lowercased())"
+    }
+
+    var displayTitle: String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        let o = (original_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return o.isEmpty ? "Без названия" : o
+    }
+
+    var yearText: String { year?.value ?? "" }
+
+    var numericRating: Double {
+        let raw = (rating?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Double(raw.replacingOccurrences(of: ",", with: ".")) ?? 0.0
+    }
+
+    var ratingText: String {
+        let n = numericRating
+        if n > 0 { return String(format: "%.1f", n) }
+        return (rating?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var typeDisplay: String {
+        switch type {
+        case "anime": return "Аниме"
+        case "series": return "Сериал"
+        default: return "Фильм"
+        }
+    }
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: stableUid,
+            id: stableUid,
+            type: type ?? "movie",
+            title: title,
+            original_title: original_title,
+            year: year,
+            poster: poster,
+            backdrop: backdrop,
+            rating: rating,
+            overview: overview,
+            genres: genres,
+            shiki_id: shiki_id,
+            imdb_id: imdb_id,
+            tmdb_id: tmdb_id,
+            aniliberty_alias: aniliberty_alias,
+            reason: badge_hook
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case uid, title, original_title, type, year, rating, genres, overview
+        case poster, backdrop, shiki_id, tmdb_id, imdb_id, aniliberty_alias
+        case reasons, badge_hook
+    }
+}
+
+struct FlowFeedResponse: Codable, Sendable {
+    var ok: Bool?
+    var items: [FlowReelItem]?
+}
+
+struct VibeSearchResponse: Codable, Sendable {
+    var ok: Bool?
+    var query: String?
+    var matched_themes: [String]?
+    var items: [CatalogItem]?
+}
+
+struct TitleInsightArticle: Codable, Identifiable, Hashable, Sendable {
+    var slug: String?
+    var url: String?
+    var title: String?
+    var tag: String?
+
+    var id: String {
+        if let s = slug, !s.isEmpty { return s }
+        if let u = url, !u.isEmpty { return u }
+        return title ?? "article"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case slug, url, title, tag
+    }
+}
+
+struct TitleInsightCollection: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String?
+    var count: Int?
+}
+
+struct TitleInsightsResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var reasons: [String]?
+    var badges: [TitleInsightBadge]?
+    var articles: [TitleInsightArticle]?
+    var collections: [TitleInsightCollection]?
+}
+
+struct RecapBullet: Codable, Identifiable, Hashable, Sendable {
+    var ep: Int?
+    var name: String?
+    var summary: String?
+
+    var id: String { "\(ep ?? 0)_\(name ?? "")_\(summary ?? "")" }
+
+    enum CodingKeys: String, CodingKey {
+        case ep, name, summary
+    }
+}
+
+struct RecapResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var title: String?
+    var season: Int?
+    var episode: Int?
+    var spoiler_safe_upto: Int?
+    var intro: String?
+    var bullets: [RecapBullet]?
+    var note: String?
+}
+
+struct RemoteSessionDevice: Codable, Identifiable, Hashable, Sendable {
+    var device: String?
+    var title: String?
+    var live: Bool?
+    var age_sec: Int?
+
+    var id: String { "\(device ?? "dev")_\(title ?? "")" }
+
+    enum CodingKeys: String, CodingKey {
+        case device, title, live, age_sec
+    }
+}
+
+struct RemoteSessionsResponse: Codable, Sendable {
+    var ok: Bool?
+    var sessions: [RemoteSessionDevice]?
+    var handoff: HandoffEntry?
 }
