@@ -4371,8 +4371,8 @@ struct DetailView: View {
 
                                 if isSpoilerFact && !revealed {
                                     Button {
-                                        withAnimation(.easeInOut(duration: 0.22)) {
-                                            revealedFactIndices.insert(idx)
+                                        withAnimation(Animation.easeInOut(duration: 0.22)) {
+                                            _ = revealedFactIndices.insert(idx)
                                         }
                                     } label: {
                                         ZStack {
