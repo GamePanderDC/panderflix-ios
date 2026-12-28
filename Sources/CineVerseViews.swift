@@ -358,7 +358,7 @@ struct LiveTvSpotlightCard: View {
 
     var body: some View {
         let pNow = channel.program_now
-        let thumbUrl = (pNow?.thumb?.isEmpty == false) ? api.resolveImageUrl(pNow?.thumb, width: 720) : nil
+        let thumbUrl = (pNow?.thumb?.isEmpty == false) ? api.resolveImageUrl(pNow?.thumb, width: 1200) : nil
         let logoUrl = (channel.logo?.isEmpty == false) ? api.resolveImageUrl(channel.logo, width: 160) : nil
 
         LiquidGlassCard(cornerRadius: 22) {

@@ -138,7 +138,7 @@ struct ProfileView: View {
 
         LiquidGlassCard(cornerRadius: 24) {
             ZStack(alignment: .bottomLeading) {
-                if let bRaw = prof?.banner_url, !bRaw.isEmpty, let bUrl = vm.api.resolveImageUrl(bRaw, width: 900) {
+                if let bRaw = prof?.banner_url, !bRaw.isEmpty, let bUrl = vm.api.resolveImageUrl(bRaw, width: 1440) {
                     AsyncImage(url: bUrl) { img in
                         img.resizable().scaledToFill()
                     } placeholder: {

@@ -222,8 +222,8 @@ private struct FlowReelPage: View {
             ZStack(alignment: .bottom) {
                 // Full-bleed Backdrop / Poster
                 FallbackAsyncImage(
-                    primaryUrl: vm.api.resolveImageUrl(reel.backdrop ?? reel.poster, item: cat, width: 900),
-                    fallbackUrl: vm.api.resolveImageUrl(reel.poster, item: cat, width: 600)
+                    primaryUrl: vm.api.resolveImageUrl(reel.backdrop ?? reel.poster, item: cat, width: 1440),
+                    fallbackUrl: vm.api.resolveImageUrl(reel.poster, item: cat, width: 900)
                 )
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
@@ -985,7 +985,7 @@ struct JournalArticleSheet: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 // Hero Cover Stage
                                 if let cov = art.cover_url, !cov.isEmpty,
-                                   let covUrl = vm.api.resolveImageUrl(cov, width: 900) {
+                                   let covUrl = vm.api.resolveImageUrl(cov, width: 1400) {
                                     ZStack(alignment: .bottomLeading) {
                                         AsyncImage(url: covUrl) { phase in
                                             switch phase {

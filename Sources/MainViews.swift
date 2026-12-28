@@ -1594,8 +1594,8 @@ private struct HeroSlideCard: View {
         Button(action: onTap) {
             ZStack(alignment: .bottomLeading) {
                 FallbackAsyncImage(
-                    primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 780),
-                    fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 500)
+                    primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 1400),
+                    fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 800)
                 )
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 252, maxHeight: 252)
                 .clipped()
@@ -2885,7 +2885,7 @@ struct DetailView: View {
     private var backdropUrl: URL? {
         let raw = (vm.detailExtras?.backdrop?.isEmpty == false ? vm.detailExtras?.backdrop : nil)
             ?? item.nonEmptyBackdrop
-        return vm.api.resolveImageUrl(raw, item: item, width: 780)
+        return vm.api.resolveImageUrl(raw, item: item, width: 1440)
     }
 
     private var currentEpisodeNum: Int? {

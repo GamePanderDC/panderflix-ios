@@ -19,8 +19,8 @@ struct FilmOfTheDayCard: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ZStack(alignment: .bottomLeading) {
                         FallbackAsyncImage(
-                            primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 820),
-                            fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 520)
+                            primaryUrl: api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 1400),
+                            fallbackUrl: api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 800)
                         )
                         .frame(maxWidth: .infinity)
                         .frame(height: 192)
