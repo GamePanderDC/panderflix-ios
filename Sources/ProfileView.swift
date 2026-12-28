@@ -648,34 +648,8 @@ struct ProfileView: View {
     @ViewBuilder
     private var statsStrip: some View {
         if let s = vm.profileData?.stats {
-            let cards: [(String, String)] = [
-                ("Всего", "\(s.total ?? 0)"),
-                ("Фильмы", "\(s.movies ?? 0)"),
-                ("Сериалы", "\(s.series ?? 0)"),
-                ("Аниме", "\(s.anime ?? 0)"),
-                ("Часов", (s.hours_watched ?? 0.0) > 0 ? String(format: "%.1f ч", s.hours_watched ?? 0.0) : "0 ч"),
-                ("Средняя ★", (s.avg_score ?? 0.0) > 0 ? String(format: "%.1f", s.avg_score ?? 0.0) : "—"),
-                ("Серии", "\(s.episodes ?? 0)"),
-            ]
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(cards, id: \.0) { lbl, val in
-                        LiquidGlassCard(cornerRadius: 16) {
-                            VStack(spacing: 2) {
-                                Text(val)
-                                    .font(.system(size: 17, weight: .heavy))
-                                    .foregroundStyle(.white)
-                                Text(lbl)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(PfColors.textSecondary)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                        }
-                    }
-                }
+            ProfileWrappedBentoCard(stats: s)
                 .padding(.horizontal, 16)
-            }
             ProfileInsightsCard(stats: s)
                 .padding(.horizontal, 16)
         }
@@ -1272,6 +1246,211 @@ private struct TelegramSettingsSheet: View {
         notifyEp = tg.notify_episodes ?? true
         notifyDl = tg.notify_downloads ?? true
         seeded = true
+    }
+}
+
+private struct ProfileWrappedBentoCard: View {
+    let stats: ProfileStats
+
+    private let animeViolet = Color(hexString: "#A855F7")
+    private let movieCyan = Color(hexString: "#22D3EE")
+    private let seriesEmerald = Color(hexString: "#10B981")
+
+    var body: some View {
+        let hoursVal = (stats.hours_watched ?? 0.0) > 0 ? String(format: "%.1f ч", stats.hours_watched ?? 0.0) : "0 ч"
+        let avgVal = (stats.avg_score ?? 0.0) > 0 ? String(format: "%.1f", stats.avg_score ?? 0.0) : "—"
+        let totalVal = "\(stats.total ?? 0)"
+        let epsVal = "\(stats.episodes ?? 0)"
+
+        let animeCnt = max(0, stats.anime ?? 0)
+        let moviesCnt = max(0, stats.movies ?? 0)
+        let seriesCnt = max(0, stats.series ?? 0)
+        let catSum = max(1, animeCnt + moviesCnt + seriesCnt)
+
+        let bentoCols = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
+        ]
+
+        LiquidGlassCard(cornerRadius: 22) {
+            ZStack(alignment: .topTrailing) {
+                Circle()
+                    .fill(animeViolet.opacity(0.14))
+                    .frame(width: 140, height: 140)
+                    .blur(radius: 26)
+                    .offset(x: 40, y: -50)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [animeViolet.opacity(0.32), movieCyan.opacity(0.28)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 30, height: 30)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(Color.white.opacity(0.24), lineWidth: 0.9)
+                                )
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Киностатистика")
+                                .font(.system(size: 16, weight: .heavy))
+                                .foregroundStyle(.white)
+                            Text("SPATIAL WRAPPED")
+                                .font(.system(size: 9.5, weight: .heavy))
+                                .kerning(0.8)
+                                .foregroundStyle(movieCyan.opacity(0.9))
+                        }
+                        Spacer()
+                    }
+
+                    LazyVGrid(columns: bentoCols, spacing: 10) {
+                        bentoTile(
+                            value: hoursVal,
+                            label: "Часов просмотрено",
+                            icon: "clock.fill",
+                            tint: movieCyan
+                        )
+                        bentoTile(
+                            value: avgVal,
+                            label: "Средняя оценка ★",
+                            icon: "star.fill",
+                            tint: Color(hexString: "#FBBF24")
+                        )
+                        bentoTile(
+                            value: totalVal,
+                            label: "Всего тайтлов",
+                            icon: "film.stack.fill",
+                            tint: animeViolet
+                        )
+                        bentoTile(
+                            value: epsVal,
+                            label: "Отмечено серий",
+                            icon: "checkmark.circle.fill",
+                            tint: seriesEmerald
+                        )
+                    }
+
+                    // Proportional 3-Segment Distribution Bar (Anime / Movies / Series)
+                    VStack(alignment: .leading, spacing: 8) {
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            let activeParts = [animeCnt, moviesCnt, seriesCnt].filter { $0 > 0 }.count
+                            let gapTotal = CGFloat(max(0, activeParts - 1)) * 3.0
+                            let availW = max(1, w - gapTotal)
+                            let hasAny = (animeCnt + moviesCnt + seriesCnt) > 0
+
+                            if !hasAny {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.10))
+                                    .frame(height: 10)
+                            } else {
+                                HStack(spacing: 3) {
+                                    if animeCnt > 0 {
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [animeViolet, Color(hexString: "#C084FC")],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: max(8, availW * CGFloat(animeCnt) / CGFloat(catSum)), height: 10)
+                                    }
+                                    if moviesCnt > 0 {
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [movieCyan, Color(hexString: "#38BDF8")],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: max(8, availW * CGFloat(moviesCnt) / CGFloat(catSum)), height: 10)
+                                    }
+                                    if seriesCnt > 0 {
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [seriesEmerald, Color(hexString: "#34D399")],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: max(8, availW * CGFloat(seriesCnt) / CGFloat(catSum)), height: 10)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(height: 10)
+
+                        HStack(spacing: 12) {
+                            legendDot(label: "Аниме", count: animeCnt, color: animeViolet)
+                            legendDot(label: "Фильмы", count: moviesCnt, color: movieCyan)
+                            legendDot(label: "Сериалы", count: seriesCnt, color: seriesEmerald)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bentoTile(value: String, label: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                    .background(tint.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Spacer()
+            }
+            Text(value)
+                .font(.system(size: 20, weight: .heavy))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(PfColors.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(tint.opacity(0.24), lineWidth: 0.9)
+        )
+    }
+
+    @ViewBuilder
+    private func legendDot(label: String, count: Int, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(PfColors.textSecondary)
+            Text("\(count)")
+                .font(.system(size: 11.5, weight: .heavy))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
     }
 }
 

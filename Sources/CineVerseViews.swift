@@ -177,6 +177,7 @@ struct HomeLiveTvCard: View {
                         if let rem = remainMinutes {
                             Text("ещё \(rem) мин")
                                 .font(.system(size: 10, weight: .bold))
+                                .monospacedDigit()
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -274,6 +275,281 @@ struct HomeLiveTvCard: View {
             RoundedRectangle(cornerRadius: 19, style: .continuous)
                 .stroke(PfColors.glassBorder, lineWidth: 0.9)
         )
+    }
+}
+
+// MARK: - Live TV 2.0: Featured "Сейчас в эфире · LIVE" Spotlight Card
+
+private let pfSpotlightHmFormatter: DateFormatter = {
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "ru_RU")
+    df.dateFormat = "HH:mm"
+    return df
+}()
+
+private func pfSpotlightLocalHm(_ ts: Int64?, fallback: String?) -> String {
+    guard let ts = ts, ts > 0 else { return fallback ?? "" }
+    return pfSpotlightHmFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+}
+
+func pfSelectLiveTvSpotlight(from channels: [LiveTvChannel]) -> LiveTvChannel? {
+    guard !channels.isEmpty else { return nil }
+    var bestCh: LiveTvChannel? = nil
+    var bestScore = Int.min
+    for (idx, ch) in channels.enumerated() {
+        var sc = 0
+        if ch.is_favorite == true { sc += 150 }
+        let pTitle = ch.program_now?.title ?? ""
+        let pThumb = ch.program_now?.thumb ?? ""
+        if !pTitle.isEmpty { sc += 55 }
+        if !pThumb.isEmpty { sc += 75 }
+        let hay = "\(pTitle) \(ch.program_now?.description ?? "") \(ch.group ?? "") \(ch.name)"
+        if hay.range(of: "кино|фильм|боевик|комед|драм|трилл|фантаст|сериал|премьер", options: [.regularExpression, .caseInsensitive]) != nil {
+            sc += 45
+        }
+        if ch.dvr == true { sc += 10 }
+        let nm = ch.name.lowercased()
+        if nm.contains("hd") || nm.contains("fhd") { sc += 12 }
+        if nm.range(of: "\\+\\d", options: .regularExpression) != nil { sc -= 30 }
+        // Tie-break slightly in favor of earlier channels
+        let finalScore = sc * 1000 - idx
+        if finalScore > bestScore {
+            bestScore = finalScore
+            bestCh = ch
+        }
+    }
+    return bestCh
+}
+
+struct LiveTvSpotlightCard: View {
+    let channel: LiveTvChannel
+    let api: PanderFlixAPI
+    let onPlay: () -> Void
+    let onEpg: () -> Void
+
+    @State private var pulseActive: Bool = false
+
+    private var liveProgress: Double {
+        guard let p = channel.program_now else { return 0 }
+        if let st = p.start_ts, let sp = p.stop_ts, st > 0, sp > st {
+            let nowS = Int64(Date().timeIntervalSince1970)
+            return min(1.0, max(0.03, Double(nowS - st) / Double(max(60, sp - st))))
+        }
+        return min(1.0, max(0.03, p.progress ?? 0.05))
+    }
+
+    private var remainMinutes: Int? {
+        guard let p = channel.program_now else { return nil }
+        if let sp = p.stop_ts, sp > 0 {
+            let rem = Int((sp - Int64(Date().timeIntervalSince1970)) / 60)
+            if rem > 0 { return rem }
+        }
+        if let r = p.remain_min, r > 0 { return r }
+        return nil
+    }
+
+    private var timeRangeLabel: String {
+        guard let p = channel.program_now else { return "" }
+        let st = pfSpotlightLocalHm(p.start_ts, fallback: p.start)
+        let sp = pfSpotlightLocalHm(p.stop_ts, fallback: p.stop)
+        if !st.isEmpty && !sp.isEmpty { return "\(st) – \(sp)" }
+        return st
+    }
+
+    var body: some View {
+        let pNow = channel.program_now
+        let thumbUrl = (pNow?.thumb?.isEmpty == false) ? api.resolveImageUrl(pNow?.thumb, width: 720) : nil
+        let logoUrl = (channel.logo?.isEmpty == false) ? api.resolveImageUrl(channel.logo, width: 160) : nil
+
+        LiquidGlassCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .bottomLeading) {
+                    // Live Program Cover / Channel Fallback
+                    ZStack {
+                        LinearGradient(
+                            colors: [Color(hexString: "#1E293B"), Color(hexString: "#0F172A")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        if let lu = logoUrl {
+                            AsyncImage(url: lu) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFit()
+                                        .frame(width: 110, height: 68)
+                                        .opacity(0.28)
+                                }
+                            }
+                        }
+                        if let tu = thumbUrl {
+                            AsyncImage(url: tu) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFill()
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 196)
+                            .clipped()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 196)
+                    .clipped()
+
+                    // Deep Spotlight Scrim
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.42),
+                            Color.black.opacity(0.14),
+                            Color.black.opacity(0.76),
+                            Color(hexString: "#070B14").opacity(0.96)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 196)
+
+                    // Top Bar: Pulsing Red LIVE Badge + Remaining Time
+                    VStack {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(hexString: "#FF453A").opacity(pulseActive ? 0.15 : 0.65))
+                                        .frame(width: 12, height: 12)
+                                        .scaleEffect(pulseActive ? 1.45 : 0.85)
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text("СЕЙЧАС В ЭФИРЕ · LIVE")
+                                    .font(.system(size: 10, weight: .heavy))
+                                    .kerning(0.5)
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(Color(hexString: "#EF4444").opacity(0.92), in: Capsule())
+                            .shadow(color: Color(hexString: "#EF4444").opacity(0.5), radius: 8)
+
+                            Spacer()
+
+                            if let rem = remainMinutes {
+                                Text("ещё \(rem) мин")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.68), in: Capsule())
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                            }
+                        }
+                        .padding(12)
+                        Spacer()
+                    }
+                    .frame(height: 196)
+
+                    // Bottom Metadata inside Hero Cover
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            if let lu = logoUrl {
+                                AsyncImage(url: lu) { phase in
+                                    if case .success(let img) = phase {
+                                        img.resizable().scaledToFit()
+                                            .frame(width: 24, height: 24)
+                                    }
+                                }
+                                .frame(width: 30, height: 30)
+                                .background(Color.white, in: Circle())
+                            }
+                            Text(channel.name)
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                            if let grp = channel.group, !grp.isEmpty, grp != "Все" {
+                                Text("· \(grp)")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(PfColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if !timeRangeLabel.isEmpty {
+                                Text(timeRangeLabel)
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color(hexString: "#BAE6FD"))
+                            }
+                        }
+
+                        Text((pNow?.title?.isEmpty == false) ? pNow!.title! : "Прямой эфир HLS")
+                            .font(.system(size: 17.5, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+
+                        if pNow != nil {
+                            GeometryReader { barGeo in
+                                let bw = max(1, barGeo.size.width)
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.22))
+                                        .frame(height: 4)
+                                    Capsule()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color(hexString: "#FB923C"), Color(hexString: "#EF4444")],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
+                                        )
+                                        .frame(width: max(10, bw * CGFloat(liveProgress)), height: 4)
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+
+                // Instant Play & EPG Action Bar
+                HStack(spacing: 10) {
+                    Button(action: onPlay) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text("Смотреть эфир")
+                                .font(.system(size: 13.5, weight: .heavy))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(hexString: "#0EA5E9"), PfColors.accent],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                        .shadow(color: PfColors.accent.opacity(0.42), radius: 10, x: 0, y: 3)
+                    }
+                    .buttonStyle(.plain)
+
+                    GlassPillButton(title: "Программа", icon: "list.bullet.rectangle", action: onEpg)
+                }
+                .padding(12)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color(hexString: "#EF4444").opacity(0.32), lineWidth: 1)
+        )
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                pulseActive = true
+            }
+        }
     }
 }
 

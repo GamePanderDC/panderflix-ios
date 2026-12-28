@@ -410,6 +410,7 @@ struct PlayerView: View {
 
     // Sheets & Resume & Up Next Countdown
     @State private var showMoreSettingsSheet: Bool = false
+    @State private var showVoiceoverSheet: Bool = false
     @State private var showEpisodesSheet: Bool = false
     @State private var showTvZapSheet: Bool = false
     @State private var tvZapQuery: String = ""
@@ -421,7 +422,7 @@ struct PlayerView: View {
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var isAnySheetPresented: Bool {
-        showMoreSettingsSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
+        showMoreSettingsSheet || showVoiceoverSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
     }
 
     private var launchSyncKey: String {
@@ -853,6 +854,12 @@ struct PlayerView: View {
             PlayerMoreSettingsSheet(
                 launch: launch,
                 clock: clockHost.clock,
+                gpuOnline: vm.gpuOnline,
+                rx9070AutoEnabled: vm.rx9070AutoEnabled,
+                rx9070Fps60: vm.rx9070Fps60,
+                aiUpscaleMode: vm.resolvedAiMode(for: launch),
+                isHighResStream: vm.isHighResHardwareStream(launch),
+                onlineGpuUpgrading: vm.onlineGpuUpgrading,
                 playbackSpeed: playbackSpeed,
                 ambientLightMode: vm.ambientLightMode,
                 videoGravity: videoGravity,
@@ -861,6 +868,42 @@ struct PlayerView: View {
                 sleepSelectedPresetMinutes: sleepSelectedPresetMinutes,
                 resolvedShikiId: resolvedShikiIdForLaunch,
                 isPartyActive: vm.activeParty != nil,
+                onToggle4kGpu: {
+                    if launch.mode == "hls" || launch.mode == "aniliberty" {
+                        showMoreSettingsSheet = false
+                        vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec)
+                    } else if launch.mode == "torrent" {
+                        showMoreSettingsSheet = false
+                        let nextQ = launch.transcodeQuality.lowercased() == "4k" ? "auto" : "4k"
+                        switchTorrentQuality(nextQ)
+                    } else {
+                        vm.setRx9070Auto(!vm.rx9070AutoEnabled)
+                    }
+                },
+                onToggle60Fps: {
+                    let nextF = !vm.rx9070Fps60
+                    vm.setRx9070Fps60(nextF)
+                    if launch.isOnlineGpu {
+                        showMoreSettingsSheet = false
+                        vm.triggerOnlineGpuUpgrade(for: launch, targetQuality: launch.gpuQuality, resumeOverride: globalPosSec, silentIfOffline: false)
+                    } else if launch.mode == "torrent" && (launch.transcodeQuality.lowercased() == "4k" || launch.transcodeQuality.lowercased().contains("1440p")) {
+                        showMoreSettingsSheet = false
+                        switchTorrentQuality(launch.transcodeQuality)
+                    } else {
+                        vm.showToast("PanderVision 60 FPS: \(nextF ? "Вкл" : "Выкл")")
+                    }
+                },
+                onToggleAnime4k: {
+                    if vm.isHighResHardwareStream(launch) {
+                        vm.showToast("На 4K-потоке Metal AI отключён для плавности")
+                        return
+                    }
+                    let cur = vm.resolvedAiMode(for: launch)
+                    let next = (cur == "anime4k") ? "off" : "anime4k"
+                    vm.aiUpscaleMode = next
+                    vm.store.aiUpscaleMode = next
+                    vm.showToast("Улучшение картинки: \(pfHumanizeAiMode(next))")
+                },
                 onSelectSpeed: { sp in
                     playbackSpeed = sp
                     if isPlaying && !rate2xActive { player.rate = sp }
@@ -907,6 +950,52 @@ struct PlayerView: View {
                 },
                 onDismiss: {
                     showMoreSettingsSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .modifier(LiquidGlassSheetBackgroundModifier())
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showVoiceoverSheet) {
+            PlayerVoiceoverSheet(
+                launch: launch,
+                animeVoices: (launch.mode == "aniliberty" && vm.activeDetailItem?.stableUid == launch.item.stableUid) ? vm.detailAnimeVoices : [],
+                audioBoostEnabled: vm.audioBoostEnabled,
+                onSelectLocalAudio: { idx in
+                    showVoiceoverSheet = false
+                    switchLocalAudioTrack(idx)
+                },
+                onSelectOnlineAudio: { idx in
+                    showVoiceoverSheet = false
+                    selectOnlineAudio(idx)
+                },
+                onSelectTorrentAudio: { idx in
+                    showVoiceoverSheet = false
+                    switchAudioTrack(idx)
+                },
+                onSelectEmbedStudio: { stName in
+                    showVoiceoverSheet = false
+                    vm.saveTitleSourceSelection(launch.item, mode: "embed", studio: stName)
+                    let targetEps = launch.embedPackSnapshot?.studio_episodes?[stName]
+                        ?? launch.embedPackSnapshot?.episodes
+                        ?? launch.embedEpisodes
+                    let epIdx = launch.episodeNum.flatMap { n in targetEps.firstIndex(where: { $0.ordinal == n }) }
+                        ?? min(max(0, launch.embedIndex), max(0, targetEps.count - 1))
+                    vm.playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: targetEps, resumeSec: globalPosSec)
+                },
+                onSelectAnimeVoice: { src in
+                    showVoiceoverSheet = false
+                    let targetIdx = launch.episodeNum.flatMap { n in src.episodes.firstIndex(where: { $0.ordinal == n }) }
+                        ?? min(max(0, launch.aniIndex), max(0, src.episodes.count - 1))
+                    vm.playAniLiberty(launch.item, src: src, index: targetIdx, quality: launch.aniQuality, resumeSec: globalPosSec)
+                },
+                onToggleAudioBoost: {
+                    vm.toggleAudioBoost()
+                    configureAudioSession()
+                },
+                onDismiss: {
+                    showVoiceoverSheet = false
                 }
             )
             .presentationDetents([.medium, .large])
@@ -1180,97 +1269,19 @@ struct PlayerView: View {
                         }
                     }
 
-                    // Audio, Studios & Dialogue Boost Menu
-                    Menu {
-                        if launch.mode == "local" && launch.localAudioStreams.count > 1 {
-                            Section("Аудиодорожки") {
-                                ForEach(launch.localAudioStreams) { st in
-                                    Button {
-                                        switchLocalAudioTrack(st.Index ?? 0)
-                                    } label: {
-                                        if st.Index == launch.localAudioStreamIndex {
-                                            Label(st.displayLabel, systemImage: "checkmark")
-                                        } else {
-                                            Text(st.displayLabel)
-                                        }
-                                    }
-                                }
-                            }
-                        } else if launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1) {
-                            if !launch.audioTracks.isEmpty {
-                                Section("Дорожки внутри плеера") {
-                                    ForEach(launch.audioTracks) { tr in
-                                        Button {
-                                            selectOnlineAudio(tr.resolvedIndex)
-                                        } label: {
-                                            let lbl = (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
-                                            if tr.resolvedIndex == launch.audioIndex {
-                                                Label(lbl, systemImage: "checkmark")
-                                            } else {
-                                                Text(lbl)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let studios = launch.embedPackSnapshot?.studios, !studios.isEmpty {
-                                Section("Озвучки и источники (\(studios.count))") {
-                                    ForEach(Array(studios.enumerated()), id: \.offset) { _, st in
-                                        let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
-                                        Button {
-                                            vm.saveTitleSourceSelection(launch.item, mode: "embed", studio: stName)
-                                            let targetEps = launch.embedPackSnapshot?.studio_episodes?[stName]
-                                                ?? launch.embedPackSnapshot?.episodes
-                                                ?? launch.embedEpisodes
-                                            let epIdx = launch.episodeNum.flatMap { n in targetEps.firstIndex(where: { $0.ordinal == n }) }
-                                                ?? min(max(0, launch.embedIndex), max(0, targetEps.count - 1))
-                                            vm.playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: targetEps, resumeSec: globalPosSec)
-                                        } label: {
-                                            if launch.embedStudio.caseInsensitiveCompare(stName) == .orderedSame {
-                                                Label(stName, systemImage: "checkmark")
-                                            } else {
-                                                Label(stName, systemImage: "film")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if launch.audioTracks.count > 1 {
-                            Section("Аудиодорожки") {
-                                ForEach(launch.audioTracks) { tr in
-                                    Button {
-                                        switchAudioTrack(tr.resolvedIndex)
-                                    } label: {
-                                        if tr.resolvedIndex == launch.audioIndex {
-                                            Label(tr.displayLabel, systemImage: "checkmark")
-                                        } else {
-                                            Text(tr.displayLabel)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Section("Обработка звука") {
-                            Button {
-                                vm.toggleAudioBoost()
-                            } label: {
-                                if vm.audioBoostEnabled {
-                                    Label("Усиление диалогов (Вкл)", systemImage: "checkmark")
-                                } else {
-                                    Label("Усиление диалогов", systemImage: "speaker.wave.3.fill")
-                                }
-                            }
-                        }
-                    } label: {
-                        let hasMulti = (launch.mode == "local" && launch.localAudioStreams.count > 1)
-                            || (launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1))
-                            || launch.audioTracks.count > 1
-                        HudIconLabel(
-                            icon: "waveform",
-                            label: hasMulti ? "Звук" : nil,
-                            active: vm.audioBoostEnabled
-                        )
+                    // Audio, Voiceovers & Dialogue Boost Sheet Trigger (Popovers 2.0)
+                    let hasMultiAudio = (launch.mode == "local" && launch.localAudioStreams.count > 1)
+                        || (launch.mode == "hls" && (launch.audioTracks.count > 1 || (launch.embedPackSnapshot?.studios?.count ?? 0) > 1))
+                        || (launch.mode == "aniliberty" && vm.activeDetailItem?.stableUid == launch.item.stableUid && vm.detailAnimeVoices.count > 1)
+                        || launch.audioTracks.count > 1
+                    HudIconPill(
+                        icon: "waveform",
+                        label: hasMultiAudio ? "Озвучка" : nil,
+                        active: vm.audioBoostEnabled
+                    ) {
+                        hideHudTask?.cancel()
+                        hideHudTask = nil
+                        showVoiceoverSheet = true
                     }
 
                     // Subtitles Menu (embedded + delay + style + OpenSubtitles)
@@ -1509,6 +1520,7 @@ struct PlayerView: View {
                 clock: clockHost.clock,
                 api: vm.api,
                 launch: launch,
+                skipSegments: vm.playerSkipSegments,
                 spacing: isLandscape ? 6 : 10,
                 showRemainingTime: vm.showRemainingTime,
                 onToggleRemainingTime: {
@@ -2028,28 +2040,16 @@ struct PlayerView: View {
                 // Unified Auto-Skip (AniLiberty + AniSkip / MKV Chapters)
                 if vm.autoSkipEnabled && isPlaying && !isScrubbing && !vm.onlineGpuUpgrading && pendingResumeSeekSec <= 1.0 {
                     let g = current.seekOffsetSec + sec
-                    var handledAni = false
-                    if current.mode == "aniliberty", let ani = current.aniliberty, current.aniIndex >= 0, current.aniIndex < ani.episodes.count {
-                        let ep = ani.episodes[current.aniIndex]
-                        if let op = ep.resolvedOpening, g >= op.start + 0.4 && g < op.stop - 2.0 {
-                            handledAni = true
-                            let key = "op:\(current.aniIndex)"
-                            if !autoSkippedSegments.contains(key) {
-                                performSkip(key: key, label: "Пропустить заставку", target: op.stop, isOutro: false, autoToast: "Автопропуск заставки")
-                            }
-                        } else if let ed = ep.resolvedEnding, g >= ed.start + 0.4 && g < ed.stop - 2.0 {
-                            handledAni = true
-                            let key = "ed:\(current.aniIndex)"
-                            if !autoSkippedSegments.contains(key) {
-                                performSkip(key: key, label: "Пропустить эндинг", target: ed.stop, isOutro: true, autoToast: "Автопропуск эндинга")
-                            }
-                        }
-                    }
-                    if !handledAni, let seg = vm.playerSkipSegments.first(where: { g >= $0.start + 0.4 && g < $0.end - 2.0 }) {
-                        let key = "sk:\(seg.type):\(Int(seg.start))"
-                        if !autoSkippedSegments.contains(key) {
-                            let segLbl = seg.type == "ed" ? "эндинга" : (seg.type == "recap" ? "повтора" : "заставки")
-                            performSkip(key: key, label: seg.label ?? "Пропустить", target: seg.end, isOutro: seg.type == "ed", autoToast: "Автопропуск \(segLbl)")
+                    let resolvedSegs = pfCollectSkipSegments(launch: current, skipSegments: vm.playerSkipSegments)
+                    if let seg = resolvedSegs.first(where: { g >= $0.start + 0.4 && g < $0.end - 2.0 }) {
+                        if !autoSkippedSegments.contains(seg.key) {
+                            performSkip(
+                                key: seg.key,
+                                label: seg.buttonLabel,
+                                target: seg.end,
+                                isOutro: seg.kind.isOutro,
+                                autoToast: seg.kind.autoToastLabel
+                            )
                         }
                     }
                 }
@@ -3313,6 +3313,126 @@ private struct PlayerSubtitleClockLayer: View {
     }
 }
 
+// MARK: - Unified Skip & Chapter Segment Classification
+
+private enum PfSkipKind {
+    case opening
+    case ending
+    case recap
+
+    static func classify(type: String, label: String?) -> PfSkipKind {
+        let t = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lbl = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t == "ed" || t == "mixed-ed" || t == "outro" || t.contains("ending") || t.hasSuffix("-ed")
+            || lbl.contains("эндинг") || lbl.contains("ending") || lbl.contains("outro") || lbl.contains("титр") {
+            return .ending
+        }
+        if t == "recap" || lbl.contains("рекап") || lbl.contains("повтор") || lbl.contains("ранее") || lbl.contains("recap") {
+            return .recap
+        }
+        return .opening
+    }
+
+    var isOutro: Bool { self == .ending }
+
+    var skipButtonLabel: String {
+        switch self {
+        case .opening: return "Пропустить опенинг"
+        case .ending: return "Пропустить эндинг"
+        case .recap: return "Пропустить рекап"
+        }
+    }
+
+    var autoToastLabel: String {
+        switch self {
+        case .opening: return "Автопропуск опенинга"
+        case .ending: return "Автопропуск эндинга"
+        case .recap: return "Автопропуск рекапа"
+        }
+    }
+
+    var chapterPillTitle: String {
+        switch self {
+        case .opening: return "Опенинг"
+        case .ending: return "Эндинг"
+        case .recap: return "Рекап"
+        }
+    }
+
+    /// Timeline bar highlight color: OP/Intro -> Violet #A855F7, ED/Recap -> Amber #FBBF24
+    var trackColor: Color {
+        switch self {
+        case .opening: return Color(hexString: "#A855F7")
+        case .ending, .recap: return Color(hexString: "#FBBF24")
+        }
+    }
+
+    /// Active chapter pill color: OP violet, ED amber, Recap cyan
+    var badgeColor: Color {
+        switch self {
+        case .opening: return Color(hexString: "#A855F7")
+        case .ending: return Color(hexString: "#FBBF24")
+        case .recap: return Color(hexString: "#22D3EE")
+        }
+    }
+}
+
+private struct PfResolvedSkipSegment: Identifiable {
+    let id: String
+    let key: String
+    let kind: PfSkipKind
+    let start: Double
+    let end: Double
+    let buttonLabel: String
+}
+
+private func pfCollectSkipSegments(launch: PlayerLaunch, skipSegments: [SkipSegment]) -> [PfResolvedSkipSegment] {
+    var out: [PfResolvedSkipSegment] = []
+    if launch.mode == "aniliberty",
+       let ani = launch.aniliberty,
+       launch.aniIndex >= 0,
+       launch.aniIndex < ani.episodes.count {
+        let ep = ani.episodes[launch.aniIndex]
+        if let op = ep.resolvedOpening, op.stop > op.start {
+            out.append(PfResolvedSkipSegment(
+                id: "ani_op_\(launch.aniIndex)_\(Int(op.start))",
+                key: "op:\(launch.aniIndex)",
+                kind: .opening,
+                start: op.start,
+                end: op.stop,
+                buttonLabel: PfSkipKind.opening.skipButtonLabel
+            ))
+        }
+        if let ed = ep.resolvedEnding, ed.stop > ed.start {
+            out.append(PfResolvedSkipSegment(
+                id: "ani_ed_\(launch.aniIndex)_\(Int(ed.start))",
+                key: "ed:\(launch.aniIndex)",
+                kind: .ending,
+                start: ed.start,
+                end: ed.stop,
+                buttonLabel: PfSkipKind.ending.skipButtonLabel
+            ))
+        }
+    }
+    let sourceSegs = skipSegments.isEmpty ? launch.initialSkipSegments : skipSegments
+    for seg in sourceSegs where seg.end > seg.start {
+        let kind = PfSkipKind.classify(type: seg.type, label: seg.label)
+        let dup = out.contains { existing in
+            existing.kind == kind && abs(existing.start - seg.start) < 4.0 && abs(existing.end - seg.end) < 6.0
+        }
+        if dup { continue }
+        out.append(PfResolvedSkipSegment(
+            id: "sk_\(seg.type)_\(Int(seg.start))_\(Int(seg.end))",
+            key: "sk:\(seg.type):\(Int(seg.start))",
+            kind: kind,
+            start: seg.start,
+            end: seg.end,
+            buttonLabel: kind.skipButtonLabel
+        ))
+    }
+    return out.sorted { $0.start < $1.start }
+}
+
 private struct PlayerSkipClockOverlay: View {
     @ObservedObject var clock: PlayerPlaybackClock
     let launch: PlayerLaunch
@@ -3322,40 +3442,93 @@ private struct PlayerSkipClockOverlay: View {
     let isLandscape: Bool
     let onSkip: (_ key: String, _ label: String, _ target: Double, _ isOutro: Bool) -> Void
 
-    private var currentSkipButton: (key: String, label: String, target: Double, isOutro: Bool)? {
+    private var currentSkip: (seg: PfResolvedSkipSegment, remaining: Double, progress: Double)? {
         guard upNextSeconds == nil && !launch.isOnlineGpuWarming else { return nil }
         let t = launch.seekOffsetSec + clock.localPosSec
-        if launch.mode == "aniliberty", let ani = launch.aniliberty,
-           launch.aniIndex >= 0, launch.aniIndex < ani.episodes.count {
-            let ep = ani.episodes[launch.aniIndex]
-            if let op = ep.resolvedOpening, t >= op.start && t < (op.stop - 1.5) {
-                return ("op:\(launch.aniIndex)", "Пропустить заставку", op.stop, false)
-            }
-            if let ed = ep.resolvedEnding, t >= ed.start && t < (ed.stop - 1.5) {
-                return ("ed:\(launch.aniIndex)", "Пропустить эндинг", ed.stop, true)
-            }
-        }
-        if let seg = skipSegments.first(where: { t >= $0.start && t < ($0.end - 1.5) }) {
-            let key = "sk:\(seg.type):\(Int(seg.start))"
-            let fallbackLbl = seg.type == "ed" ? "Пропустить эндинг" : (seg.type == "recap" ? "Пропустить повтор" : "Пропустить заставку")
-            return (key, seg.label ?? fallbackLbl, seg.end, seg.type == "ed")
-        }
-        return nil
+        let segs = pfCollectSkipSegments(launch: launch, skipSegments: skipSegments)
+        guard let seg = segs.first(where: { t >= $0.start && t < ($0.end - 1.2) }) else { return nil }
+        let total = max(1.0, seg.end - seg.start)
+        let rem = max(0.0, seg.end - t)
+        let prog = min(1.0, max(0.0, rem / total))
+        return (seg, rem, prog)
     }
 
     var body: some View {
-        if let skip = currentSkipButton {
+        if let active = currentSkip {
             VStack {
                 Spacer()
                 HStack {
                     Spacer()
-                    GlassPillButton(title: skip.label, icon: "forward.end.fill", primary: true) {
-                        onSkip(skip.key, skip.label, skip.target, skip.isOutro)
+                    Button {
+                        onSkip(active.seg.key, active.seg.buttonLabel, active.seg.end, active.seg.kind.isOutro)
+                    } label: {
+                        HStack(spacing: 9) {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white.opacity(0.22), lineWidth: 2.2)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(active.progress))
+                                    .stroke(
+                                        LinearGradient(
+                                            colors: [Color(hexString: "#BAE6FD"), Color(hexString: "#38BDF8")],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                Image(systemName: "forward.end.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 26, height: 26)
+
+                            Text(active.seg.buttonLabel)
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+
+                            Text(formatSecondsClock(active.remaining))
+                                .font(.system(size: 12, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color(hexString: "#E0F2FE"))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.32), in: Capsule())
+                        }
+                        .padding(.leading, 8)
+                        .padding(.trailing, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            ZStack {
+                                Capsule().fill(.ultraThinMaterial)
+                                Capsule().fill(
+                                    LinearGradient(
+                                        colors: [Color(hexString: "#0284C7").opacity(0.46), Color(hexString: "#38BDF8").opacity(0.26)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            }
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                LinearGradient(
+                                    colors: [Color(hexString: "#7DD3FC").opacity(0.95), Color(hexString: "#0EA5E9").opacity(0.65)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.25
+                            )
+                        )
+                        .shadow(color: Color(hexString: "#38BDF8").opacity(0.42), radius: 14, x: 0, y: 4)
                     }
+                    .buttonStyle(.plain)
                     .padding(.trailing, 18)
-                    .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 28)
+                    .padding(.bottom, showHud ? (isLandscape ? 112 : 148) : 28)
                 }
             }
+            .transition(.move(edge: .trailing).combined(with: .opacity))
             .zIndex(30)
         }
     }
@@ -3365,6 +3538,7 @@ private struct PlayerTimeScrubberSection: View {
     @ObservedObject var clock: PlayerPlaybackClock
     let api: PanderFlixAPI
     let launch: PlayerLaunch
+    let skipSegments: [SkipSegment]
     let spacing: CGFloat
     let showRemainingTime: Bool
     let onToggleRemainingTime: () -> Void
@@ -3391,6 +3565,10 @@ private struct PlayerTimeScrubberSection: View {
     }
 
     var body: some View {
+        let dur = max(1.0, totalDurationSec)
+        let curTime = min(dur, max(0.0, isScrubbing ? scrubTargetSec : globalPosSec))
+        let resolvedSegs = pfCollectSkipSegments(launch: launch, skipSegments: skipSegments)
+        let activeChapter = resolvedSegs.first(where: { curTime >= $0.start && curTime < $0.end })
         let thumbSec = max(0, Int(scrubTargetSec))
         let previewThumbUrl: URL? = {
             if launch.mode == "torrent" && !launch.torrentHash.isEmpty {
@@ -3418,6 +3596,7 @@ private struct PlayerTimeScrubberSection: View {
                     )
                     Text(formatSecondsClock(scrubTargetSec))
                         .font(.system(size: 12, weight: .bold))
+                        .monospacedDigit()
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
@@ -3425,41 +3604,126 @@ private struct PlayerTimeScrubberSection: View {
                 }
             }
 
-            HStack(spacing: 12) {
-                Text(formatSecondsClock(isScrubbing ? scrubTargetSec : globalPosSec))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-
-                Slider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubTargetSec : min(totalDurationSec, max(0, globalPosSec)) },
-                        set: { newVal in scrubTargetSec = newVal }
-                    ),
-                    in: 0...max(1.0, totalDurationSec),
-                    onEditingChanged: { editing in
-                        if editing {
-                            scrubTargetSec = globalPosSec
-                            isScrubbing = true
-                            onScrubbingChanged(true)
-                        } else {
-                            isScrubbing = false
-                            onScrubbingChanged(false)
-                            onCommitSeek(scrubTargetSec)
-                        }
+            // Glowing Chapter Pill (ONLY shown while inside an OP / ED / Recap segment)
+            if let ch = activeChapter {
+                HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(ch.kind.badgeColor)
+                            .frame(width: 6.5, height: 6.5)
+                            .shadow(color: ch.kind.badgeColor.opacity(0.9), radius: 4)
+                        Text(ch.kind.chapterPillTitle)
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundStyle(.white)
                     }
-                )
-                .tint(PfColors.accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(ch.kind.badgeColor.opacity(0.22), in: Capsule())
+                    .overlay(
+                        Capsule().stroke(ch.kind.badgeColor.opacity(0.68), lineWidth: 1)
+                    )
+                    .shadow(color: ch.kind.badgeColor.opacity(0.35), radius: 8)
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+
+            HStack(spacing: 12) {
+                Text(formatSecondsClock(curTime))
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 42, alignment: .leading)
+
+                GeometryReader { trackGeo in
+                    let w = max(1.0, trackGeo.size.width)
+                    let trackH: CGFloat = isScrubbing ? 7 : 5
+                    let playRatio = CGFloat(min(1.0, max(0.0, curTime / dur)))
+                    let bufGlobal = launch.seekOffsetSec + clock.bufferedEndSec
+                    let bufRatio = CGFloat(min(1.0, max(0.0, bufGlobal / dur)))
+                    let knobSize: CGFloat = isScrubbing ? 17 : 13
+
+                    ZStack(alignment: .leading) {
+                        // Base Track
+                        Capsule()
+                            .fill(Color.white.opacity(0.18))
+                            .frame(height: trackH)
+
+                        // Buffered Range
+                        if bufRatio > 0.01 {
+                            Capsule()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(width: w * bufRatio, height: trackH)
+                        }
+
+                        // Played Fill
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [PfColors.accent, Color(hexString: "#38BDF8")],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(trackH, w * playRatio), height: trackH)
+
+                        // Chapter Segments Overlay (OP violet #A855F7, ED/Recap amber #FBBF24)
+                        ForEach(resolvedSegs) { seg in
+                            let sRatio = CGFloat(min(1.0, max(0.0, seg.start / dur)))
+                            let eRatio = CGFloat(min(1.0, max(0.0, seg.end / dur)))
+                            if eRatio > sRatio {
+                                let segX = w * sRatio
+                                let segW = max(3.5, w * (eRatio - sRatio))
+                                Capsule()
+                                    .fill(seg.kind.trackColor.opacity(0.92))
+                                    .frame(width: segW, height: trackH)
+                                    .shadow(color: seg.kind.trackColor.opacity(0.55), radius: 3)
+                                    .offset(x: segX)
+                            }
+                        }
+
+                        // Scrubbing Thumb
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: knobSize, height: knobSize)
+                            .shadow(color: PfColors.accent.opacity(0.75), radius: isScrubbing ? 7 : 4)
+                            .offset(x: max(0, min(w - knobSize, w * playRatio - knobSize * 0.5)))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let frac = Double(min(1.0, max(0.0, value.location.x / w)))
+                                scrubTargetSec = frac * dur
+                                if !isScrubbing {
+                                    isScrubbing = true
+                                    onScrubbingChanged(true)
+                                }
+                            }
+                            .onEnded { value in
+                                let frac = Double(min(1.0, max(0.0, value.location.x / w)))
+                                let finalSec = frac * dur
+                                scrubTargetSec = finalSec
+                                isScrubbing = false
+                                onScrubbingChanged(false)
+                                onCommitSeek(finalSec)
+                            }
+                    )
+                }
+                .frame(height: 28)
 
                 Button {
                     onToggleRemainingTime()
                 } label: {
-                    let curTime = isScrubbing ? scrubTargetSec : globalPosSec
                     let rightText = showRemainingTime
-                        ? "-\(formatSecondsClock(max(0.0, totalDurationSec - curTime)))"
-                        : formatSecondsClock(totalDurationSec)
+                        ? "-\(formatSecondsClock(max(0.0, dur - curTime)))"
+                        : formatSecondsClock(dur)
                     Text(rightText)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(PfColors.textSecondary)
+                        .frame(minWidth: 46, alignment: .trailing)
                 }
                 .buttonStyle(.plain)
             }
@@ -3491,6 +3755,12 @@ private struct PlayerSettingsSleepPreset: Identifiable {
 private struct PlayerMoreSettingsSheet: View {
     let launch: PlayerLaunch
     @ObservedObject var clock: PlayerPlaybackClock
+    let gpuOnline: Bool
+    let rx9070AutoEnabled: Bool
+    let rx9070Fps60: Bool
+    let aiUpscaleMode: String
+    let isHighResStream: Bool
+    let onlineGpuUpgrading: Bool
     let playbackSpeed: Float
     let ambientLightMode: String
     let videoGravity: AVLayerVideoGravity
@@ -3500,6 +3770,9 @@ private struct PlayerMoreSettingsSheet: View {
     let resolvedShikiId: String
     let isPartyActive: Bool
 
+    let onToggle4kGpu: () -> Void
+    let onToggle60Fps: () -> Void
+    let onToggleAnime4k: () -> Void
     let onSelectSpeed: (Float) -> Void
     let onSelectAmbient: (String) -> Void
     let onSelectGravity: (AVLayerVideoGravity) -> Void
@@ -3810,10 +4083,179 @@ private struct PlayerMoreSettingsSheet: View {
         }
     }
 
+    private var is4kGpuActive: Bool {
+        if launch.mode == "hls" || launch.mode == "aniliberty" {
+            return launch.isOnlineGpu || onlineGpuUpgrading
+        }
+        if launch.mode == "torrent" {
+            return launch.transcodeQuality.lowercased() == "4k"
+        }
+        return rx9070AutoEnabled
+    }
+
+    @ViewBuilder
+    private func pvTogglePill(
+        title: String,
+        subtitle: String,
+        icon: String,
+        active: Bool,
+        tint: Color,
+        dimmed: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(active ? tint : .white.opacity(dimmed ? 0.45 : 0.78))
+                    Spacer(minLength: 2)
+                    Circle()
+                        .fill(active ? tint : Color.white.opacity(0.20))
+                        .frame(width: 7, height: 7)
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(.white.opacity(dimmed ? 0.55 : 1.0))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(active ? tint.opacity(0.95) : PfColors.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(active ? tint.opacity(0.20) : Color.white.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(active ? tint.opacity(0.75) : Color.white.opacity(0.14), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var panderVisionCard: some View {
+        let emerald = Color(hexString: "#34D399")
+        let cyan = Color(hexString: "#22D3EE")
+        let statusLabel: String = {
+            if onlineGpuUpgrading || launch.isOnlineGpuWarming { return "Подготовка…" }
+            if is4kGpuActive { return "Активно" }
+            return gpuOnline ? "Готов" : "Офлайн"
+        }()
+        let statusColor: Color = is4kGpuActive ? emerald : (gpuOnline ? cyan : PfColors.textSecondary)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [emerald.opacity(0.28), cyan.opacity(0.24)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 36, height: 36)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(emerald.opacity(0.55), lineWidth: 1)
+                        )
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(emerald)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PanderVision 4K")
+                        .font(.system(size: 15.5, weight: .heavy))
+                        .foregroundStyle(.white)
+                    Text(is4kGpuActive ? "Аппаратный нейро-апскейл 4K" : "Мгновенное улучшение потока")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PfColors.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                    Text(statusLabel)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(statusColor)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(statusColor.opacity(0.16), in: Capsule())
+                .overlay(Capsule().stroke(statusColor.opacity(0.45), lineWidth: 0.9))
+            }
+
+            HStack(spacing: 8) {
+                pvTogglePill(
+                    title: "4K GPU",
+                    subtitle: is4kGpuActive ? "Вкл" : "Выкл",
+                    icon: "sparkles.tv.fill",
+                    active: is4kGpuActive,
+                    tint: emerald,
+                    action: onToggle4kGpu
+                )
+                pvTogglePill(
+                    title: "60 FPS",
+                    subtitle: rx9070Fps60 ? "Плавный" : "Оригинал",
+                    icon: "waveform.path.ecg",
+                    active: rx9070Fps60,
+                    tint: cyan,
+                    action: onToggle60Fps
+                )
+                pvTogglePill(
+                    title: "Anime4K",
+                    subtitle: isHighResStream ? "В 4K GPU" : (aiUpscaleMode == "anime4k" ? "Metal AI" : "Выкл"),
+                    icon: "wand.and.stars",
+                    active: !isHighResStream && aiUpscaleMode == "anime4k",
+                    tint: Color(hexString: "#A855F7"),
+                    dimmed: isHighResStream,
+                    action: onToggleAnime4k
+                )
+            }
+        }
+        .padding(14)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [emerald.opacity(0.13), cyan.opacity(0.09), Color.white.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [emerald.opacity(0.72), cyan.opacity(0.62)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.2
+                )
+        )
+        .shadow(color: emerald.opacity(0.18), radius: 14, x: 0, y: 4)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    panderVisionCard
                     playbackSection
                     actionsSection
                 }
@@ -3830,5 +4272,254 @@ private struct PlayerMoreSettingsSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct PlayerVoiceoverSheet: View {
+    let launch: PlayerLaunch
+    let animeVoices: [AniLibertySource]
+    let audioBoostEnabled: Bool
+    let onSelectLocalAudio: (Int) -> Void
+    let onSelectOnlineAudio: (Int) -> Void
+    let onSelectTorrentAudio: (Int) -> Void
+    let onSelectEmbedStudio: (String) -> Void
+    let onSelectAnimeVoice: (AniLibertySource) -> Void
+    let onToggleAudioBoost: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var searchQuery: String = ""
+
+    private var studiosList: [EmbedStudioInfo] {
+        launch.mode == "hls" ? (launch.embedPackSnapshot?.studios ?? []) : []
+    }
+
+    private var totalOptionsCount: Int {
+        if launch.mode == "local" {
+            return launch.localAudioStreams.count
+        }
+        if launch.mode == "hls" {
+            return launch.audioTracks.count + studiosList.count
+        }
+        if launch.mode == "aniliberty" {
+            return max(launch.audioTracks.count, animeVoices.count)
+        }
+        return launch.audioTracks.count
+    }
+
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var body: some View {
+        let q = trimmedQuery
+        let showSearch = totalOptionsCount > 5
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if showSearch {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(PfColors.textSecondary)
+                            TextField("Поиск озвучки…", text: $searchQuery)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .foregroundStyle(.white)
+                            if !searchQuery.isEmpty {
+                                Button { searchQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(PfColors.textSecondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(PfColors.glassBorder, lineWidth: 1)
+                        )
+                    }
+
+                    // Local Server Audio Streams
+                    if launch.mode == "local" && !launch.localAudioStreams.isEmpty {
+                        let filtered = launch.localAudioStreams.filter { st in
+                            q.isEmpty || st.displayLabel.lowercased().contains(q)
+                        }
+                        voiceSection(title: "Аудиодорожки (\(filtered.count))") {
+                            if filtered.isEmpty {
+                                emptySearchHint
+                            } else {
+                                ForEach(filtered) { st in
+                                    let active = st.Index == launch.localAudioStreamIndex
+                                    voiceRow(title: st.displayLabel, icon: "waveform", active: active) {
+                                        onSelectLocalAudio(st.Index ?? 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Online HLS Internal Tracks + Embed Studios
+                    if launch.mode == "hls" {
+                        if !launch.audioTracks.isEmpty {
+                            let filteredTracks = launch.audioTracks.filter { tr in
+                                let lbl = (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
+                                return q.isEmpty || lbl.lowercased().contains(q)
+                            }
+                            if !filteredTracks.isEmpty || q.isEmpty {
+                                voiceSection(title: "Дорожки внутри плеера (\(filteredTracks.count))") {
+                                    ForEach(filteredTracks) { tr in
+                                        let lbl = (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
+                                        voiceRow(title: lbl, icon: "speaker.wave.2.fill", active: tr.resolvedIndex == launch.audioIndex) {
+                                            onSelectOnlineAudio(tr.resolvedIndex)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !studiosList.isEmpty {
+                            let filteredStudios = studiosList.filter { st in
+                                let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
+                                return q.isEmpty || stName.lowercased().contains(q)
+                            }
+                            voiceSection(title: "Озвучки и источники (\(filteredStudios.count))") {
+                                if filteredStudios.isEmpty {
+                                    emptySearchHint
+                                } else {
+                                    ForEach(Array(filteredStudios.enumerated()), id: \.offset) { _, st in
+                                        let stName = (st.team?.isEmpty == false ? st.team! : (st.player ?? "Озвучка"))
+                                        let active = launch.embedStudio.caseInsensitiveCompare(stName) == .orderedSame
+                                        voiceRow(title: stName, icon: "film", active: active) {
+                                            onSelectEmbedStudio(stName)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if launch.mode == "aniliberty" && animeVoices.count > 1 {
+                        let filteredVoices = animeVoices.filter { src in
+                            let nm = (src.name?.isEmpty == false ? src.name! : "Озвучка")
+                            return q.isEmpty || nm.lowercased().contains(q)
+                        }
+                        voiceSection(title: "Озвучки (\(filteredVoices.count))") {
+                            if filteredVoices.isEmpty {
+                                emptySearchHint
+                            } else {
+                                ForEach(Array(filteredVoices.enumerated()), id: \.offset) { _, src in
+                                    let nm = (src.name?.isEmpty == false ? src.name! : "Озвучка")
+                                    let active = ((src.alias == launch.aniliberty?.alias && !(src.alias ?? "").isEmpty) || src.name == launch.aniliberty?.name)
+                                    voiceRow(title: "\(nm) (\(src.episodes.count) сер.)", icon: "bolt.fill", active: active) {
+                                        onSelectAnimeVoice(src)
+                                    }
+                                }
+                            }
+                        }
+                    } else if launch.mode != "local" && launch.audioTracks.count > 1 {
+                        let filtered = launch.audioTracks.filter { tr in
+                            q.isEmpty || tr.displayLabel.lowercased().contains(q)
+                        }
+                        voiceSection(title: "Аудиодорожки (\(filtered.count))") {
+                            if filtered.isEmpty {
+                                emptySearchHint
+                            } else {
+                                ForEach(filtered) { tr in
+                                    voiceRow(title: tr.displayLabel, icon: "waveform", active: tr.resolvedIndex == launch.audioIndex) {
+                                        onSelectTorrentAudio(tr.resolvedIndex)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Audio Processing Section
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Обработка звука")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(PfColors.textSecondary)
+                            .padding(.horizontal, 4)
+
+                        Toggle(isOn: Binding(
+                            get: { audioBoostEnabled },
+                            set: { _ in onToggleAudioBoost() }
+                        )) {
+                            Label("Усиление диалогов", systemImage: "speaker.wave.3.fill")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .tint(PfColors.accent)
+                        .padding(14)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+            .navigationTitle("Озвучка и звук")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { onDismiss() }
+                        .fontWeight(.bold)
+                }
+            }
+        }
+    }
+
+    private var emptySearchHint: some View {
+        Text("Ничего не найдено по запросу «\(searchQuery)»")
+            .font(.system(size: 13))
+            .foregroundStyle(PfColors.textSecondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private func voiceSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(PfColors.textSecondary)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private func voiceRow(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(active ? PfColors.accent : PfColors.textSecondary)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.system(size: 14.5, weight: active ? .bold : .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(PfColors.accent)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(active ? PfColors.accent.opacity(0.14) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

@@ -899,6 +899,15 @@ struct HomeView: View {
                                 .foregroundStyle(PfColors.textSecondary)
                                 .padding(20)
                         } else {
+                            if qLow.isEmpty, let spotlight = pfSelectLiveTvSpotlight(from: tvList) {
+                                LiveTvSpotlightCard(
+                                    channel: spotlight,
+                                    api: vm.api,
+                                    onPlay: { vm.playLiveTvChannel(spotlight) },
+                                    onEpg: { vm.openLiveTvEpg(spotlight) }
+                                )
+                                .padding(.horizontal, 16)
+                            }
                             LazyVStack(spacing: 12) {
                                 ForEach(tvList) { ch in
                                     LiquidGlassCard(cornerRadius: 18) {
@@ -917,10 +926,25 @@ struct HomeView: View {
                                                             .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
                                                         }
                                                         VStack(alignment: .leading, spacing: 1) {
-                                                            if let num = ch.number, !num.isEmpty {
-                                                                Text(num)
-                                                                    .font(.system(size: 11, weight: .bold))
-                                                                    .foregroundStyle(PfColors.textSecondary)
+                                                            HStack(spacing: 5) {
+                                                                if let num = ch.number, !num.isEmpty {
+                                                                    Text(num)
+                                                                        .font(.system(size: 11, weight: .bold))
+                                                                        .monospacedDigit()
+                                                                        .foregroundStyle(PfColors.textSecondary)
+                                                                }
+                                                                HStack(spacing: 3) {
+                                                                    Circle()
+                                                                        .fill(Color(hexString: "#FF453A"))
+                                                                        .frame(width: 5, height: 5)
+                                                                    Text("LIVE")
+                                                                        .font(.system(size: 9, weight: .heavy))
+                                                                        .foregroundStyle(Color(hexString: "#FCA5A5"))
+                                                                }
+                                                                .padding(.horizontal, 5.5)
+                                                                .padding(.vertical, 1.5)
+                                                                .background(Color(hexString: "#EF4444").opacity(0.20), in: Capsule())
+                                                                .overlay(Capsule().stroke(Color(hexString: "#EF4444").opacity(0.45), lineWidth: 0.7))
                                                             }
                                                             Text(ch.name)
                                                                 .font(.system(size: 15.5, weight: .bold))
@@ -981,12 +1005,15 @@ struct HomeView: View {
 
                                                             VStack(alignment: .leading, spacing: 6) {
                                                                 let locStart = pfTvLocalHm(pNow.start_ts, fallback: pNow.start)
-                                                                if !locStart.isEmpty {
-                                                                    Text(locStart)
+                                                                let locStop = pfTvLocalHm(pNow.stop_ts, fallback: pNow.stop)
+                                                                let timeLabel = (!locStart.isEmpty && !locStop.isEmpty) ? "\(locStart) – \(locStop)" : locStart
+                                                                if !timeLabel.isEmpty {
+                                                                    Text(timeLabel)
                                                                         .font(.system(size: 11, weight: .bold))
+                                                                        .monospacedDigit()
                                                                         .foregroundStyle(.white)
                                                                         .padding(.horizontal, 7)
-                                                                        .padding(.vertical, 2)
+                                                                        .padding(.vertical, 2.5)
                                                                         .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
                                                                         .padding(.leading, 8)
                                                                 }
@@ -1016,6 +1043,7 @@ struct HomeView: View {
                                                             let remStr = dynRem.map { " · Через \($0) мин" } ?? ""
                                                             Text("\(pfTvLocalHm(pNxt.start_ts, fallback: pNxt.start))\(remStr)")
                                                                 .font(.system(size: 12))
+                                                                .monospacedDigit()
                                                                 .foregroundStyle(PfColors.textSecondary)
                                                             Text(pNxt.title ?? "")
                                                                 .font(.system(size: 12.5))
@@ -2498,6 +2526,17 @@ struct DetailView: View {
         return vm.api.resolveImageUrl(raw, item: item, width: 780)
     }
 
+    private var currentEpisodeNum: Int? {
+        if let cw = vm.continueItems.first(where: { $0.uid == item.stableUid }),
+           let ep = cw.episode_num, ep > 0 {
+            return cw.isEpisodeFinished ? (ep + 1) : ep
+        }
+        if let next = vm.detailNextUnwatchedEp, next > 0 {
+            return next
+        }
+        return nil
+    }
+
     var body: some View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: true) {
@@ -2536,58 +2575,123 @@ struct DetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
 
-                    // Liquid Glass Hero Card
+                    // Liquid Glass 2.0 Detail Hero Stage
                     LiquidGlassCard(cornerRadius: 24) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Top Backdrop Stage with Deep Gradient Scrim + PanderVision 4K Status Badge
+                            ZStack(alignment: .topTrailing) {
                                 FallbackAsyncImage(
-                                    primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
-                                    fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 400)
+                                    primaryUrl: backdropUrl,
+                                    fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 560)
                                 )
-                                .frame(width: 112, height: 168)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.24), lineWidth: 1))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 158)
+                                .clipped()
+                                .overlay(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.black.opacity(0.18),
+                                            Color(hexString: "#0A101E").opacity(0.62),
+                                            Color(hexString: "#0A101E").opacity(0.96)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
 
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Text(item.displayTitle)
-                                        .font(.system(size: 19, weight: .heavy))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(3)
-
-                                    if let orig = item.original_title, !orig.isEmpty, orig != item.displayTitle {
-                                        Text(orig)
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                            .lineLimit(2)
-                                    }
-
-                                    // Metadata badges
-                                    HStack(spacing: 6) {
-                                        BadgeText(text: item.typeDisplay, color: Color.white.opacity(0.5))
-                                        if !item.yearText.isEmpty {
-                                            BadgeText(text: item.yearText, color: Color.white.opacity(0.5))
+                                if vm.gpuOnline {
+                                    let pvOn = vm.rx9070AutoEnabled
+                                    let pvTint = pvOn ? Color(hexString: "#34D399") : Color(hexString: "#94A3B8")
+                                    Button {
+                                        vm.setRx9070Auto(!vm.rx9070AutoEnabled)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "bolt.fill")
+                                                .font(.system(size: 10.5, weight: .bold))
+                                                .foregroundStyle(pvTint)
+                                            Text(pvOn ? "PanderVision 4K" : "PanderVision: Выкл")
+                                                .font(.system(size: 10.5, weight: .heavy))
+                                                .foregroundStyle(.white)
                                         }
-                                        if item.numericRating > 0.0 {
-                                            BadgeText(text: "★ \(item.ratingText)", color: PfColors.accent)
-                                        }
-                                        if !vm.detailFastDubBadge.isEmpty {
-                                            BadgeText(text: "RU · \(vm.detailFastDubBadge)", color: .green)
-                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .overlay(
+                                            Capsule().stroke(pvTint.opacity(pvOn ? 0.80 : 0.40), lineWidth: 1)
+                                        )
+                                        .shadow(color: pvOn ? pvTint.opacity(0.35) : .clear, radius: 8)
                                     }
-
-                                    if let rt = vm.detailExtras?.runtime, !rt.isEmpty {
-                                        Text(rt)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(PfColors.textSecondary)
-                                    }
-                                    if let genres = vm.detailExtras?.genres ?? item.genres, !genres.isEmpty {
-                                        Text(genres.prefix(4).joined(separator: " · "))
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(PfColors.accent)
-                                            .lineLimit(2)
-                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(12)
                                 }
                             }
+                            .frame(height: 158)
+                            .clipped()
+
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack(alignment: .bottom, spacing: 14) {
+                                    FallbackAsyncImage(
+                                        primaryUrl: vm.api.resolveImageUrl(item.nonEmptyPoster, item: item, width: 400),
+                                        fallbackUrl: vm.api.resolveImageUrl(item.nonEmptyBackdrop, item: item, width: 400)
+                                    )
+                                    .frame(width: 112, height: 168)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(
+                                                LinearGradient(
+                                                    colors: [Color.white.opacity(0.45), Color.white.opacity(0.14)],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                ),
+                                                lineWidth: 1.2
+                                            )
+                                    )
+                                    .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 8)
+
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        Text(item.displayTitle)
+                                            .font(.system(size: 20, weight: .heavy))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(3)
+                                            .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+
+                                        if let orig = item.original_title, !orig.isEmpty, orig != item.displayTitle {
+                                            Text(orig)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                                .lineLimit(2)
+                                        }
+
+                                        // Metadata badges
+                                        HStack(spacing: 6) {
+                                            BadgeText(text: item.typeDisplay, color: Color.white.opacity(0.5))
+                                            if !item.yearText.isEmpty {
+                                                BadgeText(text: item.yearText, color: Color.white.opacity(0.5))
+                                            }
+                                            if item.numericRating > 0.0 {
+                                                BadgeText(text: "★ \(item.ratingText)", color: PfColors.accent)
+                                            }
+                                            if !vm.detailFastDubBadge.isEmpty {
+                                                BadgeText(text: "RU · \(vm.detailFastDubBadge)", color: .green)
+                                            }
+                                        }
+
+                                        if let rt = vm.detailExtras?.runtime, !rt.isEmpty {
+                                            Text(rt)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                        if let genres = vm.detailExtras?.genres ?? item.genres, !genres.isEmpty {
+                                            Text(genres.prefix(4).joined(separator: " · "))
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(PfColors.accent)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .padding(.bottom, 4)
+                                }
+                                .padding(.top, -74)
 
                             // Universal List Status + 1..10 Score for Movies, Series, and Anime
                             let curListSt = (vm.detailListEntry?.status?.isEmpty == false ? vm.detailListEntry?.status : nil) ?? vm.detailShikiRate?.rate?.status ?? ""
@@ -2707,17 +2811,36 @@ struct DetailView: View {
                                     .lineSpacing(3)
                             }
 
-                            // Primary Action Buttons (Local Server / Watch Immediately / Favorite / TV)
+                            // Primary Action Buttons (Glowing Primary Play Pill + Secondary Actions)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     if let lid = item.local_id, !lid.isEmpty {
-                                        GlassPillButton(title: "Смотреть с сервера", icon: "play.fill", primary: true) {
+                                        Button {
                                             if let first = vm.detailLocalEpisodes.first {
                                                 vm.playLocalItem(item, playId: first.id, subtitle: "Серия \(first.IndexNumber ?? 1)", episodeNum: first.IndexNumber ?? 1, allEpisodes: vm.detailLocalEpisodes, epIndex: 0)
                                             } else {
                                                 vm.playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil)
                                             }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "play.fill").font(.system(size: 13, weight: .bold))
+                                                Text("Смотреть с сервера").font(.system(size: 13.5, weight: .heavy))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 16)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                LinearGradient(
+                                                    colors: [Color(hexString: "#0EA5E9"), PfColors.accent],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                ),
+                                                in: Capsule()
+                                            )
+                                            .overlay(Capsule().stroke(Color.white.opacity(0.50), lineWidth: 1))
+                                            .shadow(color: PfColors.accent.opacity(0.48), radius: 10, x: 0, y: 3)
                                         }
+                                        .buttonStyle(.plain)
                                         if vm.detailLocalEpisodes.isEmpty {
                                             let dlId = "loc:\(lid)"
                                             let saved = vm.offline.findCompleted(dlId) != nil
@@ -2731,9 +2854,28 @@ struct DetailView: View {
                                                 vm.toggleHdAlert(item)
                                             }
                                         } else {
-                                            GlassPillButton(title: "Смотреть сразу", icon: "play.fill", primary: true) {
+                                            Button {
                                                 vm.quickPlaySmart(item)
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "play.fill").font(.system(size: 13, weight: .bold))
+                                                    Text("Смотреть сразу").font(.system(size: 13.5, weight: .heavy))
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 9)
+                                                .background(
+                                                    LinearGradient(
+                                                        colors: [Color(hexString: "#0EA5E9"), PfColors.accent],
+                                                        startPoint: .topLeading,
+                                                        endPoint: .bottomTrailing
+                                                    ),
+                                                    in: Capsule()
+                                                )
+                                                .overlay(Capsule().stroke(Color.white.opacity(0.50), lineWidth: 1))
+                                                .shadow(color: PfColors.accent.opacity(0.48), radius: 10, x: 0, y: 3)
                                             }
+                                            .buttonStyle(.plain)
                                         }
                                         GlassPillButton(title: "Трейлер", icon: "film.fill") {
                                             vm.playTrailer(item)
@@ -2787,10 +2929,13 @@ struct DetailView: View {
                                         }
                                     }
                                 }
+                                .padding(.vertical, 2)
                             }
+                            }
+                            .padding(16)
                         }
-                        .padding(16)
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .padding(.horizontal, 16)
                     .sheet(item: $vm.personCreditsDialog) { pRes in
                         LiquidGlassBackdrop {
@@ -3147,17 +3292,47 @@ struct DetailView: View {
                     let idx = row.origIdx
                     let ep = row.ep
                     let eNum = ep.IndexNumber ?? (idx + 1)
+                    let numTag = ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "\(eNum)"
                     let lbl = (ep.ParentIndexNumber != nil ? "S\(ep.ParentIndexNumber!)E\(eNum)" : "Серия \(eNum)") + ((ep.Name?.isEmpty == false) ? " · \(ep.Name!)" : "")
                     let dlId = "loc:\(ep.id)"
                     let saved = vm.offline.findCompleted(dlId) != nil
+                    let watched = vm.isEpisodeWatched(item, epNum: eNum)
+                    let isCurrent = !watched && (currentEpisodeNum == eNum)
+                    let emerald = Color(hexString: "#34D399")
                     HStack(spacing: 10) {
                         Button {
                             vm.playLocalItem(item, playId: ep.id, subtitle: lbl, episodeNum: eNum, allEpisodes: vm.detailLocalEpisodes, epIndex: idx)
                         } label: {
-                            HStack {
-                                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(PfColors.accent)
-                                Text(lbl).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                            HStack(spacing: 10) {
+                                Text(numTag)
+                                    .font(.system(size: 12.5, weight: .heavy))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .frame(minWidth: 34, height: 28)
+                                    .background(
+                                        (isCurrent ? PfColors.accent.opacity(0.28) : Color.white.opacity(0.10)),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                Text((ep.Name?.isEmpty == false) ? ep.Name! : "Серия \(eNum)")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
                                 Spacer()
+                                if watched {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(emerald)
+                                        .padding(3)
+                                        .background(emerald.opacity(0.16), in: Circle())
+                                } else if isCurrent {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 24, height: 24)
+                                        .background(Color(hexString: "#22D3EE"), in: Circle())
+                                        .shadow(color: Color(hexString: "#22D3EE").opacity(0.65), radius: 6)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
@@ -3172,7 +3347,14 @@ struct DetailView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(10)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        (watched ? emerald.opacity(0.10) : (isCurrent ? PfColors.accent.opacity(0.14) : Color.white.opacity(0.06))),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(watched ? emerald.opacity(0.36) : (isCurrent ? Color(hexString: "#22D3EE").opacity(0.55) : Color.white.opacity(0.10)), lineWidth: 1)
+                    )
                 }
             }
             .padding(14)
@@ -3366,33 +3548,67 @@ struct DetailView: View {
             )
         }
 
-        let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 150 : 72, maximum: item.type == "movie" ? 260 : 96), spacing: 8)]
+        let epCols = [GridItem(.adaptive(minimum: item.type == "movie" ? 156 : 92, maximum: item.type == "movie" ? 260 : 126), spacing: 8)]
+        let emerald = Color(hexString: "#34D399")
+        let cyan = Color(hexString: "#22D3EE")
         LazyVGrid(columns: epCols, spacing: 8) {
             ForEach(visibleRows) { row in
                 let idx = row.origIdx
                 let ep = row.ep
                 let ord = ep.ordinal ?? (idx + 1)
                 let watched = vm.isEpisodeWatched(item, epNum: ord)
+                let isCurrent = !watched && (currentEpisodeNum == ord)
                 let lbl = (item.type == "movie")
                     ? ((ep.name?.isEmpty == false) ? ep.name! : "Смотреть онлайн")
                     : "\(ord)"
                 Button {
                     vm.playEmbedEpisode(item, studio: vm.detailSelectedEmbedStudio, index: idx, episodesOverride: sortedEps)
                 } label: {
-                    HStack(spacing: 4) {
-                        if watched {
-                            Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(PfColors.accent)
-                        }
+                    HStack(spacing: 6) {
                         Text(lbl)
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13.5, weight: .heavy))
+                            .monospacedDigit()
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .padding(.horizontal, item.type == "movie" ? 8 : 0)
+                            .frame(minWidth: item.type == "movie" ? nil : 30, height: 28)
+                            .background(
+                                Color.white.opacity(isCurrent ? 0.16 : 0.10),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+
+                        Spacer(minLength: 2)
+
+                        if watched {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(emerald)
+                                .padding(3)
+                                .background(emerald.opacity(0.16), in: Circle())
+                        } else if isCurrent {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 22)
+                                .background(cyan, in: Circle())
+                                .shadow(color: cyan.opacity(0.70), radius: 6)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.32))
+                                .frame(width: 22, height: 22)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 6)
-                    .background((watched ? PfColors.accent.opacity(0.22) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.6) : Color.white.opacity(0.14)), lineWidth: 1))
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 7)
+                    .background(
+                        (watched ? emerald.opacity(0.12) : (isCurrent ? cyan.opacity(0.16) : Color.white.opacity(0.07))),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(watched ? emerald.opacity(0.45) : (isCurrent ? cyan.opacity(0.68) : Color.white.opacity(0.13)), lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -3467,7 +3683,7 @@ struct DetailView: View {
                 }
             }
         }
-        let epCols = [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 8)]
+        let epCols = [GridItem(.adaptive(minimum: 102, maximum: 136), spacing: 8)]
         LazyVGrid(columns: epCols, spacing: 8) {
             ForEach(Array(ani.episodes.enumerated()), id: \.element.id) { idx, ep in
                 aniEpTile(ani: ani, idx: idx, ep: ep)
@@ -3480,22 +3696,45 @@ struct DetailView: View {
         let dlId = "ani:\(item.stableUid):\(ep.ordinal):\(vm.aniQuality)"
         let saved = vm.offline.findCompleted(dlId) != nil
         let watched = vm.isEpisodeWatched(item, epNum: ep.ordinal)
+        let isCurrent = !watched && (currentEpisodeNum == ep.ordinal)
         let prog = vm.episodeProgressRatio(item, epNum: ep.ordinal)
+        let emerald = Color(hexString: "#34D399")
+        let cyan = Color(hexString: "#22D3EE")
+
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Button {
                     vm.playAniLiberty(item, src: ani, index: idx)
                 } label: {
-                    HStack(spacing: 3) {
-                        if watched {
-                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(PfColors.accent)
-                        }
+                    HStack(spacing: 5) {
                         Text("\(ep.ordinal)")
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13.5, weight: .heavy))
+                            .monospacedDigit()
                             .foregroundStyle(.white)
+                            .frame(minWidth: 30, height: 28)
+                            .background(
+                                Color.white.opacity(isCurrent ? 0.16 : 0.10),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+
+                        Spacer(minLength: 2)
+
+                        if watched {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(emerald)
+                                .padding(2.5)
+                                .background(emerald.opacity(0.16), in: Circle())
+                        } else if isCurrent {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 21, height: 21)
+                                .background(cyan, in: Circle())
+                                .shadow(color: cyan.opacity(0.70), radius: 5)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -3507,24 +3746,35 @@ struct DetailView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: saved ? "checkmark.circle.fill" : "arrow.down.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(saved ? Color.green : PfColors.textSecondary)
-                        .padding(.trailing, 6)
+                    Image(systemName: saved ? "arrow.down.circle.fill" : "arrow.down.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(saved ? emerald : PfColors.textSecondary.opacity(0.8))
                 }
                 .buttonStyle(.plain)
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+
             if !watched && prog > 0.02 {
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.white.opacity(0.12)).frame(height: 3)
-                    Rectangle().fill(PfColors.accent).frame(width: 56 * CGFloat(prog), height: 3)
+                GeometryReader { pGeo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.12)).frame(height: 3)
+                        Capsule().fill(cyan).frame(width: max(6, pGeo.size.width * CGFloat(min(1.0, prog))), height: 3)
+                    }
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 3)
+                .frame(height: 3)
+                .padding(.horizontal, 7)
+                .padding(.bottom, 4)
             }
         }
-        .background((watched ? PfColors.accent.opacity(0.20) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((watched ? PfColors.accent.opacity(0.55) : Color.white.opacity(0.14)), lineWidth: 1))
+        .background(
+            (watched ? emerald.opacity(0.12) : (isCurrent ? cyan.opacity(0.16) : Color.white.opacity(0.07))),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(watched ? emerald.opacity(0.45) : (isCurrent ? cyan.opacity(0.68) : Color.white.opacity(0.13)), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
