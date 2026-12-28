@@ -3,6 +3,9 @@ import AVFoundation
 import AVKit
 import MediaPlayer
 import UIKit
+import os
+
+private let pfPlayerLog = Logger(subsystem: "com.panderflix.app", category: "player")
 
 // MARK: - PiP & Player Surface
 
@@ -419,6 +422,11 @@ struct PlayerView: View {
         showMoreSettingsSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet
     }
 
+    private var launchSyncKey: String {
+        let cur = vm.playerLaunch ?? launch
+        return "\(cur.id.uuidString)|\(cur.isOnlineGpuWarming)|\(cur.streamUrl)"
+    }
+
     private var globalPosSec: Double {
         launch.seekOffsetSec + clockHost.clock.localPosSec
     }
@@ -803,24 +811,13 @@ struct PlayerView: View {
             }
             configureAudioSession()
             installSystemObservers()
-            setupPlayer(for: launch)
-            startBackgroundTasks()
-            attachNowPlaying()
+            syncLaunchIfNeeded()
         }
-        .onChange(of: launch.id) { _ in
-            if let prev = activeLaunchSnapshot, !prev.isOnlineGpuWarming {
-                let prevPos = prev.seekOffsetSec + clockHost.clock.localPosSec
-                let prevDur = effectiveDuration(for: prev)
-                if prev.tvChannel == nil && prevPos >= 2.0 {
-                    vm.saveProgress(prev, pos: prevPos, dur: prevDur)
-                }
-            }
-            rate2xActive = false
-            cancelUpNextCountdown(dismissed: false)
-            nextEpPrewarmed = false
-            setupPlayer(for: launch)
-            startBackgroundTasks()
-            attachNowPlaying()
+        .task(id: launchSyncKey) {
+            syncLaunchIfNeeded()
+        }
+        .onChange(of: launchSyncKey) { _ in
+            syncLaunchIfNeeded()
         }
         .onChange(of: isAnySheetPresented) { presented in
             if presented {
@@ -1592,11 +1589,35 @@ struct PlayerView: View {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         let mode: AVAudioSession.Mode = vm.audioBoostEnabled ? .spokenAudio : .moviePlayback
-        try? session.setCategory(.playback, mode: mode, options: [.allowAirPlay])
+        try? session.setCategory(.playback, mode: mode, options: [])
         try? session.setActive(true)
         if vm.audioBoostEnabled && player.volume < 1.0 {
             player.volume = 1.0
         }
+    }
+
+    private func syncLaunchIfNeeded() {
+        let current = vm.playerLaunch ?? launch
+        if let snap = activeLaunchSnapshot,
+           snap.id == current.id,
+           snap.isOnlineGpuWarming == current.isOnlineGpuWarming,
+           snap.streamUrl == current.streamUrl {
+            return
+        }
+        if let prev = activeLaunchSnapshot, !prev.isOnlineGpuWarming, prev.id != current.id {
+            let prevPos = prev.seekOffsetSec + clockHost.clock.localPosSec
+            let prevDur = effectiveDuration(for: prev)
+            if prev.tvChannel == nil && prevPos >= 2.0 {
+                vm.saveProgress(prev, pos: prevPos, dur: prevDur)
+            }
+        }
+        rate2xActive = false
+        cancelUpNextCountdown(dismissed: false)
+        nextEpPrewarmed = false
+        pfPlayerLog.notice("syncLaunch id=\(current.id.uuidString, privacy: .public) warming=\(current.isOnlineGpuWarming, privacy: .public) gpu=\(current.isOnlineGpu, privacy: .public) url=\(current.streamUrl, privacy: .public)")
+        setupPlayer(for: current)
+        startBackgroundTasks()
+        attachNowPlaying()
     }
 
     private func attachNowPlaying() {
@@ -1864,7 +1885,7 @@ struct PlayerView: View {
             Task { await vm.loadSkipSegments(for: current) }
         }
         if current.isOnlineGpuWarming {
-            NSLog("[PF-Player] warming id=%@ mode=%@", current.id.uuidString, current.mode)
+            pfPlayerLog.notice("warming id=\(current.id.uuidString, privacy: .public) mode=\(current.mode, privacy: .public)")
             player.pause()
             player.replaceCurrentItem(with: nil)
             isPlaying = false
@@ -1888,10 +1909,10 @@ struct PlayerView: View {
         } else if let remote = URL(string: current.streamUrl) {
             url = remote
         } else {
-            NSLog("[PF-Player] invalid streamUrl='%@'", current.streamUrl)
+            pfPlayerLog.error("invalid streamUrl='\(current.streamUrl, privacy: .public)'")
             return
         }
-        NSLog("[PF-Player] setup id=%@ mode=%@ gpu=%d sid=%@ url=%@", current.id.uuidString, current.mode, current.isOnlineGpu ? 1 : 0, current.sessionId, url.absoluteString)
+        pfPlayerLog.notice("setup id=\(current.id.uuidString, privacy: .public) mode=\(current.mode, privacy: .public) gpu=\(current.isOnlineGpu, privacy: .public) sid=\(current.sessionId, privacy: .public) url=\(url.absoluteString, privacy: .public)")
 
         let needsAuth = (current.mode == "torrent" || current.mode == "local" || current.streamUrl.contains("/pf-cinema/"))
         let headers = needsAuth ? vm.api.authHeaders() : [:]
@@ -2220,6 +2241,11 @@ struct PlayerView: View {
 
     private func togglePlayPause() {
         rate2xActive = false
+        let current = vm.playerLaunch ?? launch
+        if !isPlaying && player.currentItem == nil && !current.isOnlineGpuWarming && !current.streamUrl.isEmpty {
+            setupPlayer(for: current)
+            return
+        }
         if isPlaying {
             userPaused = true
             player.pause()
