@@ -1983,9 +1983,9 @@ struct PlayerView: View {
                         isBuffering = nowBuf
                     }
                 }
-                let nowPlaying = (player.rate > 0.01)
-                if isPlaying != nowPlaying {
-                    isPlaying = nowPlaying
+                let nowIsPlaying = (player.rate > 0.01)
+                if isPlaying != nowIsPlaying {
+                    isPlaying = nowIsPlaying
                 }
                 if isPlaying && !isBuffering && sec > 25.0 && streamRetryCount > 0 {
                     streamRetryCount = 0
