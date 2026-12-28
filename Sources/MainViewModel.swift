@@ -469,7 +469,7 @@ final class MainViewModel: ObservableObject {
         try await login(server: server, user: user, pass: pass)
     }
 
-    func stopActiveTranscodeIfNeeded(useBackgroundTask: Bool = false, force: Bool = false) {
+    func stopActiveTranscodeIfNeeded(useBackgroundTask: Bool = false, force: Bool = false, sessionId: String? = nil) {
         let hasActiveServerStream = force
             || playerLaunch?.mode == "torrent"
             || playerLaunch?.isOnlineGpu == true
@@ -477,6 +477,7 @@ final class MainViewModel: ObservableObject {
             || onlineGpuUpgrading
             || onlineGpuTask != nil
             || torrentStartTask != nil
+        let targetSid = sessionId ?? (force ? "" : (playerLaunch?.sessionId ?? ""))
         onlineGpuTask?.cancel()
         onlineGpuTask = nil
         onlineGpuUpgrading = false
@@ -493,14 +494,14 @@ final class MainViewModel: ObservableObject {
                 }
             }
             Task {
-                await api.stopStreams()
+                await api.stopStreams(sessionId: targetSid)
                 if bgId != .invalid {
                     UIApplication.shared.endBackgroundTask(bgId)
                     bgId = .invalid
                 }
             }
         } else {
-            Task { await api.stopStreams() }
+            Task { await api.stopStreams(sessionId: targetSid) }
         }
     }
 
@@ -2511,7 +2512,17 @@ final class MainViewModel: ObservableObject {
         pack: EmbedPlayerPack?,
         resumeSec: Double
     ) {
-        stopActiveTranscodeIfNeeded()
+        let prevSid = playerLaunch?.sessionId ?? ""
+        if !prevSid.isEmpty {
+            stopActiveTranscodeIfNeeded(sessionId: prevSid)
+        } else {
+            onlineGpuTask?.cancel()
+            onlineGpuTask = nil
+            onlineGpuUpgrading = false
+            torrentStartTask?.cancel()
+            torrentStartTask = nil
+            torrentStartGeneration &+= 1
+        }
         let isMovie = (item.type == "movie")
         let ep = (epIndex >= 0 && epIndex < episodes.count) ? episodes[epIndex] : nil
         let epNum: Int? = isMovie ? nil : (ep?.ordinal ?? (epIndex + 1))
@@ -2637,7 +2648,9 @@ final class MainViewModel: ObservableObject {
                 guard !Task.isCancelled,
                       var cur = playerLaunch,
                       cur.id == baseLaunch.id else {
-                    Task { await api.stopStreams() }
+                    if let sid = st.session_id, !sid.isEmpty {
+                        Task { await api.stopStreams(sessionId: sid) }
+                    }
                     return
                 }
                 let sOff = st.seek_offset ?? resumeSec
@@ -2741,7 +2754,9 @@ final class MainViewModel: ObservableObject {
                       cur.item.stableUid == baseLaunch.item.stableUid,
                       cur.embedIndex == baseLaunch.embedIndex,
                       cur.aniIndex == baseLaunch.aniIndex else {
-                    Task { await api.stopStreams() }
+                    if let sid = st.session_id, !sid.isEmpty {
+                        Task { await api.stopStreams(sessionId: sid) }
+                    }
                     return
                 }
                 let explicitSeek = (resumeOverride != nil)
@@ -2789,7 +2804,7 @@ final class MainViewModel: ObservableObject {
             reverted.id = UUID()
             reverted.isOnlineGpu = false
             playerLaunch = reverted
-            Task { await api.stopStreams() }
+            Task { await api.stopStreams(sessionId: launch.sessionId) }
             showToast("Переключено на прямой поток + Metal AI")
             return
         }
@@ -2813,7 +2828,7 @@ final class MainViewModel: ObservableObject {
         reverted.id = UUID()
         reverted.isOnlineGpu = false
         playerLaunch = reverted
-        Task { await api.stopStreams() }
+        Task { await api.stopStreams(sessionId: launch.sessionId) }
         showToast("Домашний ПК недоступен — переключено на прямой поток")
     }
 
@@ -2863,7 +2878,17 @@ final class MainViewModel: ObservableObject {
 
     func playAniLiberty(_ item: CatalogItem, src: AniLibertySource, index: Int, quality: String? = nil, resumeSec: Double = 0.0, bypassGpuPreload: Bool = false) {
         guard index >= 0 && index < src.episodes.count else { return }
-        stopActiveTranscodeIfNeeded()
+        let prevSid = playerLaunch?.sessionId ?? ""
+        if !prevSid.isEmpty {
+            stopActiveTranscodeIfNeeded(sessionId: prevSid)
+        } else {
+            onlineGpuTask?.cancel()
+            onlineGpuTask = nil
+            onlineGpuUpgrading = false
+            torrentStartTask?.cancel()
+            torrentStartTask = nil
+            torrentStartGeneration &+= 1
+        }
         let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
         let ep = src.episodes[index]
         let q = quality ?? aniQuality
@@ -3479,7 +3504,7 @@ final class MainViewModel: ObservableObject {
     }
 
     func closePlayer() {
-        stopActiveTranscodeIfNeeded()
+        stopActiveTranscodeIfNeeded(force: playerLaunch?.mode == "torrent" || playerLaunch?.isOnlineGpu == true || playerLaunch?.isOnlineGpuWarming == true)
         playerLaunch = nil
         playerSkipSegments = []
         playerSkipSegmentsKey = ""

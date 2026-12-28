@@ -796,7 +796,9 @@ struct PlayerView: View {
                     saveCurrentProgress()
                     nowPlaying.teardown()
                     cleanupPlayer()
-                    vm.stopActiveTranscodeIfNeeded(useBackgroundTask: true)
+                    if vm.playerLaunch == nil || vm.playerLaunch?.id == launch.id {
+                        vm.stopActiveTranscodeIfNeeded(useBackgroundTask: true, sessionId: launch.sessionId)
+                    }
                 }
             }
             configureAudioSession()
@@ -843,7 +845,9 @@ struct PlayerView: View {
             if !pipHolder.isPipActiveNow {
                 nowPlaying.teardown()
                 cleanupPlayer()
-                vm.stopActiveTranscodeIfNeeded()
+                if vm.playerLaunch == nil || vm.playerLaunch?.id == launch.id {
+                    vm.stopActiveTranscodeIfNeeded(sessionId: launch.sessionId)
+                }
             }
         }
         .sheet(isPresented: $showMoreSettingsSheet) {
@@ -1902,6 +1906,7 @@ struct PlayerView: View {
         pendingResumeSeekSec = (relSeekSec > 1.5 && current.mode != "torrent") ? relSeekSec : 0.0
         player.play()
         isPlaying = true
+        scheduleAutoHideHud()
 
         if current.mode == "hls" && !current.isOnlineGpu && current.audioIndex > 0 {
             let targetAud = current.audioIndex

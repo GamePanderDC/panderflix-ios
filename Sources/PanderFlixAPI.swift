@@ -773,8 +773,9 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body, timeout: 60.0)
     }
 
-    func stopStreams() async {
-        let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/stop", method: "POST", jsonBody: [:], timeout: 6.0)
+    func stopStreams(sessionId: String = "") async {
+        let body: [String: Any] = sessionId.isEmpty ? [:] : ["session_id": sessionId]
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/stream/stop", method: "POST", jsonBody: body, timeout: 6.0)
     }
 
     func sendToTv(item: CatalogItem, release: TorrentRelease? = nil) async throws {

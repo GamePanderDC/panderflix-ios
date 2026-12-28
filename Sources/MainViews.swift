@@ -66,15 +66,26 @@ struct RootContentView: View {
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
-        .fullScreenCover(item: $vm.playerLaunch) { launch in
-            if launch.mode == "embed" {
-                EmbedPlayerView(launch: launch)
-                    .environmentObject(vm)
-                    .preferredColorScheme(.dark)
-            } else {
-                PlayerView(launch: launch)
-                    .environmentObject(vm)
-                    .preferredColorScheme(.dark)
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { vm.playerLaunch != nil },
+                set: { presented in
+                    if !presented && vm.playerLaunch != nil {
+                        vm.closePlayer()
+                    }
+                }
+            )
+        ) {
+            if let launch = vm.playerLaunch {
+                if launch.mode == "embed" {
+                    EmbedPlayerView(launch: launch)
+                        .environmentObject(vm)
+                        .preferredColorScheme(.dark)
+                } else {
+                    PlayerView(launch: launch)
+                        .environmentObject(vm)
+                        .preferredColorScheme(.dark)
+                }
             }
         }
     }
