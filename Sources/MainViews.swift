@@ -13,6 +13,22 @@ private func pfTvLocalHm(_ ts: Int64?, fallback: String?) -> String {
     return pfTvHmFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
 }
 
+private struct PlayerModalHostView: View {
+    @EnvironmentObject var vm: MainViewModel
+
+    var body: some View {
+        if let launch = vm.playerLaunch {
+            if launch.mode == "embed" {
+                EmbedPlayerView(launch: launch)
+            } else {
+                PlayerView(launch: launch)
+            }
+        } else {
+            Color.black.ignoresSafeArea()
+        }
+    }
+}
+
 struct RootContentView: View {
     @EnvironmentObject var vm: MainViewModel
 
@@ -76,17 +92,9 @@ struct RootContentView: View {
                 }
             )
         ) {
-            if let launch = vm.playerLaunch {
-                if launch.mode == "embed" {
-                    EmbedPlayerView(launch: launch)
-                        .environmentObject(vm)
-                        .preferredColorScheme(.dark)
-                } else {
-                    PlayerView(launch: launch)
-                        .environmentObject(vm)
-                        .preferredColorScheme(.dark)
-                }
-            }
+            PlayerModalHostView()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
         }
     }
 }

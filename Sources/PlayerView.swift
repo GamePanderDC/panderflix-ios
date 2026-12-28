@@ -1864,6 +1864,7 @@ struct PlayerView: View {
             Task { await vm.loadSkipSegments(for: current) }
         }
         if current.isOnlineGpuWarming {
+            NSLog("[PF-Player] warming id=%@ mode=%@", current.id.uuidString, current.mode)
             player.pause()
             player.replaceCurrentItem(with: nil)
             isPlaying = false
@@ -1887,8 +1888,10 @@ struct PlayerView: View {
         } else if let remote = URL(string: current.streamUrl) {
             url = remote
         } else {
+            NSLog("[PF-Player] invalid streamUrl='%@'", current.streamUrl)
             return
         }
+        NSLog("[PF-Player] setup id=%@ mode=%@ gpu=%d sid=%@ url=%@", current.id.uuidString, current.mode, current.isOnlineGpu ? 1 : 0, current.sessionId, url.absoluteString)
 
         let needsAuth = (current.mode == "torrent" || current.mode == "local" || current.streamUrl.contains("/pf-cinema/"))
         let headers = needsAuth ? vm.api.authHeaders() : [:]
