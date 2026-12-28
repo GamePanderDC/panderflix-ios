@@ -3309,7 +3309,7 @@ struct DetailView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 8)
-                                    .frame(minWidth: 34, height: 28)
+                                    .frame(minWidth: 34, minHeight: 28)
                                     .background(
                                         (isCurrent ? PfColors.accent.opacity(0.28) : Color.white.opacity(0.10)),
                                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -3571,7 +3571,7 @@ struct DetailView: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .padding(.horizontal, item.type == "movie" ? 8 : 0)
-                            .frame(minWidth: item.type == "movie" ? nil : 30, height: 28)
+                            .frame(minWidth: item.type == "movie" ? nil : 30, minHeight: 28)
                             .background(
                                 Color.white.opacity(isCurrent ? 0.16 : 0.10),
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -3711,7 +3711,7 @@ struct DetailView: View {
                             .font(.system(size: 13.5, weight: .heavy))
                             .monospacedDigit()
                             .foregroundStyle(.white)
-                            .frame(minWidth: 30, height: 28)
+                            .frame(minWidth: 30, minHeight: 28)
                             .background(
                                 Color.white.opacity(isCurrent ? 0.16 : 0.10),
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
