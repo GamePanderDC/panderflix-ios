@@ -4949,6 +4949,7 @@ final class MainViewModel: ObservableObject {
                 if res.ok == false {
                     showToast(res.error ?? "Не удалось передать на устройство")
                 } else {
+                    closePlayer()
                     showToast("Передано на \(targetName)")
                 }
             } catch {
