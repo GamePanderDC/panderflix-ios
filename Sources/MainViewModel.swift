@@ -219,6 +219,15 @@ final class MainViewModel: ObservableObject {
     private var lastLiveTvFetchAt: Date = .distantPast
     @Published var titleReviews: [TitleReviewItem] = []
     @Published var titleReviewsLoading: Bool = false
+    @Published var connectDevices: [PanderConnectDevice] = []
+    @Published var connectDevicesLoading: Bool = false
+    @Published var incomingConnectCommand: PanderConnectCommand? = nil
+    @Published var episodeComments: [EpisodeCommentItem] = []
+    @Published var episodeCommentsLoading: Bool = false
+    @Published var episodeCommentsItemKey: String = ""
+    @Published var wrappedData: UserWrappedResponse? = nil
+    @Published var wrappedLoading: Bool = false
+    @Published var wrappedError: String? = nil
     @Published var partyChatUnreadCount: Int = 0
     @Published var partyMiniChatMessages: [WatchPartyChatMessage] = []
     var activePlaybackPosSec: Double = 0.0
@@ -226,6 +235,10 @@ final class MainViewModel: ObservableObject {
     private var onlineGpuTask: Task<Void, Never>? = nil
     private var torrentStartTask: Task<Void, Never>? = nil
     private var torrentStartGeneration: UInt64 = 0
+    private var connectHeartbeatTask: Task<Void, Never>? = nil
+    private var connectPollTask: Task<Void, Never>? = nil
+    private var connectDismissTask: Task<Void, Never>? = nil
+    private var seenConnectCommandIds = Set<String>()
     private var lastGpuCheckAt: Date = .distantPast
     private var prewarmedEmbeds: [String: EmbedStreamResolveResponse] = [:]
     var seenReactionIds = Set<String>()
@@ -550,6 +563,13 @@ final class MainViewModel: ObservableObject {
     }
 
     func logout() {
+        stopPanderConnectLoops()
+        incomingConnectCommand = nil
+        connectDevices = []
+        wrappedData = nil
+        wrappedError = nil
+        episodeComments = []
+        episodeCommentsItemKey = ""
         stopActiveTranscodeIfNeeded(force: playerLaunch?.mode == "torrent" || playerLaunch?.isOnlineGpu == true)
         api.logout()
         isLoggedIn = false
@@ -2484,7 +2504,8 @@ final class MainViewModel: ObservableObject {
         studio: String,
         index: Int,
         episodesOverride: [EmbedEpisodeInfo]? = nil,
-        resumeSec: Double = 0.0
+        resumeSec: Double = 0.0,
+        failedStudios: Set<String> = []
     ) {
         stopActiveTranscodeIfNeeded()
         let effResume = consumeDeepLinkStartSec(for: item, fallback: resumeSec)
@@ -2668,13 +2689,54 @@ final class MainViewModel: ObservableObject {
                         startOnlineGpuPreload(for: launch, targetQuality: gpuQ, resumeSec: effResume, audioIndex: 0)
                     }
                 } else {
+                    if attemptEmbedLoadFailover(item: item, failedStudio: studio, epNum: epNum, index: index, pack: pack, resumeSec: effResume, failedStudios: failedStudios) {
+                        return
+                    }
                     showToast(res.error ?? "Сторонний плеер для серии не найден")
                 }
             } catch {
                 startingPlay = false
+                if attemptEmbedLoadFailover(item: item, failedStudio: studio, epNum: epNum, index: index, pack: pack, resumeSec: effResume, failedStudios: failedStudios) {
+                    return
+                }
                 showToast("Не удалось открыть сторонний плеер")
             }
         }
+    }
+
+    private func attemptEmbedLoadFailover(
+        item: CatalogItem,
+        failedStudio: String,
+        epNum: Int?,
+        index: Int,
+        pack: EmbedPlayerPack?,
+        resumeSec: Double,
+        failedStudios: Set<String>
+    ) -> Bool {
+        var tried = failedStudios
+        tried.insert(failedStudio.lowercased())
+        guard let studios = pack?.studios else { return false }
+        for st in studios {
+            let stName = (st.team?.isEmpty == false ? st.team! : nil) ?? st.player ?? ""
+            guard !stName.isEmpty, !tried.contains(stName.lowercased()) else { continue }
+            let nextEps = pack?.studio_episodes?[stName] ?? pack?.episodes ?? []
+            guard !nextEps.isEmpty else { continue }
+            tried.insert(stName.lowercased())
+            let nextIdx = epNum.flatMap { n in nextEps.firstIndex(where: { $0.ordinal == n }) }
+                ?? min(max(0, index), nextEps.count - 1)
+            Task {
+                await api.sendAnalyticsEvent(
+                    event: "balancer_failover",
+                    source: failedStudio.isEmpty ? "embed" : failedStudio,
+                    uid: item.stableUid,
+                    title: item.displayTitle
+                )
+            }
+            showToast("Источник недоступен — переключение на \(stName)…")
+            playEmbedEpisode(item, studio: stName, index: nextIdx, episodesOverride: nextEps, resumeSec: resumeSec, failedStudios: tried)
+            return true
+        }
+        return false
     }
 
     private func resolvePreferredOnlineAudioIndex(item: CatalogItem, audioNames: [String]) -> Int {
@@ -4755,5 +4817,526 @@ final class MainViewModel: ObservableObject {
             tvArchiveProg: archProg,
             isTvArchive: (archProg != nil || isTimeshiftLive)
         )
+    }
+
+    // MARK: - PanderConnect Cross-Device Handoff (v3.1.0)
+
+    var connectDeviceId: String { store.deviceId }
+
+    var connectDeviceName: String {
+        let raw = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "iPhone" : raw
+    }
+
+    private var currentConnectScreen: String {
+        if playerLaunch != nil { return "player" }
+        if activeDetailItem != nil { return "detail" }
+        return selectedTab.rawValue
+    }
+
+    private var currentConnectActiveTitle: String {
+        if let pl = playerLaunch { return pl.title }
+        if let dt = activeDetailItem { return dt.displayTitle }
+        return ""
+    }
+
+    func startPanderConnectLoops() {
+        guard isLoggedIn else {
+            stopPanderConnectLoops()
+            return
+        }
+        if connectHeartbeatTask == nil {
+            connectHeartbeatTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self, self.isLoggedIn else { break }
+                    _ = await self.api.handoffRegister(
+                        deviceId: self.connectDeviceId,
+                        deviceName: self.connectDeviceName,
+                        screen: self.currentConnectScreen,
+                        activeTitle: self.currentConnectActiveTitle
+                    )
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                }
+            }
+        }
+        if connectPollTask == nil {
+            connectPollTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                while !Task.isCancelled {
+                    guard let self, self.isLoggedIn else { break }
+                    let cmds = await self.api.handoffPoll(deviceId: self.connectDeviceId)
+                    if let latest = cmds.last, !self.seenConnectCommandIds.contains(latest.id) {
+                        self.seenConnectCommandIds.insert(latest.id)
+                        if self.seenConnectCommandIds.count > 64 {
+                            self.seenConnectCommandIds = Set([latest.id])
+                        }
+                        self.incomingConnectCommand = latest
+                        self.connectDismissTask?.cancel()
+                        self.connectDismissTask = Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: 25_000_000_000)
+                            guard !Task.isCancelled, let self else { return }
+                            if self.incomingConnectCommand?.id == latest.id {
+                                self.incomingConnectCommand = nil
+                            }
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+        }
+    }
+
+    func stopPanderConnectLoops() {
+        connectHeartbeatTask?.cancel()
+        connectHeartbeatTask = nil
+        connectPollTask?.cancel()
+        connectPollTask = nil
+        connectDismissTask?.cancel()
+        connectDismissTask = nil
+    }
+
+    func dismissIncomingConnectCommand() {
+        connectDismissTask?.cancel()
+        connectDismissTask = nil
+        incomingConnectCommand = nil
+    }
+
+    func loadConnectDevices() async {
+        guard isLoggedIn else {
+            connectDevices = []
+            return
+        }
+        connectDevicesLoading = true
+        defer { connectDevicesLoading = false }
+        let list = await api.handoffListDevices(deviceId: connectDeviceId)
+        connectDevices = list.filter { $0.is_self != true }
+    }
+
+    func castToConnectDevice(_ device: PanderConnectDevice, launch: PlayerLaunch, posSec: Double) {
+        let activeVoice: String = {
+            if !launch.embedStudio.isEmpty { return launch.embedStudio }
+            if let aniName = launch.aniliberty?.name, !aniName.isEmpty { return aniName }
+            if let tr = launch.audioTracks.first(where: { $0.resolvedIndex == launch.audioIndex }) {
+                return (tr.title?.isEmpty == false) ? tr.title! : tr.displayLabel
+            }
+            return ""
+        }()
+        let seasonVal: Int = {
+            if launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count,
+               let s = launch.embedEpisodes[launch.embedIndex].season, s > 0 {
+                return s
+            }
+            return (launch.episodeNum ?? 0) > 0 ? 1 : 0
+        }()
+        let episodeVal = launch.episodeNum ?? 0
+        let posInt = max(0, Int(posSec.rounded()))
+        let targetName = device.displayName
+        Task {
+            do {
+                let res = try await api.handoffCast(
+                    targetDeviceId: device.device_id,
+                    uid: launch.item.stableUid,
+                    title: launch.title,
+                    poster: launch.item.nonEmptyPoster ?? "",
+                    mediaType: launch.item.type ?? "movie",
+                    season: seasonVal,
+                    episode: episodeVal,
+                    positionSec: posInt,
+                    audioLabel: activeVoice,
+                    subLabel: "",
+                    senderDevice: connectDeviceName
+                )
+                if res.ok == false {
+                    showToast(res.error ?? "Не удалось передать на устройство")
+                } else {
+                    showToast("Передано на \(targetName)")
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func acceptConnectCommand(_ cmd: PanderConnectCommand) {
+        dismissIncomingConnectCommand()
+        let posSec = Double(max(0, cmd.position_sec ?? 0))
+        let cleanUid = cmd.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else { return }
+
+        let pools: [CatalogItem] = homeSections.flatMap(\.items)
+            + localItems
+            + favorites
+            + continueItems.compactMap(\.item)
+            + homeDiscoverItems
+            + homeCategoryItems
+            + searchResults
+
+        var resolvedItem = pools.first(where: { $0.stableUid == cleanUid || $0.uid == cleanUid || $0.id == cleanUid })
+            ?? synthesizeCatalogItem(fromUid: cleanUid)
+        if let t = cmd.title, !t.isEmpty { resolvedItem.title = t }
+        if let p = cmd.poster, !p.isEmpty { resolvedItem.poster = p }
+        if let mt = cmd.media_type, !mt.isEmpty { resolvedItem.type = mt }
+
+        playItemAtTimecode(
+            resolvedItem,
+            season: cmd.season,
+            episode: cmd.episode,
+            positionSec: posSec,
+            audioLabel: cmd.audio_label
+        )
+    }
+
+    func playItemAtTimecode(
+        _ baseItem: CatalogItem,
+        season: Int? = nil,
+        episode: Int? = nil,
+        positionSec: Double,
+        audioLabel: String? = nil
+    ) {
+        let targetPos = max(0.0, positionSec)
+        let targetEp = (episode ?? 0) > 0 ? episode : nil
+        let targetSeason = (season ?? 0) > 0 ? season : nil
+        let targetAudio = (audioLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        pendingDeepLinkUid = baseItem.stableUid
+        pendingDeepLinkStartSec = targetPos > 0 ? targetPos : nil
+        startingPlay = true
+
+        Task {
+            let fetched = await api.fetchTitleByUid(uid: baseItem.stableUid)
+            let item = fetched ?? baseItem
+
+            if let lid = item.local_id, !lid.isEmpty {
+                if item.type != "movie" {
+                    let eps = pfSortLocalEpisodesAscending((try? await api.fetchLocalEpisodes(seriesId: lid)) ?? [])
+                    if !eps.isEmpty {
+                        let idx: Int = {
+                            if let ep = targetEp {
+                                if let s = targetSeason, let exact = eps.firstIndex(where: {
+                                    pfExtractSeasonNumber(explicitSeason: $0.ParentIndexNumber, name: $0.Name) == s && ($0.IndexNumber ?? 0) == ep
+                                }) {
+                                    return exact
+                                }
+                                if let byEp = eps.firstIndex(where: { ($0.IndexNumber ?? 0) == ep }) {
+                                    return byEp
+                                }
+                            }
+                            return 0
+                        }()
+                        let chosen = eps[idx]
+                        let sNum = pfExtractSeasonNumber(explicitSeason: chosen.ParentIndexNumber, name: chosen.Name)
+                        let eNum = chosen.IndexNumber ?? (idx + 1)
+                        let sub = "S\(sNum)E\(eNum)" + ((chosen.Name?.isEmpty == false) ? " · \(chosen.Name!)" : "")
+                        startingPlay = false
+                        playLocalItem(item, playId: chosen.id, subtitle: sub, episodeNum: eNum, allEpisodes: eps, epIndex: idx, resumeSec: targetPos)
+                        return
+                    }
+                } else {
+                    startingPlay = false
+                    playLocalItem(item, playId: lid, subtitle: item.typeDisplay, episodeNum: nil, resumeSec: targetPos)
+                    return
+                }
+            }
+
+            if let fast = try? await api.fetchSources(item, mode: "fast") {
+                let normPack = normalizeEmbedPackAscending(fast.embed_players)
+                let voicesPool = (fast.anime_voices?.isEmpty == false) ? (fast.anime_voices ?? []) : [fast.aniliberty].compactMap { $0 }
+
+                if !targetAudio.isEmpty, let pack = normPack, let studios = pack.studios, !studios.isEmpty {
+                    if let matchedSt = studios.first(where: {
+                        let nm = (($0.team?.isEmpty == false ? $0.team! : nil) ?? $0.player ?? "").lowercased()
+                        return !nm.isEmpty && (nm.contains(targetAudio) || targetAudio.contains(nm))
+                    }) {
+                        let stName = (matchedSt.team?.isEmpty == false ? matchedSt.team! : nil) ?? matchedSt.player ?? "Kodik"
+                        let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                        if !eps.isEmpty {
+                            let idx = matchEmbedEpisodeIndex(eps, season: targetSeason, episode: targetEp)
+                            if activeDetailItem?.stableUid == item.stableUid { detailEmbedPack = pack }
+                            startingPlay = false
+                            playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps, resumeSec: targetPos)
+                            return
+                        }
+                    }
+                }
+
+                if !voicesPool.isEmpty {
+                    let chosenVoice = (!targetAudio.isEmpty
+                        ? voicesPool.first(where: { ($0.name ?? "").lowercased().contains(targetAudio) })
+                        : nil) ?? fast.aniliberty ?? voicesPool.first
+                    if let ani = chosenVoice, !ani.episodes.isEmpty {
+                        let idx: Int = {
+                            if let ep = targetEp, let found = ani.episodes.firstIndex(where: { $0.ordinal == ep }) {
+                                return found
+                            }
+                            return 0
+                        }()
+                        if activeDetailItem?.stableUid == item.stableUid {
+                            detailAni = ani
+                            detailAnimeVoices = voicesPool
+                        }
+                        startingPlay = false
+                        playAniLiberty(item, src: ani, index: idx, resumeSec: targetPos)
+                        return
+                    }
+                }
+
+                if let pack = normPack, let studios = pack.studios, !studios.isEmpty {
+                    let st0 = studios[0]
+                    let stName = (st0.team?.isEmpty == false ? st0.team! : nil) ?? st0.player ?? "Kodik"
+                    let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                    if !eps.isEmpty {
+                        let idx = matchEmbedEpisodeIndex(eps, season: targetSeason, episode: targetEp)
+                        if activeDetailItem?.stableUid == item.stableUid { detailEmbedPack = pack }
+                        startingPlay = false
+                        playEmbedEpisode(item, studio: stName, index: idx, episodesOverride: eps, resumeSec: targetPos)
+                        return
+                    }
+                }
+            }
+
+            startingPlay = false
+            openDetail(item)
+            if targetPos > 0 {
+                showToast("Откройте любой источник — запуск с \(formatSecondsClock(targetPos))")
+            }
+        }
+    }
+
+    private func matchEmbedEpisodeIndex(_ eps: [EmbedEpisodeInfo], season: Int?, episode: Int?) -> Int {
+        guard !eps.isEmpty else { return 0 }
+        if let ep = episode {
+            if let s = season, let exact = eps.firstIndex(where: { ($0.season ?? 1) == s && $0.ordinal == ep }) {
+                return exact
+            }
+            if let byOrd = eps.firstIndex(where: { $0.ordinal == ep }) {
+                return byOrd
+            }
+        }
+        return 0
+    }
+
+    // MARK: - Episode Comments with Timestamps & Spoiler Shield (v3.1.0)
+
+    func loadEpisodeComments(itemKey: String, season: Int = 0, episode: Int = 0) {
+        let cleanKey = itemKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        episodeCommentsItemKey = cleanKey
+        episodeCommentsLoading = true
+        Task {
+            let list = await api.fetchEpisodeComments(itemKey: cleanKey, season: season, episode: episode)
+            if episodeCommentsItemKey == cleanKey {
+                episodeComments = list
+                episodeCommentsLoading = false
+            }
+        }
+    }
+
+    func postEpisodeComment(
+        itemKey: String,
+        season: Int = 0,
+        episode: Int = 0,
+        body: String,
+        spoiler: Bool = false,
+        timecodeSec: Int? = nil
+    ) async -> Bool {
+        let clean = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else {
+            showToast("Комментарий должен быть не короче 2 символов")
+            return false
+        }
+        do {
+            let res = try await api.postEpisodeComment(
+                itemKey: itemKey,
+                season: season,
+                episode: episode,
+                body: clean,
+                spoiler: spoiler,
+                timecodeSec: timecodeSec
+            )
+            if res.ok == true, let created = res.comment {
+                if episodeCommentsItemKey == itemKey {
+                    episodeComments.insert(created, at: 0)
+                }
+                showToast("Комментарий добавлен")
+                return true
+            }
+            showToast(res.error ?? "Не удалось отправить комментарий")
+            return false
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    func reactEpisodeComment(commentId: String, reaction: String) {
+        Task {
+            do {
+                let res = try await api.reactEpisodeComment(commentId: commentId, reaction: reaction)
+                if res.ok == true, let idx = episodeComments.firstIndex(where: { $0.id == commentId }) {
+                    var updated = episodeComments[idx]
+                    updated.reactions = res.reactions ?? updated.reactions
+                    var mine = Set(updated.my_reactions ?? [])
+                    if res.active == true {
+                        mine.insert(reaction)
+                    } else {
+                        mine.remove(reaction)
+                    }
+                    updated.my_reactions = Array(mine)
+                    episodeComments[idx] = updated
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    func deleteEpisodeComment(commentId: String) {
+        Task {
+            do {
+                let res = try await api.deleteEpisodeComment(commentId: commentId)
+                if res.ok == true {
+                    episodeComments.removeAll(where: { $0.id == commentId })
+                    showToast("Комментарий удалён")
+                } else {
+                    showToast(res.error ?? "Не удалось удалить комментарий")
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Smart Balancer Auto-Failover (v3.1.0)
+
+    func attemptSmartBalancerFailover(
+        for launch: PlayerLaunch,
+        curPosSec: Double,
+        triedSources: inout Set<String>
+    ) -> Bool {
+        guard launch.tvChannel == nil, !launch.isOnlineGpu else { return false }
+        let safePos = max(0.0, curPosSec)
+        let matchesDetail = (activeDetailItem?.stableUid == launch.item.stableUid)
+
+        if launch.mode == "hls" || launch.mode == "embed" {
+            let currentLabel = !launch.embedStudio.isEmpty ? launch.embedStudio : launch.mode
+            triedSources.insert("embed:\(currentLabel.lowercased())")
+
+            let pack = launch.embedPackSnapshot ?? (matchesDetail ? detailEmbedPack : nil)
+            if let studios = pack?.studios {
+                for st in studios {
+                    let stName = (st.team?.isEmpty == false ? st.team! : nil) ?? st.player ?? ""
+                    let key = "embed:\(stName.lowercased())"
+                    guard !stName.isEmpty, !triedSources.contains(key) else { continue }
+                    let eps = pack?.studio_episodes?[stName] ?? pack?.episodes ?? []
+                    guard !eps.isEmpty else { continue }
+                    triedSources.insert(key)
+                    let epIdx = launch.episodeNum.flatMap { n in eps.firstIndex(where: { $0.ordinal == n }) }
+                        ?? min(max(0, launch.embedIndex), eps.count - 1)
+                    Task {
+                        await api.sendAnalyticsEvent(
+                            event: "balancer_failover",
+                            source: currentLabel,
+                            uid: launch.item.stableUid,
+                            title: launch.title
+                        )
+                    }
+                    showToast("Авто-переключение источника: \(stName)…")
+                    playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: eps, resumeSec: safePos)
+                    return true
+                }
+            }
+
+            if matchesDetail, let ani = detailAni, !ani.episodes.isEmpty {
+                let aniKey = "ani:\((ani.name ?? ani.alias ?? "aniliberty").lowercased())"
+                if !triedSources.contains(aniKey) {
+                    triedSources.insert(aniKey)
+                    let epIdx = launch.episodeNum.flatMap { n in ani.episodes.firstIndex(where: { $0.ordinal == n }) } ?? 0
+                    Task {
+                        await api.sendAnalyticsEvent(
+                            event: "balancer_failover",
+                            source: currentLabel,
+                            uid: launch.item.stableUid,
+                            title: launch.title
+                        )
+                    }
+                    showToast("Авто-переключение источника: \(ani.name ?? "AniLiberty")…")
+                    playAniLiberty(launch.item, src: ani, index: epIdx, resumeSec: safePos)
+                    return true
+                }
+            }
+            return false
+        }
+
+        if launch.mode == "aniliberty" {
+            let currentLabel = (launch.aniliberty?.name?.isEmpty == false ? launch.aniliberty!.name! : nil) ?? "aniliberty"
+            let curKey = "ani:\((launch.aniliberty?.name ?? launch.aniliberty?.alias ?? "aniliberty").lowercased())"
+            triedSources.insert(curKey)
+
+            if matchesDetail {
+                for voice in detailAnimeVoices where !voice.episodes.isEmpty {
+                    let vKey = "ani:\((voice.name ?? voice.alias ?? "").lowercased())"
+                    guard !triedSources.contains(vKey) else { continue }
+                    triedSources.insert(vKey)
+                    let epIdx = launch.episodeNum.flatMap { n in voice.episodes.firstIndex(where: { $0.ordinal == n }) }
+                        ?? min(max(0, launch.aniIndex), voice.episodes.count - 1)
+                    Task {
+                        await api.sendAnalyticsEvent(
+                            event: "balancer_failover",
+                            source: currentLabel,
+                            uid: launch.item.stableUid,
+                            title: launch.title
+                        )
+                    }
+                    showToast("Авто-переключение источника: \(voice.name ?? "резервная озвучка")…")
+                    playAniLiberty(launch.item, src: voice, index: epIdx, quality: launch.aniQuality, resumeSec: safePos)
+                    return true
+                }
+
+                if let pack = detailEmbedPack, let studios = pack.studios {
+                    for st in studios {
+                        let stName = (st.team?.isEmpty == false ? st.team! : nil) ?? st.player ?? ""
+                        let key = "embed:\(stName.lowercased())"
+                        guard !stName.isEmpty, !triedSources.contains(key) else { continue }
+                        let eps = pack.studio_episodes?[stName] ?? pack.episodes ?? []
+                        guard !eps.isEmpty else { continue }
+                        triedSources.insert(key)
+                        let epIdx = launch.episodeNum.flatMap { n in eps.firstIndex(where: { $0.ordinal == n }) } ?? 0
+                        Task {
+                            await api.sendAnalyticsEvent(
+                                event: "balancer_failover",
+                                source: currentLabel,
+                                uid: launch.item.stableUid,
+                                title: launch.title
+                            )
+                        }
+                        showToast("Авто-переключение источника: \(stName)…")
+                        playEmbedEpisode(launch.item, studio: stName, index: epIdx, episodesOverride: eps, resumeSec: safePos)
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        return false
+    }
+
+    // MARK: - Kino-Passport & Wrapped (v3.1.0)
+
+    func loadUserWrapped(force: Bool = false) async {
+        if !force && wrappedData != nil { return }
+        wrappedLoading = true
+        wrappedError = nil
+        defer { wrappedLoading = false }
+        do {
+            let res = try await api.fetchProfileWrapped()
+            if res.ok == false {
+                wrappedError = res.error ?? "Не удалось загрузить Кино-паспорт"
+            } else {
+                wrappedData = res
+            }
+        } catch {
+            wrappedError = error.localizedDescription
+        }
     }
 }

@@ -2366,3 +2366,167 @@ struct InSightFrameResponse: Codable, Sendable {
     var engine: String?
     var elapsed_ms: Int?
 }
+
+// MARK: - PanderConnect Cross-Device Handoff (v3.1.0)
+
+struct PanderConnectDevice: Codable, Identifiable, Hashable, Sendable {
+    var device_id: String
+    var device_name: String?
+    var platform: String?
+    var screen: String?
+    var active_title: String?
+    var username: String?
+    var last_seen: Double?
+    var is_self: Bool?
+    var age_sec: Int?
+
+    var id: String { device_id }
+
+    var displayName: String {
+        let trimmed = (device_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return (platform ?? "Устройство").uppercased()
+    }
+
+    var platformSymbol: String {
+        let p = (platform ?? "").lowercased()
+        let n = (device_name ?? "").lowercased()
+        if p.contains("tv") || n.contains("tv") || n.contains("тв") { return "tv.fill" }
+        if p.contains("ipad") || n.contains("ipad") { return "ipad" }
+        if p.contains("ios") || p.contains("iphone") || n.contains("iphone") { return "iphone" }
+        if p.contains("android") { return "smartphone" }
+        if p.contains("mac") || p.contains("win") || p.contains("desktop") { return "desktopcomputer" }
+        return "globe"
+    }
+}
+
+struct PanderConnectDevicesResponse: Codable, Sendable {
+    var ok: Bool?
+    var devices: [PanderConnectDevice]?
+}
+
+struct PanderConnectCommand: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var uid: String
+    var title: String?
+    var poster: String?
+    var media_type: String?
+    var season: Int?
+    var episode: Int?
+    var position_sec: Int?
+    var audio_label: String?
+    var sub_label: String?
+    var sender_device: String?
+    var ts: Double?
+}
+
+struct PanderConnectPollResponse: Codable, Sendable {
+    var ok: Bool?
+    var commands: [PanderConnectCommand]?
+}
+
+struct PanderConnectRegisterResponse: Codable, Sendable {
+    var ok: Bool?
+    var device_id: String?
+    var online_count: Int?
+}
+
+// MARK: - Episode Comments with Timestamps & Spoiler Shield (v3.1.0)
+
+struct EpisodeCommentItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var item_key: String?
+    var season: Int?
+    var episode: Int?
+    var user_id: String?
+    var username: String?
+    var body: String?
+    var spoiler: Bool?
+    var timecode_sec: Int?
+    var reactions: [String: Int]?
+    var my_reactions: [String]?
+    var created_ts: Double?
+    var is_mine: Bool?
+}
+
+struct EpisodeCommentsResponse: Codable, Sendable {
+    var ok: Bool?
+    var comments: [EpisodeCommentItem]?
+    var total: Int?
+}
+
+struct EpisodeCommentPostResponse: Codable, Sendable {
+    var ok: Bool?
+    var comment: EpisodeCommentItem?
+    var error: String?
+}
+
+struct EpisodeCommentReactResponse: Codable, Sendable {
+    var ok: Bool?
+    var id: String?
+    var reaction: String?
+    var active: Bool?
+    var reactions: [String: Int]?
+}
+
+// MARK: - Kino-Passport & Wrapped (v3.1.0)
+
+struct WrappedGenreStat: Codable, Identifiable, Hashable, Sendable {
+    var name: String
+    var pct: Int
+
+    var id: String { name }
+}
+
+struct WrappedBadgeItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var icon: String?
+    var title: String?
+    var desc: String?
+
+    var sfSymbolName: String {
+        switch (icon ?? "").lowercased() {
+        case "crown": return "crown.fill"
+        case "flame": return "flame.fill"
+        case "film": return "film.fill"
+        case "star": return "star.fill"
+        case "sparkles": return "sparkles"
+        case "bolt": return "bolt.fill"
+        case "heart": return "heart.fill"
+        case "tv": return "tv.fill"
+        default: return "rosette"
+        }
+    }
+}
+
+struct WrappedFavoriteItem: Codable, Identifiable, Hashable, Sendable {
+    var uid: String
+    var title: String?
+    var poster: String?
+    var rating: Double?
+    var year: FlexString?
+    var type: String?
+
+    var id: String { uid }
+}
+
+struct UserWrappedResponse: Codable, Sendable {
+    var ok: Bool?
+    var user_id: String?
+    var username: String?
+    var passport_url: String?
+    var year: Int?
+    var archetype: String?
+    var total_titles: Int?
+    var completed: Int?
+    var watching: Int?
+    var planned: Int?
+    var est_hours: Int?
+    var active_days: Int?
+    var avg_rating: Double?
+    var top_genres: [WrappedGenreStat]?
+    var type_counts: [String: Int]?
+    var badges: [WrappedBadgeItem]?
+    var favorite_items: [WrappedFavoriteItem]?
+    var error: String?
+}

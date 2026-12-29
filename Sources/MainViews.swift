@@ -31,6 +31,7 @@ private struct PlayerModalHostView: View {
 
 struct RootContentView: View {
     @EnvironmentObject var vm: MainViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -38,6 +39,21 @@ struct RootContentView: View {
                 MainTabView()
             } else {
                 LoginView()
+            }
+
+            if vm.isLoggedIn, let cmd = vm.incomingConnectCommand {
+                VStack {
+                    PanderConnectIncomingBanner(
+                        command: cmd,
+                        api: vm.api,
+                        onOpen: { vm.acceptConnectCommand(cmd) },
+                        onDismiss: { vm.dismissIncomingConnectCommand() }
+                    )
+                    .padding(.top, 8)
+                    Spacer()
+                }
+                .zIndex(50)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             if vm.startingPlay || vm.openingTorrent {
@@ -77,6 +93,26 @@ struct RootContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: vm.toastText)
+        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: vm.incomingConnectCommand)
+        .onAppear {
+            if vm.isLoggedIn && scenePhase == .active {
+                vm.startPanderConnectLoops()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && vm.isLoggedIn {
+                vm.startPanderConnectLoops()
+            } else {
+                vm.stopPanderConnectLoops()
+            }
+        }
+        .onChange(of: vm.isLoggedIn) { authed in
+            if authed && scenePhase == .active {
+                vm.startPanderConnectLoops()
+            } else {
+                vm.stopPanderConnectLoops()
+            }
+        }
         .sheet(item: $vm.activeDetailItem) { item in
             DetailView(item: item)
                 .environmentObject(vm)
@@ -3828,6 +3864,8 @@ struct DetailView: View {
                     if let sim = vm.detailExtras?.similar, !sim.isEmpty {
                         RelatedShelf(title: "Похожее", items: sim, api: vm.api) { vm.openDetail($0) }
                     }
+
+                    EpisodeCommentsSection(item: item, defaultEpisode: currentEpisodeNum)
 
                     reviewsSection
                 }

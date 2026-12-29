@@ -31,7 +31,7 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self._userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.9.0"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
@@ -256,7 +256,8 @@ final class PanderFlixAPI {
 
     private func defaultTimeout(for path: String) -> TimeInterval {
         if path.contains("/gpu/status") || path.contains("/admin/status") || path.contains("/telegram/status")
-            || path.contains("/offline/status") || path.contains("/remote/state") || path.contains("/stream/stop") {
+            || path.contains("/offline/status") || path.contains("/remote/state") || path.contains("/stream/stop")
+            || path.contains("/handoff/poll") || path.contains("/handoff/register") || path.contains("/analytics/event") {
             return 6.0
         }
         if path.contains("/embed/gpu-start") || path.contains("/stream/start")
@@ -1474,5 +1475,136 @@ final class PanderFlixAPI {
         if let s = season, s > 0 { body["season"] = s }
         if let e = launch.episodeNum, e > 0 { body["episode"] = e }
         return try? await request("/pf-cinema/api/insight/frame", method: "POST", jsonBody: body)
+    }
+
+    // MARK: - PanderConnect Cross-Device Handoff (v3.1.0)
+
+    func handoffRegister(deviceId: String, deviceName: String, screen: String, activeTitle: String) async -> PanderConnectRegisterResponse? {
+        guard !deviceId.isEmpty, userSession.isLoggedIn else { return nil }
+        let body: [String: Any] = [
+            "device_id": deviceId,
+            "device_name": deviceName,
+            "platform": "ios",
+            "screen": screen,
+            "active_title": activeTitle,
+        ]
+        return try? await request("/pf-cinema/api/handoff/register", method: "POST", jsonBody: body, timeout: 6.0)
+    }
+
+    func handoffPoll(deviceId: String) async -> [PanderConnectCommand] {
+        guard !deviceId.isEmpty, userSession.isLoggedIn else { return [] }
+        let res: PanderConnectPollResponse? = try? await request("/pf-cinema/api/handoff/poll?device_id=\(enc(deviceId))", timeout: 6.0)
+        return res?.commands ?? []
+    }
+
+    func handoffListDevices(deviceId: String) async -> [PanderConnectDevice] {
+        guard userSession.isLoggedIn else { return [] }
+        let res: PanderConnectDevicesResponse? = try? await request("/pf-cinema/api/handoff/devices?device_id=\(enc(deviceId))", timeout: 8.0)
+        return res?.devices ?? []
+    }
+
+    func handoffCast(
+        targetDeviceId: String,
+        uid: String,
+        title: String,
+        poster: String,
+        mediaType: String,
+        season: Int,
+        episode: Int,
+        positionSec: Int,
+        audioLabel: String,
+        subLabel: String = "",
+        senderDevice: String
+    ) async throws -> GenericOkResponse {
+        let body: [String: Any] = [
+            "target_device_id": targetDeviceId,
+            "uid": uid,
+            "title": title,
+            "poster": poster,
+            "media_type": mediaType,
+            "season": max(0, season),
+            "episode": max(0, episode),
+            "position_sec": max(0, positionSec),
+            "audio_label": audioLabel,
+            "sub_label": subLabel,
+            "sender_device": senderDevice,
+        ]
+        return try await request("/pf-cinema/api/handoff/cast", method: "POST", jsonBody: body, timeout: 10.0)
+    }
+
+    // MARK: - Episode Comments with Timestamps & Spoiler Shield (v3.1.0)
+
+    func fetchEpisodeComments(itemKey: String, season: Int = 0, episode: Int = 0, limit: Int = 60) async -> [EpisodeCommentItem] {
+        guard !itemKey.isEmpty else { return [] }
+        var path = "/pf-cinema/api/comments?item_key=\(enc(itemKey))&limit=\(limit)"
+        if season > 0 { path += "&season=\(season)" }
+        if episode > 0 { path += "&episode=\(episode)" }
+        let res: EpisodeCommentsResponse? = try? await request(path, timeout: 12.0)
+        return res?.comments ?? []
+    }
+
+    func postEpisodeComment(
+        itemKey: String,
+        season: Int = 0,
+        episode: Int = 0,
+        body: String,
+        spoiler: Bool = false,
+        timecodeSec: Int? = nil
+    ) async throws -> EpisodeCommentPostResponse {
+        var payload: [String: Any] = [
+            "item_key": itemKey,
+            "season": max(0, season),
+            "episode": max(0, episode),
+            "body": body,
+            "spoiler": spoiler,
+        ]
+        if let tc = timecodeSec, tc >= 0 {
+            payload["timecode_sec"] = tc
+        }
+        return try await request("/pf-cinema/api/comments", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func reactEpisodeComment(commentId: String, reaction: String) async throws -> EpisodeCommentReactResponse {
+        try await request(
+            "/pf-cinema/api/comments/react",
+            method: "POST",
+            jsonBody: [
+                "comment_id": commentId,
+                "reaction": reaction,
+            ],
+            timeout: 10.0
+        )
+    }
+
+    func deleteEpisodeComment(commentId: String) async throws -> GenericOkResponse {
+        try await request(
+            "/pf-cinema/api/comments/delete",
+            method: "POST",
+            jsonBody: ["comment_id": commentId],
+            timeout: 10.0
+        )
+    }
+
+    // MARK: - Product Analytics (TTFF & Smart Balancer Failover) (v3.1.0)
+
+    func sendAnalyticsEvent(
+        event: String,
+        ttffMs: Int? = nil,
+        source: String? = nil,
+        uid: String? = nil,
+        title: String? = nil
+    ) async {
+        var payload: [String: Any] = ["event": event]
+        if let ttffMs { payload["ttff_ms"] = ttffMs }
+        if let source, !source.isEmpty { payload["source"] = source }
+        if let uid, !uid.isEmpty { payload["uid"] = uid }
+        if let title, !title.isEmpty { payload["title"] = title }
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/analytics/event", method: "POST", jsonBody: payload, timeout: 6.0)
+    }
+
+    // MARK: - Kino-Passport & Wrapped (v3.1.0)
+
+    func fetchProfileWrapped() async throws -> UserWrappedResponse {
+        try await request("/pf-cinema/api/profile/wrapped", timeout: 15.0)
     }
 }

@@ -1382,6 +1382,7 @@ struct HandoffDevicePickerSheet: View {
     let launch: PlayerLaunch
     let posSec: Double
     let onSendToDevice: (String?) -> Void
+    var onCastConnectDevice: ((PanderConnectDevice) -> Void)? = nil
     let onDismiss: () -> Void
 
     private var activeVoiceLabel: String {
@@ -1441,6 +1442,94 @@ struct HandoffDevicePickerSheet: View {
                     .padding(14)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+
+                    // PanderConnect Online Devices (v3.1.0)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            HStack(spacing: 6) {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(PfColors.accent)
+                                Text("PanderConnect · Устройства онлайн")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                            Spacer()
+                            if vm.connectDevicesLoading {
+                                ProgressView().tint(PfColors.accent).scaleEffect(0.8)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+
+                        if !vm.connectDevicesLoading && vm.connectDevices.isEmpty {
+                            Text("Другие устройства с открытым PanderFlix появятся здесь автоматически.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(PfColors.textSecondary)
+                                .padding(13)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+                        } else if !vm.connectDevices.isEmpty {
+                            VStack(spacing: 0) {
+                                ForEach(vm.connectDevices) { dev in
+                                    Button {
+                                        if let cb = onCastConnectDevice {
+                                            cb(dev)
+                                        } else {
+                                            vm.castToConnectDevice(dev, launch: launch, posSec: posSec)
+                                            onDismiss()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            ZStack(alignment: .topTrailing) {
+                                                Image(systemName: dev.platformSymbol)
+                                                    .font(.system(size: 16, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 36, height: 36)
+                                                    .background(PfColors.accent.opacity(0.24), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                Circle()
+                                                    .fill(Color(hexString: "#34D399"))
+                                                    .frame(width: 9, height: 9)
+                                                    .offset(x: 2, y: -2)
+                                            }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(dev.displayName)
+                                                        .font(.system(size: 14.5, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                    Text("ONLINE")
+                                                        .font(.system(size: 9, weight: .heavy))
+                                                        .foregroundStyle(Color(hexString: "#34D399"))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color(hexString: "#10B981").opacity(0.20), in: Capsule())
+                                                }
+                                                let subParts: [String] = [
+                                                    (dev.active_title?.isEmpty == false ? dev.active_title : nil),
+                                                    (dev.platform?.isEmpty == false ? dev.platform?.uppercased() : nil),
+                                                    formatAge(dev.age_sec),
+                                                ].compactMap { $0 }
+                                                Text(subParts.joined(separator: " · "))
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(PfColors.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "paperplane.fill")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(PfColors.accent)
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 12)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
+                        }
+                    }
 
                     // Active Devices List
                     VStack(alignment: .leading, spacing: 8) {
@@ -1548,7 +1637,10 @@ struct HandoffDevicePickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Обновить") {
-                        Task { await vm.loadRemoteSessions() }
+                        Task {
+                            await vm.loadConnectDevices()
+                            await vm.loadRemoteSessions()
+                        }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1558,7 +1650,10 @@ struct HandoffDevicePickerSheet: View {
             }
         }
         .onAppear {
-            Task { await vm.loadRemoteSessions() }
+            Task {
+                await vm.loadConnectDevices()
+                await vm.loadRemoteSessions()
+            }
         }
     }
 }

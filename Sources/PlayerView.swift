@@ -395,6 +395,9 @@ struct PlayerView: View {
     @State private var perfPlayStartAt: Date? = nil
     @State private var perfBaselineDropped: Int = 0
     @State private var perfAutoEcoTriggered: Bool = false
+    @State private var playerLoadStartAt: Date = Date()
+    @State private var ttffAnalyticsReportedForId: UUID? = nil
+    @State private var failoverTriedSources: Set<String> = []
     @State private var timeObserverToken: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
 
@@ -1256,6 +1259,10 @@ struct PlayerView: View {
                 onSendToDevice: { targetDev in
                     showHandoffSheet = false
                     vm.sendHandoff(launch, posSec: globalPosSec, targetDevice: targetDev)
+                },
+                onCastConnectDevice: { dev in
+                    showHandoffSheet = false
+                    vm.castToConnectDevice(dev, launch: launch, posSec: globalPosSec)
                 },
                 onDismiss: {
                     showHandoffSheet = false
@@ -2559,6 +2566,12 @@ struct PlayerView: View {
             }
             return
         }
+        if current.mode == "hls" || current.mode == "embed" || current.mode == "aniliberty" {
+            if vm.attemptSmartBalancerFailover(for: current, curPosSec: globalPosSec, triedSources: &failoverTriedSources) {
+                isBuffering = true
+                return
+            }
+        }
         isBuffering = false
         let msg = errorMessage ?? "Не удалось загрузить видеопоток"
         playerErrorText = msg
@@ -2589,6 +2602,7 @@ struct PlayerView: View {
         playerErrorText = nil
         if !sameEpisode {
             autoSkippedSegments.removeAll()
+            failoverTriedSources.removeAll()
             insightInFrame = []
             insightTrack = nil
             insightLastAnalyzedBucket = -1
@@ -2674,6 +2688,7 @@ struct PlayerView: View {
 
         let relSeekSec = current.resumePosSec - current.seekOffsetSec
         pendingResumeSeekSec = (relSeekSec > 1.5 && current.mode != "torrent") ? relSeekSec : 0.0
+        playerLoadStartAt = Date()
         player.play()
         isPlaying = true
         scheduleAutoHideHud()
@@ -2761,6 +2776,9 @@ struct PlayerView: View {
                 let nowIsPlaying = (player.rate > 0.01)
                 if isPlaying != nowIsPlaying {
                     isPlaying = nowIsPlaying
+                }
+                if isPlaying && !isBuffering && sec > 0.1 {
+                    reportPlayerStartAnalyticsIfNeeded(for: current)
                 }
                 if isPlaying && !isBuffering && sec > 25.0 && streamRetryCount > 0 {
                     streamRetryCount = 0
@@ -2906,6 +2924,7 @@ struct PlayerView: View {
                     stallNudgeTask?.cancel()
                     stallNudgeTask = nil
                     stallRecoveryCount = 0
+                    reportPlayerStartAnalyticsIfNeeded(for: current)
                 } else if status == .waitingToPlayAtSpecifiedRate,
                           (reason == .toMinimizeStalls || reason == .evaluatingBufferingRate),
                           !userPaused {
@@ -2989,6 +3008,33 @@ struct PlayerView: View {
             loadSubtitles(index: activeSubIndex, for: current)
         }
         scheduleAutoHideHud()
+    }
+
+    private func analyticsSourceName(for current: PlayerLaunch) -> String {
+        if current.isOnlineGpu { return "\(current.mode)_gpu" }
+        if current.mode == "embed" || current.mode == "hls" {
+            return !current.embedStudio.isEmpty ? current.embedStudio : current.mode
+        }
+        if current.mode == "aniliberty" {
+            return (current.aniliberty?.name?.isEmpty == false ? current.aniliberty!.name! : nil) ?? "aniliberty"
+        }
+        return current.mode
+    }
+
+    private func reportPlayerStartAnalyticsIfNeeded(for current: PlayerLaunch) {
+        guard !current.isOnlineGpuWarming, ttffAnalyticsReportedForId != current.id else { return }
+        ttffAnalyticsReportedForId = current.id
+        let ttffMs = max(50, min(60000, Int((Date().timeIntervalSince(playerLoadStartAt) * 1000.0).rounded())))
+        let srcName = analyticsSourceName(for: current)
+        Task {
+            await vm.api.sendAnalyticsEvent(
+                event: "player_start",
+                ttffMs: ttffMs,
+                source: srcName,
+                uid: current.item.stableUid,
+                title: current.title
+            )
+        }
     }
 
     private func cleanupObserversOnly() {

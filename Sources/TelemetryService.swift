@@ -7,8 +7,8 @@ private func pfUncaughtExceptionHandler(_ exception: NSException) {
     let name = exception.name.rawValue
     let reason = exception.reason ?? "Uncaught NSException"
     let stack = exception.callStackSymbols.joined(separator: "\n")
-    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0.0"
-    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "55"
+    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "56"
     let route = TelemetryService.shared.snapshotRoute()
     let payload: [String: Any] = [
         "platform": "ios",
@@ -39,8 +39,8 @@ final class TelemetryService: @unchecked Sendable {
     private init() {}
 
     var appVersionString: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "55"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "56"
         return "\(ver) (\(build))"
     }
 

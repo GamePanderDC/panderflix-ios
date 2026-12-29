@@ -26,6 +26,7 @@ struct ProfileView: View {
     @State private var showAdminSheet = false
     @State private var showTelegramSheet = false
     @State private var showImportSheet = false
+    @State private var showKinoPassportSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -131,6 +132,11 @@ struct ProfileView: View {
         }
         .sheet(item: $vm.activeTasteMatchFriend) { friend in
             FriendTasteMatchSheet(friend: friend)
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showKinoPassportSheet) {
+            KinoPassportWrappedSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -256,6 +262,15 @@ struct ProfileView: View {
                             Task { await vm.refreshProfile(syncShiki: false) }
                         }
                     }
+                }
+
+                // Row 1.5: Kino-Passport & Wrapped Liquid Glass Button (v3.1.0)
+                profileHeaderActionTile(
+                    title: "Кино-паспорт / Итоги",
+                    icon: "person.text.rectangle.fill",
+                    tint: Color.purple
+                ) {
+                    showKinoPassportSheet = true
                 }
 
                 // Row 2: Clean wrapping 3-column Liquid Glass action grid (fits 390pt portrait cleanly)
