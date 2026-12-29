@@ -103,11 +103,16 @@ final class MainViewModel: ObservableObject {
     @Published var defaultTranscodeProfile: String = "auto"
     @Published var recentSearches: [String] = []
     @Published var hdAlerts: Set<String> = []
+    @Published var episodeSubscriptions: Set<String> = []
     @Published var detailNextUnwatchedEp: Int? = nil
     @Published var probingTorrentId: String? = nil
     @Published var socialMatchPartners: [String] = []
     @Published var socialMatchResult: SocialMatchResponse? = nil
     @Published var socialMatchLoading: Bool = false
+    @Published var activeTasteMatchFriend: SocialUserCard? = nil
+    @Published var tasteMatchResult: FriendTasteMatchResponse? = nil
+    @Published var tasteMatchLoading: Bool = false
+    @Published var tasteMatchError: String? = nil
     @Published var adminHealth: ServerHealthResponse? = nil
     @Published var adminLoading: Bool = false
     @Published var heavyMedia: [HeavyMediaItem] = []
@@ -233,10 +238,12 @@ final class MainViewModel: ObservableObject {
     private var playerSkipSegmentsKey: String = ""
     private var offlineCancellable: AnyCancellable? = nil
     private var backgroundObserver: NSObjectProtocol? = nil
+    private var spotlightIndexedUids: Set<String> = []
 
     init() {
         let a = PanderFlixAPI(store: store)
         self.api = a
+        TelemetryService.shared.captureScreenMetrics()
         TelemetryService.shared.configure(api: a)
         self.offline = OfflineManager(api: a)
         self.offlineCancellable = self.offline.objectWillChange.sink { [weak self] _ in
@@ -281,11 +288,13 @@ final class MainViewModel: ObservableObject {
         self.dialogueBoostLevel = store.dialogueBoostLevel
         self.recentSearches = store.recentSearches
         self.hdAlerts = store.hdAlerts
+        self.episodeSubscriptions = store.episodeSubscriptions
         self.kidsMode = store.kidsMode
         self.kidsPin = store.kidsPin
         self.ageLimit = store.ageLimit
 
         if isLoggedIn {
+            TelemetryService.shared.sendStartupDeviceBeaconIfNeeded()
             Task { await refreshHome() }
         }
     }
@@ -495,6 +504,7 @@ final class MainViewModel: ObservableObject {
         let sess = try await api.login(server: server, username: user, password: pass)
         isLoggedIn = true
         username = sess.username
+        TelemetryService.shared.sendStartupDeviceBeaconIfNeeded(force: true)
         await refreshHome()
     }
 
@@ -573,6 +583,7 @@ final class MainViewModel: ObservableObject {
         async let favReq = try? api.fetchFavorites()
         async let hoReq = api.fetchHandoff()
         async let upReq = api.fetchUserPrefsResponse()
+        async let epSubsReq = try? api.fetchEpisodeSubscriptions()
 
         if let cat = await catReq {
             homeSections = cat.sections ?? []
@@ -584,6 +595,18 @@ final class MainViewModel: ObservableObject {
         }
         if let cw = await cwReq { continueItems = cw }
         if let fv = await favReq { favorites = fv }
+        if let subsRes = await epSubsReq, let subsList = subsRes.subscriptions {
+            episodeSubscriptions = Set(subsList.map(\.uid))
+            store.episodeSubscriptions = episodeSubscriptions
+        }
+        let spotlightPool = favorites + continueItems.compactMap(\.item)
+        if !spotlightPool.isEmpty {
+            SpotlightIndexer.shared.indexBatch(spotlightPool, limit: 40)
+            for it in spotlightPool.prefix(40) {
+                spotlightIndexedUids.insert(it.stableUid)
+            }
+        }
+        TelemetryService.shared.sendStartupDeviceBeaconIfNeeded()
         incomingHandoff = await hoReq
         if let upr = await upReq {
             if let badges = upr.list_badges, !badges.isEmpty {
@@ -1276,8 +1299,19 @@ final class MainViewModel: ObservableObject {
 
         uid = (uid.removingPercentEncoding ?? uid).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !uid.isEmpty else { return }
+        openTitleByUid(uid, startSec: startSec)
+    }
 
-        pendingDeepLinkUid = uid
+    func handleSpotlightActivity(_ activity: NSUserActivity) {
+        guard let uid = SpotlightIndexer.shared.uid(from: activity), !uid.isEmpty else { return }
+        openTitleByUid(uid, startSec: nil)
+    }
+
+    func openTitleByUid(_ uid: String, startSec: Double? = nil) {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else { return }
+
+        pendingDeepLinkUid = cleanUid
         pendingDeepLinkStartSec = startSec
 
         let pools: [CatalogItem] = homeSections.flatMap(\.items)
@@ -1288,15 +1322,15 @@ final class MainViewModel: ObservableObject {
             + homeCategoryItems
             + searchResults
 
-        if let found = pools.first(where: { $0.stableUid == uid || $0.uid == uid || $0.id == uid }) {
+        if let found = pools.first(where: { $0.stableUid == cleanUid || $0.uid == cleanUid || $0.id == cleanUid }) {
             openDetail(found)
             return
         }
 
-        let synthetic = synthesizeCatalogItem(fromUid: uid)
+        let synthetic = synthesizeCatalogItem(fromUid: cleanUid)
         openDetail(synthetic)
         Task {
-            if let remote = await api.fetchTitleByUid(uid: uid),
+            if let remote = await api.fetchTitleByUid(uid: cleanUid),
                activeDetailItem?.stableUid == synthetic.stableUid {
                 activeDetailItem = remote
             }
@@ -1699,6 +1733,100 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func isSubscribedToEpisodes(_ item: CatalogItem) -> Bool {
+        episodeSubscriptions.contains(item.stableUid)
+    }
+
+    func toggleEpisodeSubscription(_ item: CatalogItem) {
+        let uid = item.stableUid
+        let title = item.displayTitle
+        let rawType = (item.type ?? "").lowercased()
+        let subType = (rawType == "anime") ? "anime" : "series"
+        let shikiId = !item.shikiIdText.isEmpty ? item.shikiIdText : detailResolvedShikiId
+        let epCount: Int = {
+            if let c = detailAni?.episodes.count, c > 0 { return c }
+            if let c = detailEmbedPack?.episodes?.count, c > 0 { return c }
+            if !detailLocalEpisodes.isEmpty { return detailLocalEpisodes.count }
+            if let c = detailPack?.files.count, c > 0 { return c }
+            return 0
+        }()
+
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+
+        Task {
+            do {
+                let res = try await api.toggleEpisodeSubscription(
+                    uid: uid,
+                    title: title,
+                    type: subType,
+                    shikiId: shikiId,
+                    episodesCount: epCount
+                )
+                if let list = res.subscriptions {
+                    episodeSubscriptions = Set(list.map(\.uid))
+                } else if let sub = res.subscribed {
+                    if sub {
+                        episodeSubscriptions.insert(uid)
+                    } else {
+                        episodeSubscriptions.remove(uid)
+                    }
+                } else {
+                    if episodeSubscriptions.contains(uid) {
+                        episodeSubscriptions.remove(uid)
+                    } else {
+                        episodeSubscriptions.insert(uid)
+                    }
+                }
+                store.episodeSubscriptions = episodeSubscriptions
+                let isNowSub = episodeSubscriptions.contains(uid)
+                showToast(isNowSub ? "Уведомления о новых сериях включены" : "Уведомления о сериях отключены")
+            } catch {
+                showToast("Не удалось обновить подписку на серии")
+            }
+        }
+    }
+
+    func openFriendTasteMatch(_ friend: SocialUserCard) {
+        activeTasteMatchFriend = friend
+        tasteMatchResult = nil
+        tasteMatchError = nil
+        tasteMatchLoading = true
+        Task {
+            defer { tasteMatchLoading = false }
+            do {
+                let res = try await api.fetchFriendTasteMatch(friendId: friend.id)
+                if res.ok != false {
+                    tasteMatchResult = res
+                    return
+                }
+            } catch {
+                // Fallback to /pf-cinema/api/social/match if taste-match endpoint is unavailable
+            }
+            do {
+                let fallback = try await api.fetchSocialMatch(partnerUids: [friend.id])
+                let recs = (fallback.items ?? []).map { $0.toCatalogItem() }
+                var genreCounts: [String: Int] = [:]
+                for it in recs {
+                    for g in (it.genres ?? []) {
+                        let clean = g.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty { genreCounts[clean, default: 0] += 1 }
+                    }
+                }
+                let topGenres = genreCounts.sorted { $0.value > $1.value }.prefix(6).map(\.key)
+                tasteMatchResult = FriendTasteMatchResponse(
+                    ok: true,
+                    match_pct: friend.match_pct ?? 0,
+                    shared_genres: topGenres,
+                    recommended: recs,
+                    error: nil
+                )
+            } catch {
+                tasteMatchError = "Не удалось загрузить совместимость вкусов"
+            }
+        }
+    }
+
     func loadAdminHealth() {
         adminLoading = true
         Task {
@@ -1975,6 +2103,16 @@ final class MainViewModel: ObservableObject {
                     favorites = list
                 } else {
                     favorites = (try? await api.fetchFavorites()) ?? favorites
+                }
+                if res.favorited == true {
+                    SpotlightIndexer.shared.index(item: item, reason: "Избранное")
+                    spotlightIndexedUids.insert(item.stableUid)
+                } else {
+                    let stillWatched = continueItems.contains { $0.item?.stableUid == item.stableUid }
+                    if !stillWatched {
+                        SpotlightIndexer.shared.remove(uid: item.stableUid)
+                        spotlightIndexedUids.remove(item.stableUid)
+                    }
                 }
                 showToast((res.favorited ?? false) ? "Добавлено в Избранное" : "Убрано из Избранного")
             } catch {
@@ -2896,6 +3034,28 @@ final class MainViewModel: ObservableObject {
         showToast("Домашний ПК недоступен — переключено на прямой поток")
     }
 
+    func autoEcoDisableOnlineGpu(for launch: PlayerLaunch, curPosSec: Double, dropPct: Double) {
+        guard launch.isOnlineGpu, playerLaunch?.id == launch.id else { return }
+        onlineGpuTask?.cancel()
+        onlineGpuUpgrading = false
+        rx9070AutoEnabled = false
+        store.rx9070AutoEnabled = false
+        let rawFallback = !launch.embedDirectUrl.isEmpty ? launch.embedDirectUrl : launch.streamUrl
+        let resolvedFallback = api.resolveUrl(rawFallback)
+        if !resolvedFallback.isEmpty && resolvedFallback != launch.streamUrl {
+            var reverted = launch
+            reverted.streamUrl = resolvedFallback
+            reverted.sessionId = ""
+            reverted.seekOffsetSec = 0.0
+            reverted.resumePosSec = max(launch.resumePosSec, curPosSec)
+            reverted.id = UUID()
+            reverted.isOnlineGpu = false
+            playerLaunch = reverted
+            Task { await api.stopStreams(sessionId: launch.sessionId) }
+        }
+        showToast("Авто-Эко: 4K GPU отключён (пропуск кадров \(Int(dropPct.rounded()))%)")
+    }
+
     func switchOnlineAudioTrack(for launch: PlayerLaunch, audioIdx: Int, curPosSec: Double) {
         let trackName = launch.audioTracks.first(where: { $0.resolvedIndex == audioIdx })?.title
             ?? (audioIdx < launch.embedAudioNames.count ? launch.embedAudioNames[audioIdx] : "")
@@ -3476,6 +3636,10 @@ final class MainViewModel: ObservableObject {
         let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
         let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
         let isAppActive = (UIApplication.shared.applicationState == .active)
+        if !spotlightIndexedUids.contains(launch.item.stableUid) {
+            spotlightIndexedUids.insert(launch.item.stableUid)
+            SpotlightIndexer.shared.index(item: launch.item, reason: "Продолжить просмотр")
+        }
         Task {
             await api.saveContinueWatching(
                 item: launch.item,
@@ -3524,49 +3688,154 @@ final class MainViewModel: ObservableObject {
             showToast("Умный офлайн: файл удалён после просмотра")
         }
         if smartAutoDownloadNext {
-            if launch.mode == "aniliberty", let ani = launch.aniliberty {
-                for offset in 1...2 {
-                    let nextIdx = launch.aniIndex + offset
-                    if nextIdx < ani.episodes.count {
-                        let ep = ani.episodes[nextIdx]
-                        let url = ep.streams[launch.aniQuality] ?? ep.streams.values.first ?? ""
-                        if !url.isEmpty {
-                            let dlId = "ani:\(launch.item.stableUid):\(ep.ordinal):\(launch.aniQuality)"
-                            _ = offline.enqueue(
-                                id: dlId,
-                                groupKey: launch.item.stableUid,
-                                uid: launch.item.stableUid,
-                                title: launch.item.displayTitle,
-                                subtitle: "Серия \(ep.ordinal)",
-                                type: "anime",
-                                episodeNum: ep.ordinal,
-                                mode: "aniliberty",
-                                url: url,
-                                posterUrl: launch.item.nonEmptyPoster ?? "",
-                                quality: launch.aniQuality
-                            )
-                        }
-                    }
+            _ = enqueueSmartNextEpisodeIfNeeded(for: launch, requireWifi: wifiOnlyDownloads, count: 2, silent: true)
+        }
+    }
+
+    @discardableResult
+    func enqueueSmartNextEpisodeIfNeeded(
+        for launch: PlayerLaunch,
+        requireWifi: Bool = true,
+        count: Int = 1,
+        silent: Bool = false
+    ) -> Bool {
+        guard launch.tvChannel == nil,
+              launch.mode != "trailer",
+              launch.item.type != "movie",
+              launch.item.type != "tv" else {
+            return false
+        }
+        if requireWifi && !offline.isWifiConnected {
+            return false
+        }
+        let maxOffsets = max(1, min(2, count))
+        var enqueuedAny = false
+
+        if launch.mode == "aniliberty", let ani = launch.aniliberty {
+            for offset in 1...maxOffsets {
+                let nextIdx = launch.aniIndex + offset
+                guard nextIdx < ani.episodes.count else { break }
+                let ep = ani.episodes[nextIdx]
+                let url = ep.streams[launch.aniQuality] ?? ep.streams.values.first ?? ""
+                guard !url.isEmpty else { continue }
+                let dlId = "ani:\(launch.item.stableUid):\(ep.ordinal):\(launch.aniQuality)"
+                if offline.findCompleted(dlId) != nil || offline.isBusy(dlId) { continue }
+                if offline.enqueue(
+                    id: dlId,
+                    groupKey: launch.item.stableUid,
+                    uid: launch.item.stableUid,
+                    title: launch.item.displayTitle,
+                    subtitle: "Серия \(ep.ordinal)",
+                    type: "anime",
+                    episodeNum: ep.ordinal,
+                    mode: "aniliberty",
+                    url: url,
+                    posterUrl: launch.item.nonEmptyPoster ?? "",
+                    quality: launch.aniQuality
+                ) {
+                    enqueuedAny = true
                 }
-            } else if launch.mode == "torrent", !launch.torrentHash.isEmpty, launch.torrentFiles.count > 1,
-                      let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == launch.torrentFileId }) {
-                for offset in 1...2 {
-                    let idx = curIdx + offset
-                    if idx < launch.torrentFiles.count {
-                        downloadTorrentFile(launch.item, hash: launch.torrentHash, file: launch.torrentFiles[idx])
-                    }
+            }
+        } else if launch.mode == "torrent", !launch.torrentHash.isEmpty, launch.torrentFiles.count > 1,
+                  let curIdx = launch.torrentFiles.firstIndex(where: { $0.id == launch.torrentFileId }) {
+            for offset in 1...maxOffsets {
+                let idx = curIdx + offset
+                guard idx < launch.torrentFiles.count else { break }
+                let file = launch.torrentFiles[idx]
+                let dlId = "tor:\(launch.torrentHash):\(file.id)"
+                if offline.findCompleted(dlId) != nil || offline.isBusy(dlId) { continue }
+                let subLbl = file.episode != nil ? "Серия \(file.episode!)" : file.name
+                if offline.enqueue(
+                    id: dlId,
+                    groupKey: launch.item.stableUid,
+                    uid: launch.item.stableUid,
+                    title: launch.item.displayTitle,
+                    subtitle: subLbl,
+                    type: launch.item.type ?? "series",
+                    episodeNum: file.episode ?? (idx + 1),
+                    mode: "torrent",
+                    hash: launch.torrentHash,
+                    fileId: file.id,
+                    posterUrl: launch.item.nonEmptyPoster ?? ""
+                ) {
+                    enqueuedAny = true
                 }
-            } else if launch.mode == "local", launch.localEpisodes.count > 1 {
-                for offset in 1...2 {
-                    let idx = launch.localEpIndex + offset
-                    if idx < launch.localEpisodes.count {
-                        let ep = launch.localEpisodes[idx]
-                        let eNum = ep.IndexNumber ?? (idx + 1)
-                        downloadLocalItem(launch.item, playId: ep.id, subtitle: "Серия \(eNum)", episodeNum: eNum)
-                    }
+            }
+        } else if launch.mode == "local", launch.localEpisodes.count > 1 {
+            for offset in 1...maxOffsets {
+                let idx = launch.localEpIndex + offset
+                guard idx < launch.localEpisodes.count else { break }
+                let ep = launch.localEpisodes[idx]
+                let dlId = "loc:\(ep.id)"
+                if offline.findCompleted(dlId) != nil || offline.isBusy(dlId) { continue }
+                let eNum = ep.IndexNumber ?? (idx + 1)
+                if offline.enqueue(
+                    id: dlId,
+                    groupKey: launch.item.stableUid,
+                    uid: launch.item.stableUid,
+                    title: launch.item.displayTitle,
+                    subtitle: "Серия \(eNum)",
+                    type: launch.item.type ?? "series",
+                    episodeNum: eNum,
+                    mode: "local",
+                    itemId: ep.id,
+                    posterUrl: launch.item.nonEmptyPoster ?? ""
+                ) {
+                    enqueuedAny = true
+                }
+            }
+        } else if (launch.mode == "hls" || launch.mode == "embed"),
+                  launch.embedIndex >= 0,
+                  (launch.embedIndex + 1) < launch.embedEpisodes.count {
+            let nextIdx = launch.embedIndex + 1
+            let ep = launch.embedEpisodes[nextIdx]
+            let studio = launch.embedStudio
+            let ord = ep.ordinal ?? (nextIdx + 1)
+            let dlId = "emb:\(launch.item.stableUid):\(ep.id):\(studio):raw"
+            if offline.findCompleted(dlId) == nil && !offline.isBusy(dlId) {
+                let itemCopy = launch.item
+                let isAni = detectIsAnime(itemCopy, studio: studio)
+                let subLbl = "Серия \(ord)" + (studio.isEmpty ? "" : " · \(studio)")
+                enqueuedAny = true
+                Task { [weak self] in
+                    guard let self else { return }
+                    if requireWifi && !self.offline.isWifiConnected { return }
+                    guard let resolved = try? await self.resolveEmbedCached(
+                        embedUrl: ep.embed_url ?? "",
+                        epId: ep.id,
+                        team: studio
+                    ) else { return }
+                    let direct = (resolved.url?.isEmpty == false ? resolved.url! : nil)
+                        ?? resolved.streams?["1080p"]
+                        ?? resolved.streams?["720p"]
+                        ?? resolved.streams?.values.first
+                        ?? ""
+                    guard resolved.ok == true,
+                          (resolved.stream_type == "hls" || resolved.stream_type == "raw"),
+                          !direct.isEmpty else { return }
+                    _ = self.offline.enqueue(
+                        id: dlId,
+                        groupKey: itemCopy.stableUid,
+                        uid: itemCopy.stableUid,
+                        title: itemCopy.displayTitle,
+                        subtitle: subLbl,
+                        type: itemCopy.type ?? "series",
+                        episodeNum: ord,
+                        mode: "hls",
+                        url: direct,
+                        posterUrl: itemCopy.nonEmptyPoster ?? "",
+                        quality: "",
+                        rx9070_4k: false,
+                        isAnime: isAni
+                    )
                 }
             }
         }
+
+        if enqueuedAny && !silent {
+            showToast("Умная загрузка (Wi-Fi): следующая серия добавлена в очередь")
+        }
+        return enqueuedAny
     }
 
     func closePlayer() {

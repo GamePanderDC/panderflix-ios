@@ -413,6 +413,36 @@ struct HdAlertResponse: Codable, Sendable {
     var alerts: [String]?
 }
 
+struct EpisodeSubscriptionItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String { uid }
+    var uid: String
+    var title: String?
+    var type: String?
+    var shiki_id: FlexString?
+    var last_ep: Int?
+    var episodes_count: Int?
+}
+
+struct EpisodeSubscriptionsResponse: Codable, Sendable {
+    var ok: Bool?
+    var subscriptions: [EpisodeSubscriptionItem]?
+}
+
+struct EpisodeSubscriptionToggleResponse: Codable, Sendable {
+    var ok: Bool?
+    var subscribed: Bool?
+    var subscriptions: [EpisodeSubscriptionItem]?
+    var error: String?
+}
+
+struct FriendTasteMatchResponse: Codable, Sendable {
+    var ok: Bool?
+    var match_pct: Int?
+    var shared_genres: [String]?
+    var recommended: [CatalogItem]?
+    var error: String?
+}
+
 struct SocialMatchItem: Codable, Identifiable, Hashable, Sendable {
     var id: String { uid }
     var uid: String

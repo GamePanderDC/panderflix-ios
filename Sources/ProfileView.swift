@@ -129,6 +129,11 @@ struct ProfileView: View {
                 editingItem = nil
             }
         }
+        .sheet(item: $vm.activeTasteMatchFriend) { friend in
+            FriendTasteMatchSheet(friend: friend)
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
     }
 
     @ViewBuilder
@@ -682,32 +687,61 @@ struct ProfileView: View {
                 }
 
                 ForEach(vm.socialUsers) { su in
-                    Button { vm.openPublicProfile(su.id) } label: {
-                        LiquidGlassCard(cornerRadius: 18) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(su.username + (su.is_self == true ? " (Вы)" : ""))
-                                        .font(.system(size: 15.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    Text("\(su.match_pct ?? 0)% · ★ \((su.avg_score ?? 0) > 0 ? String(format: "%.1f", su.avg_score ?? 0) : "—")")
-                                        .font(.system(size: 12.5, weight: .bold))
-                                        .foregroundStyle(PfColors.accent)
+                    LiquidGlassCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Button { vm.openPublicProfile(su.id) } label: {
+                                    HStack(spacing: 6) {
+                                        Text(su.username + (su.is_self == true ? " (Вы)" : ""))
+                                            .font(.system(size: 15.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                        if (su.avg_score ?? 0) > 0 {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "star.fill")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                Text(String(format: "%.1f", su.avg_score ?? 0))
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                            }
+                                            .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                    }
                                 }
-                                if let top = su.top_items, !top.isEmpty {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 8) {
-                                            ForEach(top, id: \.stableUid) { ti in
+                                .buttonStyle(.plain)
+                                Spacer()
+                                if su.is_self != true {
+                                    Button {
+                                        vm.openFriendTasteMatch(su)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 11, weight: .bold))
+                                            Text("Вкусы · \(su.match_pct ?? 0)%")
+                                                .font(.system(size: 12, weight: .bold))
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(PfColors.accent.opacity(0.24), in: Capsule())
+                                        .overlay(Capsule().stroke(PfColors.accent.opacity(0.55), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            if let top = su.top_items, !top.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(top, id: \.stableUid) { ti in
+                                            Button { vm.openDetail(ti) } label: {
                                                 PosterCardView(item: ti, api: vm.api, width: 88)
                                             }
+                                            .buttonStyle(.plain)
                                         }
                                     }
                                 }
                             }
-                            .padding(14)
                         }
+                        .padding(14)
                     }
-                    .buttonStyle(.plain)
                     .padding(.horizontal, 16)
                 }
             }
@@ -1608,6 +1642,185 @@ private struct ImportListSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Закрыть") { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct FriendTasteMatchSheet: View {
+    @EnvironmentObject var vm: MainViewModel
+    @Environment(\.dismiss) private var dismiss
+    let friend: SocialUserCard
+
+    private var matchPct: Int {
+        max(0, min(100, vm.tasteMatchResult?.match_pct ?? friend.match_pct ?? 0))
+    }
+
+    private var matchHeadline: String {
+        if matchPct >= 80 { return "Идеальная совместимость вкусов" }
+        if matchPct >= 55 { return "Много общих любимых жанров" }
+        if matchPct >= 30 { return "Есть общие точки соприкосновения" }
+        return "Разные вкусы — отличный повод для открытий"
+    }
+
+    var body: some View {
+        LiquidGlassBackdrop {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        LiquidGlassCard(cornerRadius: 22) {
+                            HStack(spacing: 16) {
+                                ZStack {
+                                    Circle()
+                                        .stroke(Color.white.opacity(0.12), lineWidth: 8)
+                                        .frame(width: 78, height: 78)
+                                    Circle()
+                                        .trim(from: 0, to: CGFloat(matchPct) / 100.0)
+                                        .stroke(
+                                            LinearGradient(
+                                                colors: [PfColors.accent, Color(red: 0.45, green: 0.85, blue: 1.0)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            ),
+                                            style: StrokeStyle(lineWidth: 8, lineCap: .round)
+                                        )
+                                        .rotationEffect(.degrees(-90))
+                                        .frame(width: 78, height: 78)
+                                    VStack(spacing: 1) {
+                                        Text("\(matchPct)%")
+                                            .font(.system(size: 19, weight: .heavy))
+                                            .foregroundStyle(.white)
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(PfColors.accent)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(friend.username)
+                                        .font(.system(size: 18, weight: .heavy))
+                                        .foregroundStyle(.white)
+                                    Text(matchHeadline)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(16)
+                        }
+
+                        if vm.tasteMatchLoading {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                    .tint(PfColors.accent)
+                                    .padding(.vertical, 36)
+                                Spacer()
+                            }
+                        } else if let err = vm.tasteMatchError {
+                            LiquidGlassCard(cornerRadius: 16) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(Color.orange)
+                                    Text(err)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(PfColors.textSecondary)
+                                }
+                                .padding(14)
+                            }
+                        } else {
+                            let genres = vm.tasteMatchResult?.shared_genres ?? []
+                            if !genres.isEmpty {
+                                LiquidGlassCard(cornerRadius: 18) {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "tag.fill")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(PfColors.accent)
+                                            Text("Общие жанры")
+                                                .font(.system(size: 14.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                ForEach(genres, id: \.self) { g in
+                                                    Text(g)
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 12)
+                                                        .padding(.vertical, 6)
+                                                        .background(Color.white.opacity(0.10), in: Capsule())
+                                                        .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(14)
+                                }
+                            }
+
+                            let recs = vm.tasteMatchResult?.recommended ?? []
+                            if !recs.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "film.stack")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(PfColors.accent)
+                                        Text("Что посмотреть вместе")
+                                            .font(.system(size: 15.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(alignment: .top, spacing: 10) {
+                                            ForEach(recs, id: \.stableUid) { item in
+                                                Button {
+                                                    vm.activeTasteMatchFriend = nil
+                                                    dismiss()
+                                                    vm.openDetail(item)
+                                                } label: {
+                                                    PosterCardView(item: item, api: vm.api, width: 110, listBadge: vm.badgeFor(item))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                LiquidGlassCard(cornerRadius: 16) {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "sparkles.tv")
+                                            .foregroundStyle(PfColors.accent)
+                                        Text("Добавьте больше оценок и тайтлов в списки, чтобы подобрать общие рекомендации.")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(PfColors.textSecondary)
+                                    }
+                                    .padding(14)
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .navigationTitle("Совместимость вкусов")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") {
+                            vm.activeTasteMatchFriend = nil
+                            dismiss()
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button {
+                            vm.activeTasteMatchFriend = nil
+                            dismiss()
+                            vm.openPublicProfile(friend.id)
+                        } label: {
+                            Label("Профиль", systemImage: "person.crop.circle")
+                        }
                     }
                 }
             }

@@ -845,6 +845,31 @@ final class PanderFlixAPI {
         try await request("/pf-cinema/api/social/match?users=\(enc(partnerUids.joined(separator: ",")))")
     }
 
+    func fetchFriendTasteMatch(friendId: String) async throws -> FriendTasteMatchResponse {
+        try await request("/pf-cinema/api/friends/taste-match?friend_id=\(enc(friendId))")
+    }
+
+    func fetchEpisodeSubscriptions() async throws -> EpisodeSubscriptionsResponse {
+        try await request("/pf-cinema/api/subscriptions")
+    }
+
+    func toggleEpisodeSubscription(
+        uid: String,
+        title: String,
+        type: String,
+        shikiId: String,
+        episodesCount: Int
+    ) async throws -> EpisodeSubscriptionToggleResponse {
+        let body: [String: Any] = [
+            "uid": uid,
+            "title": title,
+            "type": type,
+            "shiki_id": shikiId,
+            "episodes_count": episodesCount,
+        ]
+        return try await request("/pf-cinema/api/subscriptions/toggle", method: "POST", jsonBody: body)
+    }
+
     func toggleHdAlert(item: CatalogItem) async throws -> HdAlertResponse {
         struct Req: Encodable {
             let uid: String

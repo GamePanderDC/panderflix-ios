@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreSpotlight
 import SwiftUI
 
 @main
@@ -19,6 +20,9 @@ struct PanderFlixApp: App {
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     vm.handleIncomingUrl(url)
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    vm.handleSpotlightActivity(activity)
                 }
         }
     }

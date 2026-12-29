@@ -2662,6 +2662,7 @@ struct FavoritesView: View {
 
 struct DownloadsView: View {
     @EnvironmentObject var vm: MainViewModel
+    @AppStorage("pf_smart_downloads_wifi") private var smartDownloadsWifi: Bool = false
 
     private var groupedEntries: [(key: String, title: String, items: [OfflineDownloadItem])] {
         let map = Dictionary(grouping: vm.offline.entries) { $0.groupKey }
@@ -2696,15 +2697,25 @@ struct DownloadsView: View {
                 LiquidGlassCard(cornerRadius: 18) {
                     VStack(spacing: 12) {
                         HStack {
-                            Image(systemName: vm.offline.isUnmetered ? "wifi" : "antenna.radiowaves.left.and.right")
-                                .foregroundStyle(vm.offline.isUnmetered ? Color.green : PfColors.accent)
-                            Text(vm.offline.isUnmetered ? "Безлимитная сеть / Wi-Fi" : "Мобильная сеть (ограничено)")
+                            Image(systemName: vm.offline.isWifiConnected ? "wifi" : (vm.offline.isUnmetered ? "network" : "antenna.radiowaves.left.and.right"))
+                                .foregroundStyle(vm.offline.isWifiConnected ? Color.green : (vm.offline.isUnmetered ? PfColors.accent : Color.orange))
+                            Text(vm.offline.isWifiConnected ? "Подключено по Wi-Fi" : (vm.offline.isUnmetered ? "Безлимитная сеть" : "Мобильная сеть (ограничено)"))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                             Spacer()
                         }
 
                         Divider().overlay(Color.white.opacity(0.12))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle("Умные загрузки по Wi-Fi", isOn: $smartDownloadsWifi)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .tint(PfColors.accent)
+                            Text("Автозагрузка следующей серии по Wi-Fi после 50% просмотра")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(PfColors.textSecondary)
+                        }
 
                         Toggle("Только по Wi-Fi", isOn: Binding(
                             get: { vm.wifiOnlyDownloads },
@@ -2722,7 +2733,7 @@ struct DownloadsView: View {
                         .foregroundStyle(.white)
                         .tint(PfColors.accent)
 
-                        Toggle("Автоскачивание следующей серии", isOn: Binding(
+                        Toggle("Автоскачивание в конце серии", isOn: Binding(
                             get: { vm.smartAutoDownloadNext },
                             set: { _ in vm.toggleSmartAutoNext() }
                         ))
@@ -2851,6 +2862,7 @@ private struct DownloadRowView: View {
 private struct ProfilePrefsSheet: View {
     @EnvironmentObject var vm: MainViewModel
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("pf_smart_downloads_wifi") private var smartDownloadsWifi: Bool = false
     @State private var voice: String = ""
     @State private var quality: String = ""
     @State private var origSub: Bool = false
@@ -2902,6 +2914,13 @@ private struct ProfilePrefsSheet: View {
                             set: { vm.setRx9070Fps60($0) }
                         ))
                         Toggle("Предпочитать оригинал + русские субтитры", isOn: $origSub)
+                    }
+                    Section("Умные офлайн-загрузки") {
+                        Toggle("Умные загрузки по Wi-Fi", isOn: $smartDownloadsWifi)
+                        Toggle("Удалять просмотренные офлайн-серии", isOn: Binding(
+                            get: { vm.smartAutoDeleteWatched },
+                            set: { _ in vm.toggleSmartAutoDelete() }
+                        ))
                     }
                     Section("Детский режим и возраст") {
                         Picker("Ограничение", selection: Binding<String>(
@@ -3504,7 +3523,18 @@ struct DetailView: View {
                                         GlassPillButton(title: "В коллекцию", icon: "text.badge.plus") {}
                                             .allowsHitTesting(false)
                                     }
-                                    if (item.local_id ?? "").isEmpty {
+                                    let isEpisodicItem = ["anime", "series"].contains((item.type ?? "").lowercased())
+                                    if isEpisodicItem {
+                                        let isEpSub = vm.isSubscribedToEpisodes(item)
+                                        GlassPillButton(
+                                            title: isEpSub ? "Уведомления вкл." : "Уведомлять о сериях",
+                                            icon: isEpSub ? "bell.fill" : "bell",
+                                            primary: isEpSub,
+                                            activeTint: isEpSub ? PfColors.accent : nil
+                                        ) {
+                                            vm.toggleEpisodeSubscription(item)
+                                        }
+                                    } else if (item.local_id ?? "").isEmpty {
                                         let hasHdAlert = vm.hdAlerts.contains(item.stableUid)
                                         GlassPillButton(
                                             title: hasHdAlert ? "Жду HD" : "Уведомить о HD",

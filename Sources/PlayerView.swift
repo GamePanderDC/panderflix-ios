@@ -307,10 +307,20 @@ private struct AirPlayPickerRepresentable: UIViewRepresentable {
         picker.prioritizesVideoDevices = true
         picker.tintColor = .white
         picker.activeTintColor = UIColor(PfColors.accent)
+        picker.accessibilityLabel = "AirPlay"
         return picker
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+struct AirPlayRoutePickerButton: View {
+    var body: some View {
+        AirPlayPickerRepresentable()
+            .frame(width: 34, height: 34)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(PfColors.glassBorder, lineWidth: 1))
+    }
 }
 
 // MARK: - Authed Seek Thumbnail
@@ -380,6 +390,11 @@ struct PlayerView: View {
     @StateObject private var nowPlaying = NowPlayingController()
     @StateObject private var clockHost = PlayerPlaybackClockHost()
     @State private var nextEpPrewarmed: Bool = false
+    @State private var smartNextWifiTriggered: Bool = false
+    @State private var perfTelemetryReported: Bool = false
+    @State private var perfPlayStartAt: Date? = nil
+    @State private var perfBaselineDropped: Int = 0
+    @State private var perfAutoEcoTriggered: Bool = false
     @State private var timeObserverToken: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
 
@@ -1506,10 +1521,7 @@ struct PlayerView: View {
                 pipHolder.toggle()
             }
         }
-        AirPlayPickerRepresentable()
-            .frame(width: 34, height: 34)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+        AirPlayRoutePickerButton()
     }
 
     @ViewBuilder
@@ -2295,6 +2307,11 @@ struct PlayerView: View {
         rate2xActive = false
         cancelUpNextCountdown(dismissed: false)
         nextEpPrewarmed = false
+        smartNextWifiTriggered = false
+        perfTelemetryReported = false
+        perfPlayStartAt = nil
+        perfBaselineDropped = 0
+        perfAutoEcoTriggered = false
         pfPlayerLog.notice("syncLaunch id=\(current.id.uuidString, privacy: .public) warming=\(current.isOnlineGpuWarming, privacy: .public) gpu=\(current.isOnlineGpu, privacy: .public) url=\(current.streamUrl, privacy: .public)")
         setupPlayer(for: current)
         startBackgroundTasks()
@@ -2769,8 +2786,58 @@ struct PlayerView: View {
                     }
                 }
 
-                // Throttled Continue Watching & Now Playing save every 10s
+                // Live Playback FPS & Dropped-Frame Telemetry (~10s sample) + Auto-Eco 4K GPU Safeguard
+                if isPlaying && !isBuffering && !current.isOnlineGpuWarming && !perfTelemetryReported {
+                    if perfPlayStartAt == nil {
+                        perfPlayStartAt = Date()
+                        let initDropped = player.currentItem?.accessLog()?.events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) } ?? 0
+                        perfBaselineDropped = initDropped
+                    } else if let startedAt = perfPlayStartAt, Date().timeIntervalSince(startedAt) >= 10.0 {
+                        perfTelemetryReported = true
+                        let elapsed = max(10.0, Date().timeIntervalSince(startedAt))
+                        let events = player.currentItem?.accessLog()?.events ?? []
+                        let totalDroppedNow = events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }
+                        let droppedDelta = max(0, totalDroppedNow - perfBaselineDropped)
+                        let watchedSec = max(elapsed, events.last?.durationWatched ?? elapsed)
+                        let rawTrackFps = Double(
+                            player.currentItem?.tracks
+                                .first(where: { $0.assetTrack?.mediaType == .video })?
+                                .currentVideoFrameRate ?? 0
+                        )
+                        let fallbackFps: Double = (current.isOnlineGpu && vm.rx9070Fps60) ? 60.0 : 30.0
+                        let nominalFps = (rawTrackFps >= 12.0 && rawTrackFps <= 120.0) ? rawTrackFps : fallbackFps
+                        let expectedFrames = max(1.0, nominalFps * watchedSec)
+                        let dropPct = min(100.0, max(0.0, (Double(droppedDelta) / expectedFrames) * 100.0))
+                        let avgFps = max(0.0, nominalFps * (1.0 - (dropPct / 100.0)))
+                        let pbMode = current.isOnlineGpu ? "\(current.mode)+gpu_\(current.gpuQuality)" : current.mode
+                        let shouldAutoEco = current.isOnlineGpu
+                            && !perfAutoEcoTriggered
+                            && dropPct > 30.0
+                            && TelemetryService.shared.isLowTierDevice
+                        if shouldAutoEco {
+                            perfAutoEcoTriggered = true
+                            vm.autoEcoDisableOnlineGpu(for: current, curPosSec: current.seekOffsetSec + sec, dropPct: dropPct)
+                        }
+                        TelemetryService.reportDevicePerf(
+                            avgFps: avgFps,
+                            dropPct: dropPct,
+                            playbackMode: pbMode,
+                            title: current.title,
+                            autoDowngraded: shouldAutoEco
+                        )
+                    }
+                }
+
+                // Smart Downloads (Wi-Fi Auto-Next Offline Episode at 50% playback)
                 let effDur = effectiveDuration(for: current)
+                if !smartNextWifiTriggered && effDur > 60.0 && hasNextEpisode && ((current.seekOffsetSec + sec) / effDur) >= 0.50 {
+                    if UserDefaults.standard.bool(forKey: "pf_smart_downloads_wifi") && vm.offline.isWifiConnected {
+                        smartNextWifiTriggered = true
+                        _ = vm.enqueueSmartNextEpisodeIfNeeded(for: current, requireWifi: true, count: 1, silent: false)
+                    }
+                }
+
+                // Throttled Continue Watching & Now Playing save every 10s
                 if Date().timeIntervalSince(lastSavedAt) >= 10.0 && (current.seekOffsetSec + sec) >= 3.0 {
                     lastSavedAt = Date()
                     if current.tvChannel == nil {

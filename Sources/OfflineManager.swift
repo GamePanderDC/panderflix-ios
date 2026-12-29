@@ -58,10 +58,13 @@ private final class BgTransferRegistry: @unchecked Sendable {
     }
 }
 
+typealias OfflineDownloadManager = OfflineManager
+
 @MainActor
 final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published private(set) var entries: [OfflineDownloadItem] = []
     @Published private(set) var isUnmetered: Bool = true
+    @Published private(set) var isWifiConnected: Bool = false
 
     private let api: PanderFlixAPI
     private var tasks: [String: Task<Void, Never>] = [:]
@@ -103,8 +106,10 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         loadIndex()
         monitor.pathUpdateHandler = { [weak self] path in
             let unmetered = !path.isExpensive && path.status == .satisfied
+            let wifiOk = !path.isExpensive && path.status == .satisfied && path.usesInterfaceType(.wifi)
             Task { @MainActor [weak self] in
                 self?.isUnmetered = unmetered
+                self?.isWifiConnected = wifiOk
                 if unmetered {
                     self?.resumeAllWifiWaiting()
                 }

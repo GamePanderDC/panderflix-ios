@@ -54,6 +54,11 @@ final class SessionStore {
         set { d.set(newValue, forKey: "pf_wifi_only") }
     }
 
+    var smartDownloadsWifi: Bool {
+        get { d.bool(forKey: "pf_smart_downloads_wifi") }
+        set { d.set(newValue, forKey: "pf_smart_downloads_wifi") }
+    }
+
     var defaultVoice: String {
         get { d.string(forKey: "pf_def_voice") ?? "" }
         set { d.set(newValue, forKey: "pf_def_voice") }
@@ -85,6 +90,11 @@ final class SessionStore {
     var hdAlerts: Set<String> {
         get { Set(d.stringArray(forKey: "pf_hd_alerts") ?? []) }
         set { d.set(Array(newValue), forKey: "pf_hd_alerts") }
+    }
+
+    var episodeSubscriptions: Set<String> {
+        get { Set(d.stringArray(forKey: "pf_ep_subs") ?? []) }
+        set { d.set(Array(newValue), forKey: "pf_ep_subs") }
     }
 
     func titleAudioPref(_ uid: String) -> Int? {
