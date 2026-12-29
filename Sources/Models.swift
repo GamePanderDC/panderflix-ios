@@ -2258,8 +2258,35 @@ struct InSightTrack: Codable, Hashable, Sendable {
 }
 
 struct InSightThemes: Codable, Hashable, Sendable {
-    var openings: [String]?
-    var endings: [String]?
+    var openings: [InSightTrack]?
+    var endings: [InSightTrack]?
+
+    enum CodingKeys: String, CodingKey {
+        case openings, endings
+    }
+
+    init(openings: [InSightTrack]? = nil, endings: [InSightTrack]? = nil) {
+        self.openings = openings
+        self.endings = endings
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let ops = try? c.decodeIfPresent([InSightTrack].self, forKey: .openings) {
+            self.openings = ops
+        } else if let strOps = try? c.decodeIfPresent([String].self, forKey: .openings) {
+            self.openings = strOps.map { InSightTrack(title: $0) }
+        } else {
+            self.openings = nil
+        }
+        if let eds = try? c.decodeIfPresent([InSightTrack].self, forKey: .endings) {
+            self.endings = eds
+        } else if let strEds = try? c.decodeIfPresent([String].self, forKey: .endings) {
+            self.endings = strEds.map { InSightTrack(title: $0) }
+        } else {
+            self.endings = nil
+        }
+    }
 }
 
 struct InSightMetaResponse: Codable, Sendable {
@@ -2267,6 +2294,25 @@ struct InSightMetaResponse: Codable, Sendable {
     var vision_online: Bool?
     var cast: [InSightCastPerson]?
     var themes: InSightThemes?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, vision_online, cast, themes
+    }
+
+    init(ok: Bool? = true, vision_online: Bool? = nil, cast: [InSightCastPerson]? = nil, themes: InSightThemes? = nil) {
+        self.ok = ok
+        self.vision_online = vision_online
+        self.cast = cast
+        self.themes = themes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try? c.decodeIfPresent(Bool.self, forKey: .ok)
+        self.vision_online = try? c.decodeIfPresent(Bool.self, forKey: .vision_online)
+        self.cast = try? c.decodeIfPresent([InSightCastPerson].self, forKey: .cast)
+        self.themes = try? c.decodeIfPresent(InSightThemes.self, forKey: .themes)
+    }
 }
 
 struct InSightMusicResponse: Codable, Sendable {
@@ -2279,6 +2325,7 @@ struct InSightMusicResponse: Codable, Sendable {
 struct InSightFrameResponse: Codable, Sendable {
     var ok: Bool?
     var in_frame: [InSightCastPerson]?
+    var cast: [InSightCastPerson]? = nil
     var engine: String?
     var elapsed_ms: Int?
 }

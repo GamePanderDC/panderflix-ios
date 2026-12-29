@@ -347,6 +347,7 @@ struct PlayerView: View {
     @State private var whatDidTheySayTask: Task<Void, Never>? = nil
     @State private var showSaveMomentSheet: Bool = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var videoAspect: CGFloat = 16.0 / 9.0
     @State private var videoWidth: CGFloat = 0.0
     @State private var userPaused: Bool = false
@@ -437,6 +438,8 @@ struct PlayerView: View {
     @State private var pendingResumeSeekSec: Double = 0.0
     @State private var upNextSeconds: Int? = nil
     @State private var upNextDismissed: Bool = false
+    @State private var upNextAwaitingManualTap: Bool = false
+    @State private var unattendedAutoPlayCount: Int = 0
     @State private var upNextTask: Task<Void, Never>? = nil
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
@@ -559,21 +562,25 @@ struct PlayerView: View {
                     size: geo.size,
                     onSingleTap: {
                         guard !launch.isOnlineGpuWarming else { return }
+                        registerUserInteraction()
                         withAnimation(.easeInOut(duration: 0.2)) { showHud.toggle() }
                         if showHud { scheduleAutoHideHud() }
                     },
                     onDoubleTapLeft: {
                         guard !launch.isOnlineGpuWarming else { return }
+                        registerUserInteraction()
                         seekRelative(by: -15.0)
                         flashSeekBadge("-15 с")
                     },
                     onDoubleTapRight: {
                         guard !launch.isOnlineGpuWarming else { return }
+                        registerUserInteraction()
                         seekRelative(by: 15.0)
                         flashSeekBadge("+15 с")
                     },
                     onLongPressChanged: { active in
                         guard !launch.isOnlineGpuWarming else { return }
+                        if active { registerUserInteraction() }
                         rate2xActive = active
                         if active {
                             player.rate = 2.0
@@ -769,15 +776,18 @@ struct PlayerView: View {
                         HStack {
                             Spacer()
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("Следующая серия через \(cdSec)…")
+                                Text(upNextAwaitingManualTap ? "Вы ещё смотрите? Следующая серия" : "Следующая серия через \(cdSec)…")
                                     .font(.system(size: 13.5, weight: .bold))
+                                    .monospacedDigit()
                                     .foregroundStyle(.white)
                                 HStack(spacing: 8) {
                                     GlassPillButton(title: "Смотреть", icon: "forward.end.fill", primary: true) {
+                                        registerUserInteraction()
                                         cancelUpNextCountdown(dismissed: true)
                                         playNextEpisode()
                                     }
                                     GlassPillButton(title: "Отмена", icon: "xmark") {
+                                        registerUserInteraction()
                                         cancelUpNextCountdown(dismissed: true)
                                     }
                                 }
@@ -876,6 +886,15 @@ struct PlayerView: View {
         }
         .onChange(of: vm.dialogueBoostLevel) { _ in
             configureAudioSession()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                upNextTask?.cancel()
+                upNextTask = nil
+                if !upNextAwaitingManualTap {
+                    upNextSeconds = nil
+                }
+            }
         }
         .onChange(of: isPlaying) { playingNow in
             if playingNow {
@@ -1908,7 +1927,7 @@ struct PlayerView: View {
             }
         }
 
-        // (b) Live frame capture + actor/anime character recognition
+        // (b) Live frame capture + actor/anime character recognition (with server-side HLS fallback when frameB64 is empty)
         insightFrameTask?.cancel()
         insightAnalyzingFrame = true
         insightFrameTask = Task {
@@ -1920,14 +1939,11 @@ struct PlayerView: View {
                 await MainActor.run { insightAnalyzingFrame = false }
                 return
             }
-            guard let b64 = frameB64, !b64.isEmpty else {
-                await MainActor.run { insightAnalyzingFrame = false }
-                return
-            }
             let res = await vm.api.analyzeInSightFrame(
-                frameBase64: b64,
+                frameBase64: frameB64 ?? "",
                 launch: current,
                 season: season,
+                posSec: posSnapshot,
                 cast: castSnapshot,
                 shikiIdOverride: shikiOverride
             )
@@ -1940,6 +1956,14 @@ struct PlayerView: View {
                 guard !isPlaying else { return }
                 if let matches = res?.in_frame {
                     insightInFrame = matches
+                }
+                if let fallbackCast = res?.cast, !fallbackCast.isEmpty, (insightMeta?.cast ?? []).isEmpty {
+                    insightMeta = InSightMetaResponse(
+                        ok: true,
+                        vision_online: insightMeta?.vision_online ?? true,
+                        cast: fallbackCast,
+                        themes: insightMeta?.themes
+                    )
                 }
             }
         }
@@ -1982,9 +2006,9 @@ struct PlayerView: View {
     @ViewBuilder
     private var pauseInSightStrip: some View {
         let castList = (insightMeta?.cast?.isEmpty == false) ? (insightMeta?.cast ?? []) : insightFallbackCast
+        let isAnimeTitle = launch.isAnimeContent || (launch.item.type ?? "").lowercased() == "anime"
         InSightPauseStripView(
-            ratingText: launch.item.ratingText,
-            numericRating: launch.item.numericRating,
+            isAnime: isAnimeTitle,
             inFramePeople: insightInFrame,
             castPeople: castList,
             analyzingFrame: insightAnalyzingFrame,
@@ -1992,12 +2016,15 @@ struct PlayerView: View {
             recognizingMusic: insightRecognizingMusic,
             api: vm.api,
             onSelectPerson: { person in
+                registerUserInteraction()
                 selectedInSightPerson = person
             },
             onRecognizeMusic: {
+                registerUserInteraction()
                 triggerInSightShazam()
             },
             onOpenTrackUrl: { url in
+                registerUserInteraction()
                 openURL(url)
             }
         )
@@ -2292,6 +2319,9 @@ struct PlayerView: View {
             insightInFrame = []
             insightTrack = nil
             insightLastAnalyzedBucket = -1
+            vm.playerSkipSegments = []
+            skipSegmentsRetriedForLaunch = nil
+            upNextAwaitingManualTap = false
         }
         preloadInSightMeta(for: current)
         clockHost.clock.localPosSec = 0.0
@@ -2387,9 +2417,9 @@ struct PlayerView: View {
                     if abs(clock.itemDurationSec - dur) > 0.5 {
                         clock.itemDurationSec = dur
                     }
-                    if vm.playerSkipSegments.isEmpty && current.initialSkipSegments.isEmpty && skipSegmentsRetriedForLaunch != current.id && dur > 60.0 && current.durationSec <= 30.0 {
+                    if current.initialSkipSegments.isEmpty && skipSegmentsRetriedForLaunch != current.id && dur > 60.0 && (current.durationSec <= 30.0 || abs(dur - current.durationSec) > 5.0) {
                         skipSegmentsRetriedForLaunch = current.id
-                        Task { await vm.loadSkipSegments(for: current, durationOverride: dur) }
+                        Task { await vm.loadSkipSegments(for: current, durationOverride: dur, forceRefresh: true) }
                     }
                 }
                 if let range = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
@@ -2495,7 +2525,7 @@ struct PlayerView: View {
                     nextEpPrewarmed = true
                     vm.prewarmNextEpisode(for: current)
                 }
-                if effDur >= 300.0 && rem >= 2.0 && rem <= 16.0 && hasNextEpisode && !sleepEndOfEpisode && !upNextDismissed && upNextSeconds == nil {
+                if effDur >= 300.0 && rem >= 2.0 && rem <= 16.0 && hasNextEpisode && !sleepEndOfEpisode && !upNextDismissed && upNextSeconds == nil && scenePhase == .active && UIApplication.shared.applicationState == .active {
                     startUpNextCountdown(seconds: 15)
                 }
             }
@@ -2576,8 +2606,25 @@ struct PlayerView: View {
                     vm.closePlayer()
                     return
                 }
+                guard scenePhase == .active && UIApplication.shared.applicationState == .active else {
+                    player.pause()
+                    isPlaying = false
+                    return
+                }
+                if upNextAwaitingManualTap {
+                    player.pause()
+                    isPlaying = false
+                    return
+                }
                 if hasNextEpisode && !upNextDismissed && upNextSeconds == nil {
-                    startUpNextCountdown(seconds: 5)
+                    if unattendedAutoPlayCount >= 2 {
+                        player.pause()
+                        isPlaying = false
+                        upNextAwaitingManualTap = true
+                        upNextSeconds = 0
+                    } else {
+                        startUpNextCountdown(seconds: 5)
+                    }
                 } else if !hasNextEpisode && vm.activeParty?.is_host == true && !(vm.activeParty?.queue ?? []).isEmpty {
                     vm.playNextFromPartyQueue()
                 }
@@ -2646,21 +2693,52 @@ struct PlayerView: View {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
+    private func registerUserInteraction() {
+        unattendedAutoPlayCount = 0
+        upNextAwaitingManualTap = false
+    }
+
     private func startUpNextCountdown(seconds: Int) {
+        guard scenePhase == .active && UIApplication.shared.applicationState == .active else {
+            cancelUpNextCountdown(dismissed: false)
+            return
+        }
+        if unattendedAutoPlayCount >= 2 {
+            upNextTask?.cancel()
+            upNextTask = nil
+            upNextAwaitingManualTap = true
+            upNextSeconds = 0
+            return
+        }
         upNextTask?.cancel()
+        upNextAwaitingManualTap = false
         upNextSeconds = seconds
         upNextTask = Task {
             var cur = seconds
             while cur > 0 && !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled || upNextDismissed { return }
+                let stillActive = await MainActor.run {
+                    scenePhase == .active && UIApplication.shared.applicationState == .active
+                }
+                if !stillActive {
+                    await MainActor.run { cancelUpNextCountdown(dismissed: false) }
+                    return
+                }
                 cur -= 1
-                upNextSeconds = cur
+                await MainActor.run { upNextSeconds = cur }
             }
             if !Task.isCancelled && !upNextDismissed {
-                upNextSeconds = nil
-                upNextDismissed = true
-                playNextEpisode()
+                await MainActor.run {
+                    guard scenePhase == .active && UIApplication.shared.applicationState == .active else {
+                        cancelUpNextCountdown(dismissed: false)
+                        return
+                    }
+                    upNextSeconds = nil
+                    upNextDismissed = true
+                    unattendedAutoPlayCount += 1
+                    playNextEpisode()
+                }
             }
         }
     }
@@ -2669,10 +2747,12 @@ struct PlayerView: View {
         upNextTask?.cancel()
         upNextTask = nil
         upNextSeconds = nil
+        upNextAwaitingManualTap = false
         upNextDismissed = dismissed
     }
 
     private func togglePlayPause() {
+        registerUserInteraction()
         rate2xActive = false
         let current = vm.playerLaunch ?? launch
         if !isPlaying && player.currentItem == nil && !current.isOnlineGpuWarming && !current.streamUrl.isEmpty {
@@ -2710,6 +2790,7 @@ struct PlayerView: View {
     }
 
     private func seekRelative(by delta: Double) {
+        registerUserInteraction()
         let base = pendingRemoteSeekTarget ?? globalPosSec
         let target = min(max(0.0, totalDurationSec - 0.5), max(0.0, base + delta))
         if launch.mode == "torrent" || launch.isOnlineGpu {

@@ -1813,19 +1813,18 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func loadSkipSegments(for launch: PlayerLaunch, durationOverride: Double? = nil) async {
+    func loadSkipSegments(for launch: PlayerLaunch, durationOverride: Double? = nil, forceRefresh: Bool = false) async {
         let epKey = "\(launch.item.stableUid)|\(launch.episodeNum ?? -1)"
         if !launch.initialSkipSegments.isEmpty {
             playerSkipSegments = launch.initialSkipSegments
             playerSkipSegmentsKey = epKey
             return
         }
-        if playerSkipSegmentsKey == epKey && !playerSkipSegments.isEmpty {
-            return
-        }
         if playerSkipSegmentsKey != epKey {
             playerSkipSegments = []
             playerSkipSegmentsKey = epKey
+        } else if !forceRefresh && !playerSkipSegments.isEmpty {
+            return
         }
         guard launch.mode != "offline", launch.mode != "embed" else { return }
         let effDur = (durationOverride ?? 0.0) > 30.0 ? (durationOverride ?? 0.0) : launch.durationSec
@@ -3474,6 +3473,7 @@ final class MainViewModel: ObservableObject {
         let effEpNum: Int? = isMovie ? nil : launch.episodeNum
         let saveMode = (launch.mode == "hls") ? "embed" : launch.mode
         let epId = (launch.embedIndex >= 0 && launch.embedIndex < launch.embedEpisodes.count) ? launch.embedEpisodes[launch.embedIndex].id : nil
+        let isAppActive = (UIApplication.shared.applicationState == .active)
         Task {
             await api.saveContinueWatching(
                 item: launch.item,
@@ -3494,6 +3494,7 @@ final class MainViewModel: ObservableObject {
                 embedIndex: launch.embedIndex,
                 embedUrl: launch.embedDirectUrl.isEmpty ? launch.streamUrl : launch.embedDirectUrl
             )
+            guard isAppActive && UIApplication.shared.applicationState == .active else { return }
             let shikiId = launch.item.shikiIdText.isEmpty ? detailResolvedShikiId : launch.item.shikiIdText
             if launch.item.type == "anime", !shikiId.isEmpty, dur > 30, (pos / dur) >= 0.78 {
                 let epNum = launch.episodeNum ?? 1
@@ -3513,7 +3514,7 @@ final class MainViewModel: ObservableObject {
         if launch.tvChannel != nil || launch.mode == "trailer" || launch.item.type == "tv" {
             return
         }
-        if launch.item.type != "movie", let epNum = launch.episodeNum {
+        if UIApplication.shared.applicationState == .active, launch.item.type != "movie", let epNum = launch.episodeNum {
             markEpisodeWatched(launch.item, epNum: epNum, watched: true)
         }
         if smartAutoDeleteWatched && launch.mode == "offline" && !launch.offlineId.isEmpty {

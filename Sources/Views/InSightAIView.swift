@@ -78,8 +78,7 @@ enum InSightFrameCapturer {
 // MARK: - InSight AI 2.0 Pause Strip
 
 struct InSightPauseStripView: View {
-    let ratingText: String
-    let numericRating: Double
+    let isAnime: Bool
     let inFramePeople: [InSightCastPerson]
     let castPeople: [InSightCastPerson]
     let analyzingFrame: Bool
@@ -98,22 +97,24 @@ struct InSightPauseStripView: View {
             p.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
 
-        // 1. Live in-frame matches FIRST (sorted by confidence descending)
-        let sortedMatches = inFramePeople.sorted { ($0.confidence ?? 0) > ($1.confidence ?? 0) }
-        for m in sortedMatches {
-            let k = keyFor(m)
-            guard !k.isEmpty, seen.insert(k).inserted else { continue }
-            result.append(m)
+        // When live AI detected characters/actors in frame, show ONLY matched inFramePeople with %
+        if !inFramePeople.isEmpty {
+            let sortedMatches = inFramePeople.sorted { ($0.confidence ?? 0) > ($1.confidence ?? 0) }
+            for m in sortedMatches {
+                let k = keyFor(m)
+                guard !k.isEmpty, seen.insert(k).inserted else { continue }
+                result.append(m)
+            }
+            return Array(result.prefix(10))
         }
 
-        // 2. Episode guest stars next
+        // Otherwise show episode guest stars first, then remaining cast / characters
         for p in castPeople where p.is_guest == true {
             let k = keyFor(p)
             guard !k.isEmpty, seen.insert(k).inserted else { continue }
             result.append(p)
         }
 
-        // 3. Remaining cast / characters
         for p in castPeople where p.is_guest != true {
             let k = keyFor(p)
             guard !k.isEmpty, seen.insert(k).inserted else { continue }
@@ -178,16 +179,10 @@ struct InSightPauseStripView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
             } else {
-                Text("InSight")
+                Text(isAnime ? "InSight · Герои" : "InSight · В ролях")
                     .font(.system(size: 11.5, weight: .heavy))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                if numericRating > 0 {
-                    Text("· \(ratingText)")
-                        .font(.system(size: 11, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(hexString: "#FBBF24"))
-                }
             }
         }
         .padding(.horizontal, 10)

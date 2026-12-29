@@ -1412,6 +1412,7 @@ final class PanderFlixAPI {
         frameBase64: String,
         launch: PlayerLaunch,
         season: Int?,
+        posSec: Double,
         cast: [InSightCastPerson],
         shikiIdOverride: String? = nil
     ) async -> InSightFrameResponse? {
@@ -1421,6 +1422,10 @@ final class PanderFlixAPI {
             "frame_b64": frameBase64,
             "uid": item.stableUid,
             "type": item.type ?? "movie",
+            "pos_sec": max(0.0, posSec),
+            "seek_offset": max(0.0, launch.seekOffsetSec),
+            "sid": launch.sessionId,
+            "stream_url": launch.streamUrl,
             "tmdb_id": item.tmdbIdText,
             "shiki_id": effShiki,
             "title": item.displayTitle,
