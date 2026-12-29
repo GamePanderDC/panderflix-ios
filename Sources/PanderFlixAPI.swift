@@ -31,7 +31,7 @@ final class PanderFlixAPI {
     init(store: SessionStore) {
         self.store = store
         self._userSession = store.loadSession()
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.7.2"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.9.0"
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
@@ -667,11 +667,25 @@ final class PanderFlixAPI {
     }
 
     func prewarmEmbed(embedUrl: String = "", epId: Int = 0, team: String = "") async {
-        var body: [String: Any] = [:]
-        if !embedUrl.isEmpty { body["embed_url"] = embedUrl }
-        if epId > 0 { body["ep_id"] = epId }
-        if !team.isEmpty { body["team"] = team }
-        let _: GenericOkResponse? = try? await request("/pf-cinema/api/embed/prewarm", method: "POST", jsonBody: body)
+        let body: [String: Any] = [
+            "embed_url": embedUrl,
+            "ep_id": epId,
+            "team": team,
+        ]
+        let _: GenericOkResponse? = try? await request("/pf-cinema/api/embed/prewarm", method: "POST", jsonBody: body, timeout: 15)
+    }
+
+    func translateWord(text: String, src: String = "auto", dst: String = "ru") async -> String? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let path = "/pf-cinema/api/translate-word?text=\(enc(clean))&src=\(enc(src))&dst=\(enc(dst))"
+        guard let res: TranslateWordResponse = try? await request(path, timeout: 10),
+              res.ok == true,
+              let tr = res.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tr.isEmpty else {
+            return nil
+        }
+        return tr
     }
 
     func prewarmTorrent(hash: String, fileId: Int) async {

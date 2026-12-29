@@ -237,6 +237,7 @@ final class MainViewModel: ObservableObject {
     init() {
         let a = PanderFlixAPI(store: store)
         self.api = a
+        TelemetryService.shared.configure(api: a)
         self.offline = OfflineManager(api: a)
         self.offlineCancellable = self.offline.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -303,6 +304,7 @@ final class MainViewModel: ObservableObject {
     func selectTab(_ tab: AppTab) {
         let wasHome = (selectedTab == .home)
         selectedTab = tab
+        TelemetryService.shared.setRoute("tab/\(tab.rawValue)")
         switch tab {
         case .local:
             if !localLoaded && !localLoading {
@@ -4395,12 +4397,12 @@ final class MainViewModel: ObservableObject {
         return Self.tvHmFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }
 
-    func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0) {
+    func playLiveTvChannel(_ ch: LiveTvChannel, program: LiveTvEpgProgram? = nil, seekOffsetSec: Double = 0.0, restartCurrentProgram: Bool = false) {
         stopActiveTranscodeIfNeeded()
         let cidRaw = (ch.cid ?? "").isEmpty ? (ch.id.hasPrefix("smo:") ? String(ch.id.dropFirst(4)) : "") : (ch.cid ?? "")
         let archProg: LiveTvEpgProgram? = (program != nil && !(program?.is_live ?? false) && (program?.start_ts ?? 0) > 0) ? program : nil
         let offSec = Int64(max(0.0, seekOffsetSec))
-        let isTimeshiftLive = archProg == nil && offSec > 0 && (ch.dvr ?? false) && !cidRaw.isEmpty && (ch.program_now?.start_ts ?? 0) > 0
+        let isTimeshiftLive = archProg == nil && (offSec > 0 || restartCurrentProgram) && (ch.dvr ?? false) && !cidRaw.isEmpty && (ch.program_now?.start_ts ?? 0) > 0
 
         let rawU: String
         if let ap = archProg, !cidRaw.isEmpty {
@@ -4434,7 +4436,9 @@ final class MainViewModel: ObservableObject {
             if let ap = archProg {
                 return "Архив (\(fmtTvHm(ap.start_ts, fallback: ap.start))–\(fmtTvHm(ap.stop_ts, fallback: ap.stop))) · \(ap.title)"
             }
-            if isTimeshiftLive { return "Перемотка · \(pNow?.title ?? "Эфир")" }
+            if isTimeshiftLive {
+                return offSec == 0 ? "С начала · \(pNow?.title ?? "Эфир")" : "Перемотка · \(pNow?.title ?? "Эфир")"
+            }
             if let pn = pNow {
                 return "В эфире (\(fmtTvHm(pn.start_ts, fallback: pn.start))–\(fmtTvHm(pn.stop_ts, fallback: pn.stop))) · \(pn.title ?? "")"
             }

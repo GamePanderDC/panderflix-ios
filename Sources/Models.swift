@@ -70,6 +70,13 @@ struct GenericOkResponse: Codable, Sendable {
     let message: String?
 }
 
+struct TranslateWordResponse: Codable, Sendable {
+    let ok: Bool?
+    let translation: String?
+    let text: String?
+    let error: String?
+}
+
 struct CatalogItem: Codable, Identifiable, Hashable, Sendable {
     var uid: String?
     var id: String?

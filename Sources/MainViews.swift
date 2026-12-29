@@ -1532,6 +1532,9 @@ private struct LiveTvEpgWrapper: Identifiable {
 struct LiveTvEpgSheetView: View {
     @EnvironmentObject var vm: MainViewModel
     let resp: LiveTvEpgResponse
+    var isLoadingOverride: Bool? = nil
+    var onDismiss: (() -> Void)? = nil
+    var onPlayChannel: ((LiveTvChannel, LiveTvEpgProgram?) -> Void)? = nil
     @State private var tab: String = "epg"
     @State private var selectedDayIdx: Int = 0
     @State private var initializedDay: Bool = false
@@ -1564,8 +1567,16 @@ struct LiveTvEpgSheetView: View {
                         }
                         Spacer()
                         Button {
-                            vm.liveTvEpgSheet = nil
-                            vm.playLiveTvChannel(ch)
+                            if let onDismiss {
+                                onDismiss()
+                            } else {
+                                vm.liveTvEpgSheet = nil
+                            }
+                            if let onPlayChannel {
+                                onPlayChannel(ch, nil)
+                            } else {
+                                vm.playLiveTvChannel(ch)
+                            }
                         } label: {
                             Text("Смотреть")
                                 .font(.system(size: 13, weight: .bold))
@@ -1600,7 +1611,7 @@ struct LiveTvEpgSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
                     }
-                } else if vm.liveTvEpgLoading && days.isEmpty {
+                } else if (isLoadingOverride ?? vm.liveTvEpgLoading) && days.isEmpty {
                     Spacer()
                     ProgressView().tint(PfColors.accent)
                     Spacer()
@@ -1641,8 +1652,17 @@ struct LiveTvEpgSheetView: View {
                                 let playable = (pr.is_live ?? false) || (pr.has_archive ?? false)
                                 Button {
                                     guard playable, let chObj = ch else { return }
-                                    vm.liveTvEpgSheet = nil
-                                    vm.playLiveTvChannel(chObj, program: (pr.is_live ?? false) ? nil : pr)
+                                    if let onDismiss {
+                                        onDismiss()
+                                    } else {
+                                        vm.liveTvEpgSheet = nil
+                                    }
+                                    let targetProg = (pr.is_live ?? false) ? nil : pr
+                                    if let onPlayChannel {
+                                        onPlayChannel(chObj, targetProg)
+                                    } else {
+                                        vm.playLiveTvChannel(chObj, program: targetProg)
+                                    }
                                 } label: {
                                     HStack(alignment: .top, spacing: 10) {
                                         Text(pfTvLocalHm(pr.start_ts, fallback: pr.start))
@@ -1690,7 +1710,13 @@ struct LiveTvEpgSheetView: View {
             .background(Color(hexString: "#0B1120"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { vm.liveTvEpgSheet = nil }
+                    Button("Закрыть") {
+                        if let onDismiss {
+                            onDismiss()
+                        } else {
+                            vm.liveTvEpgSheet = nil
+                        }
+                    }
                 }
             }
             .onAppear {

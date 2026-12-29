@@ -59,9 +59,16 @@ final class PlayerHostUIView: UIView {
 final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
     @Published var isSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
     @Published var isActive: Bool = false
+    @Published var isPossible: Bool = false
+    private var isTransitioningToPiP: Bool = false
+    private var possibleObs: NSKeyValueObservation? = nil
     fileprivate var pipController: AVPictureInPictureController?
     var onDidStartPiP: (() -> Void)? = nil
     var onDidStopPiP: (() -> Void)? = nil
+
+    deinit {
+        possibleObs?.invalidate()
+    }
 
     func attach(to layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
@@ -69,38 +76,78 @@ final class PipControllerHolder: NSObject, ObservableObject, AVPictureInPictureC
             return
         }
         if pipController?.playerLayer !== layer {
+            possibleObs?.invalidate()
             let ctrl = AVPictureInPictureController(playerLayer: layer)
             ctrl?.delegate = self
             ctrl?.canStartPictureInPictureAutomaticallyFromInline = true
+            ctrl?.requiresLinearPlayback = false
             pipController = ctrl
+            possibleObs = ctrl?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+                let possible = controller.isPictureInPicturePossible
+                DispatchQueue.main.async {
+                    self?.isPossible = possible
+                }
+            }
+        } else {
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = true
         }
         isSupported = true
     }
 
     var isPipActiveNow: Bool {
-        pipController?.isPictureInPictureActive == true || isActive
+        pipController?.isPictureInPictureActive == true || isActive || isTransitioningToPiP
     }
 
     func toggle() {
         guard let ctrl = pipController else { return }
         if ctrl.isPictureInPictureActive {
             ctrl.stopPictureInPicture()
-        } else {
+        } else if ctrl.isPictureInPicturePossible {
             ctrl.startPictureInPicture()
+        }
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        DispatchQueue.main.async {
+            self.isTransitioningToPiP = true
+            self.isActive = true
         }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async {
+            self.isTransitioningToPiP = false
             self.isActive = true
             self.onDidStartPiP?()
         }
     }
 
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        DispatchQueue.main.async {
+            self.isTransitioningToPiP = false
+            self.isActive = false
+        }
+        TelemetryService.report(
+            kind: "pip_error",
+            message: error.localizedDescription,
+            route: "player/pip"
+        )
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async {
+            self.isTransitioningToPiP = false
             self.isActive = false
             self.onDidStopPiP?()
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        DispatchQueue.main.async {
+            completionHandler(true)
         }
     }
 }
@@ -363,11 +410,20 @@ struct PlayerView: View {
     @State private var dragStartBrightness: Double = 0.5
     @State private var dragStartVolume: Float = 1.0
 
-    // Subtitles state
+    // Subtitles state (primary + secondary Dual Subtitles + Tap-to-Translate)
     @State private var activeSubIndex: Int = -1
     @State private var parsedCues: [SubCue] = []
     @State private var cuesUseGlobalTime: Bool = false
     @State private var subPollTask: Task<Void, Never>? = nil
+    @State private var secondarySubtitleIndex: Int = -1
+    @State private var secondaryParsedCues: [SubCue] = []
+    @State private var secondaryCuesUseGlobalTime: Bool = false
+    @State private var secondarySubPollTask: Task<Void, Never>? = nil
+    @State private var translatedSourceWord: String? = nil
+    @State private var translatedResultText: String? = nil
+    @State private var isTranslatingWord: Bool = false
+    @State private var translateWordTask: Task<Void, Never>? = nil
+    @State private var wasPlayingBeforeTranslate: Bool = false
     @State private var subDelaySec: Double = 0.0
     @State private var selectedExtSubUrl: String? = nil
     @State private var extSubResults: [ExternalSubtitleItem] = []
@@ -433,6 +489,10 @@ struct PlayerView: View {
     @State private var showHandoffSheet: Bool = false
     @State private var showEpisodesSheet: Bool = false
     @State private var showTvZapSheet: Bool = false
+    @State private var showPlayerTvEpgSheet: Bool = false
+    @State private var playerTvEpgResp: LiveTvEpgResponse? = nil
+    @State private var playerTvEpgLoading: Bool = false
+    @State private var playerTvEpgTask: Task<Void, Never>? = nil
     @State private var tvZapQuery: String = ""
     @State private var tvZapFavOnly: Bool = false
     @State private var pendingResumeSeekSec: Double = 0.0
@@ -444,7 +504,7 @@ struct PlayerView: View {
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
     private var isAnySheetPresented: Bool {
-        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showExtSubSheet || showPartyChatSheet || (selectedInSightPerson != nil)
+        showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showPlayerTvEpgSheet || showExtSubSheet || showPartyChatSheet || (selectedInSightPerson != nil) || (translatedSourceWord != nil)
     }
 
     private var launchSyncKey: String {
@@ -514,23 +574,6 @@ struct PlayerView: View {
                 )
                 .shadow(color: .black.opacity(useVividFrame ? 0.60 : 0.0), radius: useVividFrame ? 24 : 0, x: 0, y: 10)
                 .ignoresSafeArea(edges: isFillZoom ? .all : [])
-
-                // Subtitles Layer (observes isolated playback clock only)
-                if !parsedCues.isEmpty && (activeSubIndex >= 0 || selectedExtSubUrl != nil) {
-                    PlayerSubtitleClockLayer(
-                        clock: clockHost.clock,
-                        launch: launch,
-                        activeSubIndex: activeSubIndex,
-                        selectedExtSubUrl: selectedExtSubUrl,
-                        parsedCues: parsedCues,
-                        cuesUseGlobalTime: cuesUseGlobalTime,
-                        subDelaySec: subDelaySec,
-                        size: geo.size,
-                        fontSize: vm.subFontSize,
-                        bgAlpha: vm.subBgAlpha,
-                        defaultColorHex: vm.subColorHex
-                    )
-                }
 
                 // Watch Party Floating Mini-Chat Overlay
                 if !showPartyChatSheet && !vm.partyMiniChatMessages.isEmpty {
@@ -611,6 +654,31 @@ struct PlayerView: View {
                         dragFeedbackText = nil
                     }
                 )
+
+                // Dual Subtitles Layer (above GestureSurface so individual words are tappable without blocking empty space)
+                if (!parsedCues.isEmpty && (activeSubIndex >= 0 || selectedExtSubUrl != nil)) || (!secondaryParsedCues.isEmpty && secondarySubtitleIndex >= 0) {
+                    PlayerSubtitleClockLayer(
+                        clock: clockHost.clock,
+                        launch: launch,
+                        activeSubIndex: activeSubIndex,
+                        selectedExtSubUrl: selectedExtSubUrl,
+                        parsedCues: parsedCues,
+                        cuesUseGlobalTime: cuesUseGlobalTime,
+                        secondarySubtitleIndex: secondarySubtitleIndex,
+                        secondaryParsedCues: secondaryParsedCues,
+                        secondaryCuesUseGlobalTime: secondaryCuesUseGlobalTime,
+                        subDelaySec: subDelaySec,
+                        size: geo.size,
+                        fontSize: vm.subFontSize,
+                        bgAlpha: vm.subBgAlpha,
+                        defaultColorHex: vm.subColorHex,
+                        bottomInset: showHud ? (isLandscape ? 92 : 124) : 44,
+                        onTapWord: { word in
+                            handleSubtitleWordTap(word)
+                        }
+                    )
+                    .zIndex(18)
+                }
 
                 // Center Indicators (2x, Seek Badge, Drag Feedback, Buffering, Interactive Error Card)
                 VStack(spacing: 10) {
@@ -801,6 +869,75 @@ struct PlayerView: View {
                     }
                     .zIndex(31)
                 }
+
+                // Tap-to-Translate Frosted Liquid Glass Pill
+                if let srcWord = translatedSourceWord {
+                    VStack {
+                        Spacer()
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "character.book.closed.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(PfColors.accent)
+                                    .frame(width: 30, height: 30)
+                                    .background(PfColors.accent.opacity(0.18), in: Circle())
+                                    .overlay(Circle().stroke(PfColors.accent.opacity(0.45), lineWidth: 0.9))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(srcWord)
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                    if isTranslatingWord {
+                                        HStack(spacing: 6) {
+                                            ProgressView()
+                                                .tint(PfColors.accent)
+                                                .scaleEffect(0.8)
+                                            Text("Перевод…")
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(PfColors.textSecondary)
+                                        }
+                                    } else {
+                                        Text(translatedResultText ?? "Перевод не найден")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(Color(hexString: "#BAE6FD"))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    dismissTranslationPill(resume: false)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.8))
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.white.opacity(0.10), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            HStack {
+                                Spacer()
+                                GlassPillButton(title: "Продолжить", icon: "play.fill", primary: true) {
+                                    dismissTranslationPill(resume: true)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: min(360, safeW - 32))
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .stroke(PfColors.accent.opacity(0.45), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.5), radius: 22, x: 0, y: 8)
+                        .padding(.bottom, showHud ? (isLandscape ? 104 : 138) : 34)
+                    }
+                    .zIndex(34)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
             }
             .frame(width: safeW, height: safeH)
             .background(
@@ -849,6 +986,9 @@ struct PlayerView: View {
             configureAudioSession()
             installSystemObservers()
             syncLaunchIfNeeded()
+            if launch.tvChannel != nil && vm.liveTvChannels.isEmpty {
+                Task { await vm.loadLiveTv() }
+            }
         }
         .task(id: launchSyncKey) {
             syncLaunchIfNeeded()
@@ -1259,6 +1399,26 @@ struct PlayerView: View {
             }
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showPlayerTvEpgSheet) {
+            if let epg = playerTvEpgResp {
+                LiveTvEpgSheetView(
+                    resp: epg,
+                    isLoadingOverride: playerTvEpgLoading,
+                    onDismiss: { showPlayerTvEpgSheet = false },
+                    onPlayChannel: { ch, prog in
+                        showPlayerTvEpgSheet = false
+                        vm.playLiveTvChannel(ch, program: prog)
+                    }
+                )
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+            } else {
+                LiquidGlassBackdrop {
+                    ProgressView().tint(PfColors.accent)
+                }
+                .preferredColorScheme(.dark)
+            }
+        }
         .sheet(isPresented: $showExtSubSheet) {
             ExternalSubtitlesSheet(
                 results: extSubResults,
@@ -1386,12 +1546,33 @@ struct PlayerView: View {
                             showEpisodesSheet = true
                         }
                     }
-                    if launch.tvChannel != nil {
+                    if let tvCh = launch.tvChannel {
+                        HudIconPill(icon: "chevron.left", label: "Пред.") {
+                            switchLiveTvChannel(delta: -1)
+                        }
                         HudIconPill(icon: "tv", label: "Каналы") {
                             if vm.liveTvChannels.isEmpty {
                                 Task { await vm.loadLiveTv() }
                             }
                             showTvZapSheet = true
+                        }
+                        HudIconPill(icon: "chevron.right", label: "След.") {
+                            switchLiveTvChannel(delta: 1)
+                        }
+                        HudIconPill(icon: "list.bullet.rectangle.portrait", label: "Программа") {
+                            openPlayerTvEpg(tvCh)
+                        }
+                        if tvCh.dvr == true, let startTs = tvCh.program_now?.start_ts, startTs > 0 {
+                            HudIconPill(icon: "backward.end.fill", label: "С начала", active: launch.isTvArchive) {
+                                vm.playLiveTvChannel(tvCh, seekOffsetSec: 0, restartCurrentProgram: true)
+                                vm.showToast("С начала передачи")
+                            }
+                        }
+                        if launch.isTvArchive {
+                            HudIconPill(icon: "dot.radiowaves.left.and.right", label: "В эфир", active: true) {
+                                vm.playLiveTvChannel(tvCh)
+                                vm.showToast("Прямой эфир")
+                            }
                         }
                     }
 
@@ -1438,6 +1619,31 @@ struct PlayerView: View {
                                 }
                             }
                         }
+                        if launch.subtitleTracks.count >= 2 {
+                            Divider()
+                            Menu("Вторые субтитры (Dual)") {
+                                Button {
+                                    selectSecondarySubtitle(-1)
+                                } label: {
+                                    if secondarySubtitleIndex == -1 {
+                                        Label("Выкл", systemImage: "checkmark")
+                                    } else {
+                                        Text("Выкл")
+                                    }
+                                }
+                                ForEach(launch.subtitleTracks) { tr in
+                                    Button {
+                                        selectSecondarySubtitle(tr.resolvedIndex)
+                                    } label: {
+                                        if secondarySubtitleIndex == tr.resolvedIndex {
+                                            Label(tr.displayLabel, systemImage: "checkmark")
+                                        } else {
+                                            Text(tr.displayLabel)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Section("Задержка субтитров (\(String(format: "%+.1f", subDelaySec)) с)") {
                             Button {
                                 subDelaySec -= 0.5
@@ -1479,8 +1685,9 @@ struct PlayerView: View {
                             }
                         }
                     } label: {
-                        let subOn = activeSubIndex >= 0 || selectedExtSubUrl != nil
-                        HudIconLabel(icon: "captions.bubble", label: subOn ? "Субт" : nil, active: subOn)
+                        let subOn = activeSubIndex >= 0 || selectedExtSubUrl != nil || secondarySubtitleIndex >= 0
+                        let subLbl: String? = secondarySubtitleIndex >= 0 ? "2× Субт" : (subOn ? "Субт" : nil)
+                        HudIconLabel(icon: "captions.bubble", label: subLbl, active: subOn)
                     }
 
                     // Unified Quality, PanderVision 4K & Metal AI Menu
@@ -1724,8 +1931,20 @@ struct PlayerView: View {
                 }
             )
 
-            HStack(spacing: 28) {
-                if hasPrevEpisode {
+            HStack(spacing: 24) {
+                if launch.tvChannel != nil {
+                    Button {
+                        switchLiveTvChannel(delta: -1)
+                    } label: {
+                        Image(systemName: "chevron.backward.to.line")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                } else if hasPrevEpisode {
                     Button {
                         playPrevEpisode()
                     } label: {
@@ -1764,7 +1983,19 @@ struct PlayerView: View {
                 }
                 .buttonStyle(.plain)
 
-                if hasNextEpisode {
+                if launch.tvChannel != nil {
+                    Button {
+                        switchLiveTvChannel(delta: 1)
+                    } label: {
+                        Image(systemName: "chevron.forward.to.line")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(PfColors.accent)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(PfColors.accent.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                } else if hasNextEpisode {
                     Button {
                         playNextEpisode()
                     } label: {
@@ -2086,8 +2317,20 @@ struct PlayerView: View {
             onToggle: { togglePlayPause() },
             onSeek: { sec in performSeek(to: sec) },
             onSkip: { delta in seekRelative(by: delta) },
-            onNext: { if hasNextEpisode { playNextEpisode() } },
-            onPrev: { if hasPrevEpisode { playPrevEpisode() } }
+            onNext: {
+                if launch.tvChannel != nil {
+                    switchLiveTvChannel(delta: 1)
+                } else if hasNextEpisode {
+                    playNextEpisode()
+                }
+            },
+            onPrev: {
+                if launch.tvChannel != nil {
+                    switchLiveTvChannel(delta: -1)
+                } else if hasPrevEpisode {
+                    playPrevEpisode()
+                }
+            }
         )
     }
 
@@ -2165,7 +2408,7 @@ struct PlayerView: View {
                         bgId = .invalid
                     }
                 }
-                try? await Task.sleep(nanoseconds: 650_000_000)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if !pipHolder.isPipActiveNow {
                     player.pause()
                     isPlaying = false
@@ -2290,6 +2533,12 @@ struct PlayerView: View {
                 let msg = errorMessage ?? "Не удалось загрузить видеопоток"
                 playerErrorText = msg
                 vm.showToast("Ошибка потока: \(msg)")
+                TelemetryService.report(
+                    kind: "player_fatal",
+                    message: msg,
+                    route: "player/\(current.mode)",
+                    extra: ["title": current.title, "mode": current.mode, "gpu": current.isOnlineGpu]
+                )
             }
             return
         }
@@ -2297,6 +2546,12 @@ struct PlayerView: View {
         let msg = errorMessage ?? "Не удалось загрузить видеопоток"
         playerErrorText = msg
         vm.showToast("Ошибка потока: \(msg)")
+        TelemetryService.report(
+            kind: "player_fatal",
+            message: msg,
+            route: "player/\(current.mode)",
+            extra: ["title": current.title, "mode": current.mode, "gpu": current.isOnlineGpu]
+        )
     }
 
     private func setupPlayer(for current: PlayerLaunch) {
@@ -2310,6 +2565,7 @@ struct PlayerView: View {
         }
         cleanupObserversOnly()
         activeLaunchSnapshot = current
+        TelemetryService.shared.setRoute("player/\(current.mode)")
         rate2xActive = false
         userPaused = false
         isBuffering = true
@@ -2331,6 +2587,12 @@ struct PlayerView: View {
         selectedExtSubUrl = nil
         subDelaySec = 0.0
         cuesUseGlobalTime = false
+        secondarySubtitleIndex = -1
+        secondaryParsedCues = []
+        secondaryCuesUseGlobalTime = false
+        translatedSourceWord = nil
+        translatedResultText = nil
+        isTranslatingWord = false
         showBufferingBanner = false
         stallDates.removeAll()
         stallRecoveryCount = 0
@@ -2367,6 +2629,12 @@ struct PlayerView: View {
             url = remote
         } else {
             pfPlayerLog.error("invalid streamUrl='\(current.streamUrl, privacy: .public)'")
+            TelemetryService.report(
+                kind: "player_error",
+                message: "Invalid streamUrl",
+                route: "player/\(current.mode)",
+                extra: ["title": current.title, "mode": current.mode]
+            )
             return
         }
         pfPlayerLog.notice("setup id=\(current.id.uuidString, privacy: .public) mode=\(current.mode, privacy: .public) gpu=\(current.isOnlineGpu, privacy: .public) sid=\(current.sessionId, privacy: .public) url=\(url.absoluteString, privacy: .public)")
@@ -2383,6 +2651,7 @@ struct PlayerView: View {
         let vo = InSightFrameCapturer.makeVideoOutput()
         playerItem.add(vo)
         insightVideoOutput = vo
+        player.allowsExternalPlayback = true
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: playerItem)
 
@@ -2519,9 +2788,9 @@ struct PlayerView: View {
                     )
                 }
 
-                // Zero-Wait Next Episode prewarm + Apple TV+ Up Next countdown
+                // Zero-Wait Next Episode 60s prewarm + Apple TV+ Up Next countdown
                 let rem = effDur - (current.seekOffsetSec + sec)
-                if effDur > 90.0 && rem >= 5.0 && rem <= 85.0 && hasNextEpisode && !nextEpPrewarmed {
+                if effDur > 60.0 && rem >= 2.0 && rem <= 60.0 && hasNextEpisode && !nextEpPrewarmed {
                     nextEpPrewarmed = true
                     vm.prewarmNextEpisode(for: current)
                 }
@@ -2537,6 +2806,17 @@ struct PlayerView: View {
             Task { @MainActor in
                 guard activeLaunchSnapshot?.id == current.id else { return }
                 if st == .failed {
+                    TelemetryService.report(
+                        kind: "player_error",
+                        message: errMsg,
+                        route: "player/\(current.mode)",
+                        extra: [
+                            "title": current.title,
+                            "mode": current.mode,
+                            "gpu": current.isOnlineGpu,
+                            "retry": streamRetryCount,
+                        ]
+                    )
                     attemptStreamReconnectOrFallback(for: current, errorMessage: errMsg)
                 } else if st == .readyToPlay {
                     playerErrorText = nil
@@ -2582,9 +2862,16 @@ struct PlayerView: View {
             }
         }
 
-        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem, queue: .main) { _ in
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem, queue: .main) { notif in
+            let errDetail = (notif.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?.localizedDescription ?? "Поток прерван"
             Task { @MainActor in
                 guard activeLaunchSnapshot?.id == current.id else { return }
+                TelemetryService.report(
+                    kind: "player_error",
+                    message: errDetail,
+                    route: "player/\(current.mode)",
+                    extra: ["title": current.title, "mode": current.mode, "gpu": current.isOnlineGpu]
+                )
                 attemptStreamReconnectOrFallback(for: current, errorMessage: "Поток прерван")
             }
         }
@@ -2665,6 +2952,12 @@ struct PlayerView: View {
         pendingRemoteSeekTarget = nil
         subPollTask?.cancel()
         subPollTask = nil
+        secondarySubPollTask?.cancel()
+        secondarySubPollTask = nil
+        translateWordTask?.cancel()
+        translateWordTask = nil
+        playerTvEpgTask?.cancel()
+        playerTvEpgTask = nil
         insightFrameTask?.cancel()
         insightFrameTask = nil
         insightMusicTask?.cancel()
@@ -2916,6 +3209,9 @@ struct PlayerView: View {
 
     private func selectSubtitle(_ idx: Int) {
         activeSubIndex = idx
+        if idx >= 0 && secondarySubtitleIndex == idx {
+            selectSecondarySubtitle(-1)
+        }
         vm.store.setTitleSubPref(launch.item.stableUid, idx)
         subPollTask?.cancel()
         subPollTask = nil
@@ -2924,6 +3220,169 @@ struct PlayerView: View {
             return
         }
         loadSubtitles(index: idx, for: launch)
+    }
+
+    private func selectSecondarySubtitle(_ idx: Int) {
+        secondarySubtitleIndex = idx
+        secondarySubPollTask?.cancel()
+        secondarySubPollTask = nil
+        if idx < 0 {
+            secondaryParsedCues = []
+            return
+        }
+        loadSecondarySubtitles(index: idx, for: launch)
+    }
+
+    private func loadSecondarySubtitles(index: Int, for current: PlayerLaunch) {
+        secondarySubPollTask?.cancel()
+        if let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }),
+           let extU = tr.url, !extU.isEmpty {
+            secondaryCuesUseGlobalTime = true
+            secondarySubPollTask = Task {
+                if let raw = try? await vm.api.fetchText(extU) {
+                    guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { return }
+                    secondaryParsedCues = (tr.isAssCodec || raw.contains("[Script Info]"))
+                        ? SubtitleParser.parseAss(raw)
+                        : SubtitleParser.parseVtt(raw)
+                }
+            }
+            return
+        }
+        guard current.mode == "torrent",
+              let tr = current.subtitleTracks.first(where: { $0.resolvedIndex == index }) else {
+            return
+        }
+        secondaryCuesUseGlobalTime = false
+        let isAss = tr.isAssCodec
+        secondarySubPollTask = Task {
+            let url = vm.api.buildSubtitleUrl(
+                hash: current.torrentHash,
+                fileId: current.torrentFileId ?? 1,
+                subIndex: index,
+                seekOffset: current.seekOffsetSec,
+                sessionId: current.sessionId,
+                format: isAss ? "ass" : "vtt"
+            )
+            if isAss {
+                if let raw = try? await vm.api.fetchText(url) {
+                    guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { return }
+                    secondaryParsedCues = SubtitleParser.parseAss(raw)
+                }
+            } else {
+                for attempt in 0..<45 {
+                    if Task.isCancelled { break }
+                    if let raw = try? await vm.api.fetchText(url) {
+                        guard !Task.isCancelled, activeLaunchSnapshot?.id == current.id else { break }
+                        let parsed = SubtitleParser.parseVtt(raw)
+                        if !parsed.isEmpty { secondaryParsedCues = parsed }
+                    }
+                    try? await Task.sleep(nanoseconds: attempt < 4 ? 2_500_000_000 : 6_000_000_000)
+                }
+            }
+        }
+    }
+
+    private func handleSubtitleWordTap(_ rawWord: String) {
+        let trimSet = CharacterSet.whitespacesAndNewlines
+            .union(.punctuationCharacters)
+            .union(CharacterSet(charactersIn: "«»\"'()[]{}—–-…"))
+        let cleaned = rawWord.trimmingCharacters(in: trimSet)
+        guard !cleaned.isEmpty else { return }
+        registerUserInteraction()
+        if translatedSourceWord == nil {
+            wasPlayingBeforeTranslate = isPlaying || (player.rate > 0.01)
+        }
+        userPaused = true
+        player.pause()
+        isPlaying = false
+        hideHudTask?.cancel()
+        hideHudTask = nil
+        translatedSourceWord = cleaned
+        translatedResultText = nil
+        isTranslatingWord = true
+        translateWordTask?.cancel()
+        translateWordTask = Task {
+            let translated = await vm.api.translateWord(text: cleaned, src: "auto", dst: "ru")
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                isTranslatingWord = false
+                translatedResultText = translated ?? "Перевод не найден"
+            }
+        }
+    }
+
+    private func dismissTranslationPill(resume: Bool) {
+        translateWordTask?.cancel()
+        translateWordTask = nil
+        translatedSourceWord = nil
+        translatedResultText = nil
+        isTranslatingWord = false
+        if resume || wasPlayingBeforeTranslate {
+            wasPlayingBeforeTranslate = false
+            if resume {
+                userPaused = false
+                player.play()
+                if playbackSpeed != 1.0 { player.rate = playbackSpeed }
+                isPlaying = true
+                scheduleAutoHideHud()
+            }
+        }
+    }
+
+    // MARK: - Live TV Cable-Style Helpers
+
+    private func switchLiveTvChannel(delta: Int) {
+        registerUserInteraction()
+        let list = vm.liveTvChannels
+        guard !list.isEmpty else {
+            Task { await vm.loadLiveTv() }
+            vm.showToast("Загружаем список каналов…")
+            return
+        }
+        let curId = launch.tvChannel?.id ?? ""
+        let curIdx = list.firstIndex(where: { $0.id == curId }) ?? 0
+        let nextIdx = (curIdx + delta + list.count) % list.count
+        let target = list[nextIdx]
+        vm.playLiveTvChannel(target)
+        let numPref = (target.number?.isEmpty == false) ? "\(target.number!) · " : ""
+        vm.showToast("\(numPref)\(target.name)")
+    }
+
+    private func openPlayerTvEpg(_ ch: LiveTvChannel) {
+        registerUserInteraction()
+        hideHudTask?.cancel()
+        hideHudTask = nil
+        let rawCid = (ch.cid ?? "").isEmpty
+            ? String(ch.id.hasPrefix("smo:") ? ch.id.dropFirst(4) : Substring(ch.id))
+            : (ch.cid ?? ch.id)
+        playerTvEpgLoading = true
+        playerTvEpgResp = LiveTvEpgResponse(
+            ok: true,
+            error: nil,
+            channel: ch,
+            program_now: ch.program_now,
+            program_next: ch.program_next,
+            days: [],
+            server_ts: nil
+        )
+        showPlayerTvEpgSheet = true
+        playerTvEpgTask?.cancel()
+        playerTvEpgTask = Task {
+            do {
+                let res = try await vm.api.fetchLiveTvEpg(cid: rawCid)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    playerTvEpgResp = res
+                    playerTvEpgLoading = false
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    playerTvEpgLoading = false
+                    vm.showToast("Не удалось загрузить программу передач")
+                }
+            }
+        }
     }
 
     private func loadSubtitles(index: Int, for current: PlayerLaunch) {
@@ -3335,45 +3794,171 @@ private struct GlassStatusPill: View {
     }
 }
 
+private struct SubtitleWordFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 4
+    var verticalSpacing: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var curX: CGFloat = 0
+        var curY: CGFloat = 0
+        var lineH: CGFloat = 0
+        var totalW: CGFloat = 0
+
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if curX > 0 && curX + horizontalSpacing + sz.width > maxW {
+                totalW = max(totalW, curX)
+                curY += lineH + verticalSpacing
+                curX = sz.width
+                lineH = sz.height
+            } else {
+                curX = curX > 0 ? (curX + horizontalSpacing + sz.width) : sz.width
+                lineH = max(lineH, sz.height)
+            }
+        }
+        totalW = max(totalW, curX)
+        return CGSize(width: min(totalW, maxW), height: curY + lineH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxW = bounds.width
+        var rows: [[(LayoutSubview, CGSize)]] = []
+        var curRow: [(LayoutSubview, CGSize)] = []
+        var curW: CGFloat = 0
+
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            let nextW = curRow.isEmpty ? sz.width : (curW + horizontalSpacing + sz.width)
+            if !curRow.isEmpty && nextW > maxW {
+                rows.append(curRow)
+                curRow = [(sub, sz)]
+                curW = sz.width
+            } else {
+                curRow.append((sub, sz))
+                curW = nextW
+            }
+        }
+        if !curRow.isEmpty { rows.append(curRow) }
+
+        var y = bounds.minY
+        for row in rows {
+            let rowW = row.reduce(CGFloat(0)) { $0 + $1.1.width } + horizontalSpacing * CGFloat(max(0, row.count - 1))
+            let rowH = row.map { $0.1.height }.max() ?? 0
+            var x = bounds.minX + max(0, (bounds.width - rowW) * 0.5)
+            for (sub, sz) in row {
+                sub.place(
+                    at: CGPoint(x: x, y: y + (rowH - sz.height) * 0.5),
+                    proposal: ProposedViewSize(width: sz.width, height: sz.height)
+                )
+                x += sz.width + horizontalSpacing
+            }
+            y += rowH + verticalSpacing
+        }
+    }
+}
+
 private struct SubtitleOverlayView: View {
-    let cues: [SubCue]
+    let primaryCues: [SubCue]
+    let secondaryCues: [SubCue]
     let size: CGSize
     let fontSize: Double
     let bgAlpha: Double
     let defaultColorHex: String
+    let bottomInset: CGFloat
+    let onTapWord: (String) -> Void
+
+    @ViewBuilder
+    private func tappableCueBubble(cue: SubCue, isSecondary: Bool) -> some View {
+        let baseSize = isSecondary ? max(11, fontSize * 0.84) : max(12, fontSize)
+        let col: Color = isSecondary
+            ? Color.white.opacity(0.86)
+            : (cue.colorHex.isEmpty ? Color(hexString: defaultColorHex) : Color(hexString: cue.colorHex))
+        let lines = cue.text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let bgOpacity = isSecondary ? max(0.32, bgAlpha * 0.78) : bgAlpha
+
+        VStack(spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                let words = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                SubtitleWordFlowLayout(horizontalSpacing: 4, verticalSpacing: 2) {
+                    ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                        Button {
+                            onTapWord(word)
+                        } label: {
+                            Text(word)
+                                .font(.system(size: baseSize, weight: isSecondary ? .medium : (cue.bold ? .bold : .semibold)))
+                                .italic(cue.italic)
+                                .foregroundColor(col)
+                                .shadow(color: .black, radius: 3, x: 0, y: 1)
+                                .padding(.horizontal, 2)
+                                .padding(.vertical, 1)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, isSecondary ? 3 : 4)
+        .background(Color.black.opacity(bgOpacity), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(isSecondary ? 0.14 : 0.0), lineWidth: 0.7)
+        )
+    }
 
     var body: some View {
-        ZStack {
-            ForEach(cues) { cue in
-                let col = cue.colorHex.isEmpty ? Color(hexString: defaultColorHex) : Color(hexString: cue.colorHex)
-                let txt = Text(cue.text)
-                    .font(.system(size: max(12, fontSize), weight: cue.bold ? .bold : .semibold))
-                    .italic(cue.italic)
-                    .foregroundColor(col)
-                    .multilineTextAlignment(.center)
-                    .shadow(color: .black, radius: 3, x: 0, y: 1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(bgAlpha), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        let positionedPrimary = primaryCues.filter { $0.posX != nil && $0.posY != nil }
+        let topPrimary = primaryCues.filter { ($0.posX == nil || $0.posY == nil) && $0.align >= 7 }
+        let midPrimary = primaryCues.filter { ($0.posX == nil || $0.posY == nil) && $0.align >= 4 && $0.align < 7 }
+        let botPrimary = primaryCues.filter { ($0.posX == nil || $0.posY == nil) && $0.align < 4 }
 
+        ZStack {
+            ForEach(positionedPrimary) { cue in
                 if let px = cue.posX, let py = cue.posY {
-                    txt.position(x: size.width * px, y: size.height * py)
-                } else {
-                    VStack {
-                        if cue.align >= 7 {
-                            txt.padding(.top, 54)
-                            Spacer()
-                        } else if cue.align >= 4 {
-                            Spacer()
-                            txt
-                            Spacer()
-                        } else {
-                            Spacer()
-                            txt.padding(.bottom, 58)
-                        }
-                    }
-                    .frame(maxWidth: size.width * 0.88)
+                    tappableCueBubble(cue: cue, isSecondary: false)
+                        .frame(maxWidth: size.width * 0.88)
+                        .position(x: size.width * px, y: size.height * py)
                 }
+            }
+
+            if !topPrimary.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(topPrimary) { cue in
+                        tappableCueBubble(cue: cue, isSecondary: false)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 54)
+                .frame(maxWidth: size.width * 0.88)
+            }
+
+            if !midPrimary.isEmpty {
+                VStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    ForEach(midPrimary) { cue in
+                        tappableCueBubble(cue: cue, isSecondary: false)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: size.width * 0.88)
+            }
+
+            if !secondaryCues.isEmpty || !botPrimary.isEmpty {
+                VStack(spacing: 5) {
+                    Spacer(minLength: 0)
+                    ForEach(secondaryCues) { cue in
+                        tappableCueBubble(cue: cue, isSecondary: true)
+                    }
+                    ForEach(botPrimary) { cue in
+                        tappableCueBubble(cue: cue, isSecondary: false)
+                    }
+                }
+                .padding(.bottom, bottomInset)
+                .frame(maxWidth: size.width * 0.88)
             }
         }
     }
@@ -3794,30 +4379,45 @@ private struct PlayerSubtitleClockLayer: View {
     let selectedExtSubUrl: String?
     let parsedCues: [SubCue]
     let cuesUseGlobalTime: Bool
+    let secondarySubtitleIndex: Int
+    let secondaryParsedCues: [SubCue]
+    let secondaryCuesUseGlobalTime: Bool
     let subDelaySec: Double
     let size: CGSize
     let fontSize: Double
     let bgAlpha: Double
     let defaultColorHex: String
+    let bottomInset: CGFloat
+    let onTapWord: (String) -> Void
 
-    private var currentCueList: [SubCue] {
+    private var currentPrimaryCues: [SubCue] {
         guard activeSubIndex >= 0 || selectedExtSubUrl != nil else { return [] }
         let baseTime = cuesUseGlobalTime ? (launch.seekOffsetSec + clock.localPosSec) : clock.localPosSec
         let t = baseTime - subDelaySec
         return parsedCues.filter { t >= $0.startSec && t <= $0.endSec }
     }
 
+    private var currentSecondaryCues: [SubCue] {
+        guard secondarySubtitleIndex >= 0 else { return [] }
+        let baseTime = secondaryCuesUseGlobalTime ? (launch.seekOffsetSec + clock.localPosSec) : clock.localPosSec
+        let t = baseTime - subDelaySec
+        return secondaryParsedCues.filter { t >= $0.startSec && t <= $0.endSec }
+    }
+
     var body: some View {
-        let cues = currentCueList
-        if !cues.isEmpty {
+        let primary = currentPrimaryCues
+        let secondary = currentSecondaryCues
+        if !primary.isEmpty || !secondary.isEmpty {
             SubtitleOverlayView(
-                cues: cues,
+                primaryCues: primary,
+                secondaryCues: secondary,
                 size: size,
                 fontSize: fontSize,
                 bgAlpha: bgAlpha,
-                defaultColorHex: defaultColorHex
+                defaultColorHex: defaultColorHex,
+                bottomInset: bottomInset,
+                onTapWord: onTapWord
             )
-            .allowsHitTesting(false)
         }
     }
 }

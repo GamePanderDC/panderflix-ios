@@ -6,7 +6,10 @@ struct PanderFlixApp: App {
     @StateObject private var vm = MainViewModel()
 
     init() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+        TelemetryService.shared.installCrashHandler()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? session.setActive(true)
     }
 
     var body: some Scene {
