@@ -1607,4 +1607,14 @@ final class PanderFlixAPI {
     func fetchProfileWrapped() async throws -> UserWrappedResponse {
         try await request("/pf-cinema/api/profile/wrapped", timeout: 15.0)
     }
+
+    // MARK: - AI-Киноконсьерж (v3.2.0)
+
+    func conciergeRecommend(query: String, excludeWatched: Bool = true) async throws -> ConciergeRecommendResponse {
+        let payload: [String: Any] = [
+            "query": query,
+            "exclude_watched": excludeWatched,
+        ]
+        return try await request("/pf-cinema/api/concierge", method: "POST", jsonBody: payload, timeout: 15.0)
+    }
 }

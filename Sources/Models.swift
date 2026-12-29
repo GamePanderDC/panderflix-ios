@@ -2530,3 +2530,50 @@ struct UserWrappedResponse: Codable, Sendable {
     var favorite_items: [WrappedFavoriteItem]?
     var error: String?
 }
+
+// MARK: - AI-Киноконсьерж (v3.2.0)
+
+struct ConciergeRecommendItem: Codable, Identifiable, Hashable, Sendable {
+    var uid: String?
+    var id: String?
+    var title: String?
+    var original_title: String?
+    var poster: String?
+    var backdrop: String?
+    var rating: FlexString?
+    var year: FlexString?
+    var type: String?
+    var genres: [String]?
+    var reason: String?
+
+    var stableId: String {
+        if let u = uid, !u.isEmpty { return u }
+        if let i = id, !i.isEmpty { return i }
+        return "\(type ?? "movie"):\((title ?? "").lowercased())"
+    }
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: uid ?? id,
+            id: id ?? uid,
+            type: type ?? "movie",
+            title: title,
+            original_title: original_title,
+            year: year,
+            poster: poster,
+            backdrop: backdrop,
+            rating: rating,
+            genres: genres,
+            reason: reason
+        )
+    }
+}
+
+struct ConciergeRecommendResponse: Codable, Sendable {
+    var ok: Bool?
+    var query: String?
+    var understood: String?
+    var excluded_count: Int?
+    var items: [ConciergeRecommendItem]?
+    var error: String?
+}

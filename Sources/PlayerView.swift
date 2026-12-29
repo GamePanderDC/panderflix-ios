@@ -521,6 +521,12 @@ struct PlayerView: View {
     @State private var upNextTask: Task<Void, Never>? = nil
     @State private var skipSegmentsRetriedForLaunch: UUID? = nil
 
+    // Live Timecode Comments Overlay (Danmaku, v3.2.0)
+    @AppStorage("pf_live_danmaku") private var liveDanmakuEnabled: Bool = false
+    @State private var danmakuComments: [EpisodeCommentItem] = []
+    @State private var danmakuFetchedKey: String = ""
+    @State private var danmakuFetchTask: Task<Void, Never>? = nil
+
     private var isAnySheetPresented: Bool {
         showMoreSettingsSheet || showVoiceoverSheet || showHandoffSheet || showSaveMomentSheet || showEpisodesSheet || showTvZapSheet || showPlayerTvEpgSheet || showExtSubSheet || showPartyChatSheet || (selectedInSightPerson != nil) || (translatedSourceWord != nil)
     }
@@ -696,6 +702,19 @@ struct PlayerView: View {
                         }
                     )
                     .zIndex(18)
+                }
+
+                // Live Timecode Comments Overlay (Danmaku, v3.2.0)
+                if liveDanmakuEnabled && launch.tvChannel == nil && !danmakuComments.isEmpty {
+                    PlayerDanmakuClockLayer(
+                        clock: clockHost.clock,
+                        launch: launch,
+                        comments: danmakuComments,
+                        topInset: showHud ? (isLandscape ? 64 : 108) : 22,
+                        maxWidth: min(440, safeW - 32)
+                    )
+                    .allowsHitTesting(false)
+                    .zIndex(19)
                 }
 
                 // Center Indicators (2x, Seek Badge, Drag Feedback, Buffering, Interactive Error Card)
@@ -1025,8 +1044,18 @@ struct PlayerView: View {
         .onChange(of: vm.audioBoostEnabled) { _ in
             configureAudioSession()
         }
+        .onChange(of: liveDanmakuEnabled) { enabled in
+            if enabled {
+                loadDanmakuCommentsIfNeeded(for: vm.playerLaunch ?? launch)
+            } else {
+                danmakuFetchTask?.cancel()
+                danmakuFetchTask = nil
+            }
+        }
         .onDisappear {
             hasDisappeared = true
+            danmakuFetchTask?.cancel()
+            danmakuFetchTask = nil
             rate2xActive = false
             UIApplication.shared.isIdleTimerDisabled = false
             if brightnessChangedByGesture, let orig = initialBrightness {
@@ -1887,8 +1916,21 @@ struct PlayerView: View {
                         vm.showToast("Формат кадра: \(lbl)")
                     }
 
-                    // Save Moment, Share Moment (?t=sec) & Handoff 2.0 Device Picker
+                    // Save Moment, Share Moment (?t=sec), Live Danmaku Comments & Handoff 2.0 Device Picker
                     if launch.tvChannel == nil {
+                        HudIconPill(
+                            icon: "bubble.left.and.bubble.right",
+                            label: "Комменты",
+                            active: liveDanmakuEnabled
+                        ) {
+                            liveDanmakuEnabled.toggle()
+                            if liveDanmakuEnabled {
+                                loadDanmakuCommentsIfNeeded(for: vm.playerLaunch ?? launch)
+                                vm.showToast("Живые таймкод-комментарии вкл.")
+                            } else {
+                                vm.showToast("Живые таймкод-комментарии выкл.")
+                            }
+                        }
                         HudIconPill(icon: "bookmark.fill", label: "Сцена") {
                             hideHudTask?.cancel()
                             hideHudTask = nil
@@ -2323,6 +2365,31 @@ struct PlayerView: View {
         setupPlayer(for: current)
         startBackgroundTasks()
         attachNowPlaying()
+        if liveDanmakuEnabled {
+            loadDanmakuCommentsIfNeeded(for: current)
+        }
+    }
+
+    private func loadDanmakuCommentsIfNeeded(for current: PlayerLaunch) {
+        guard liveDanmakuEnabled, current.tvChannel == nil else { return }
+        let itemKey = current.item.stableUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !itemKey.isEmpty, danmakuFetchedKey != itemKey else { return }
+        danmakuFetchTask?.cancel()
+        danmakuFetchedKey = itemKey
+        danmakuComments = []
+        danmakuFetchTask = Task {
+            let fetched = await vm.api.fetchEpisodeComments(itemKey: itemKey, season: 0, episode: 0, limit: 100)
+            guard !Task.isCancelled else { return }
+            let filtered = fetched.filter { c in
+                c.spoiler != true
+                    && c.timecode_sec != nil
+                    && !(c.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            await MainActor.run {
+                guard danmakuFetchedKey == itemKey else { return }
+                danmakuComments = filtered
+            }
+        }
     }
 
     private func attachNowPlaying() {
@@ -4484,6 +4551,104 @@ private struct PartyChatSheet: View {
 }
 
 // MARK: - Isolated Clock Subviews & Liquid Glass Settings Sheet
+
+private struct PlayerDanmakuClockLayer: View {
+    @ObservedObject var clock: PlayerPlaybackClock
+    let launch: PlayerLaunch
+    let comments: [EpisodeCommentItem]
+    let topInset: CGFloat
+    let maxWidth: CGFloat
+
+    private var activeComments: [EpisodeCommentItem] {
+        let nowSec = launch.seekOffsetSec + clock.localPosSec
+        let matched = comments.filter { c in
+            guard let tc = c.timecode_sec else { return false }
+            return abs(nowSec - Double(tc)) <= 2.0
+        }
+        return Array(
+            matched.sorted {
+                let a = $0.timecode_sec ?? 0
+                let b = $1.timecode_sec ?? 0
+                if a != b { return a < b }
+                return $0.id < $1.id
+            }.prefix(3)
+        )
+    }
+
+    private func formatTc(_ sec: Int) -> String {
+        let s = max(0, sec)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let rem = s % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, rem)
+        }
+        return String(format: "%02d:%02d", m, rem)
+    }
+
+    var body: some View {
+        let active = activeComments
+        let activeIds = active.map(\.id)
+        VStack(alignment: .trailing, spacing: 7) {
+            ForEach(active) { c in
+                let author = (c.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let bodyText = pfStripEmojis((c.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                if !bodyText.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "bubble.left.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(PfColors.accent)
+                            .frame(width: 24, height: 24)
+                            .background(PfColors.accent.opacity(0.22), in: Circle())
+                            .overlay(Circle().stroke(PfColors.accent.opacity(0.45), lineWidth: 0.8))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(author.isEmpty ? "Зритель" : author)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color(hexString: "#BAE6FD"))
+                                    .lineLimit(1)
+                                if let tc = c.timecode_sec {
+                                    Text(formatTc(tc))
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.76))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.white.opacity(0.12), in: Capsule())
+                                }
+                            }
+                            Text(bodyText)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                    .background {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.36))
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.white.opacity(0.26), lineWidth: 0.9)
+                    )
+                    .shadow(color: .black.opacity(0.40), radius: 10, y: 4)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(.top, topInset)
+        .padding(.horizontal, 16)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activeIds)
+    }
+}
 
 private struct PlayerSubtitleClockLayer: View {
     @ObservedObject var clock: PlayerPlaybackClock

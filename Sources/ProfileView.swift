@@ -27,6 +27,7 @@ struct ProfileView: View {
     @State private var showTelegramSheet = false
     @State private var showImportSheet = false
     @State private var showKinoPassportSheet = false
+    @State private var showWhatsNewSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -138,6 +139,10 @@ struct ProfileView: View {
         .sheet(isPresented: $showKinoPassportSheet) {
             KinoPassportWrappedSheet()
                 .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showWhatsNewSheet) {
+            WhatsNewSheet()
                 .preferredColorScheme(.dark)
         }
     }
@@ -302,6 +307,13 @@ struct ProfileView: View {
                         let u = "\(base)\(vm.altstoreUrl)"
                         UIPasteboard.general.string = u
                         vm.showToast("Ссылка AltStore скопирована: \(u)")
+                    }
+                    profileHeaderActionTile(
+                        title: "Что нового",
+                        icon: "sparkles",
+                        tint: Color(hexString: "#A855F7")
+                    ) {
+                        showWhatsNewSheet = true
                     }
                 }
             }

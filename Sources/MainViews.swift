@@ -32,6 +32,19 @@ private struct PlayerModalHostView: View {
 struct RootContentView: View {
     @EnvironmentObject var vm: MainViewModel
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(WhatsNewSheet.storageKey) private var seenWhatsNewVer: String = ""
+    @State private var showWhatsNewSheet: Bool = false
+
+    private func triggerWhatsNewIfNeeded() {
+        guard vm.isLoggedIn, seenWhatsNewVer != WhatsNewSheet.currentVersion else { return }
+        guard vm.playerLaunch == nil, vm.activeDetailItem == nil, !showWhatsNewSheet else { return }
+        seenWhatsNewVer = WhatsNewSheet.currentVersion
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            if vm.isLoggedIn && vm.playerLaunch == nil && vm.activeDetailItem == nil {
+                showWhatsNewSheet = true
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -98,6 +111,7 @@ struct RootContentView: View {
             if vm.isLoggedIn && scenePhase == .active {
                 vm.startPanderConnectLoops()
             }
+            triggerWhatsNewIfNeeded()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active && vm.isLoggedIn {
@@ -112,6 +126,13 @@ struct RootContentView: View {
             } else {
                 vm.stopPanderConnectLoops()
             }
+            if authed {
+                triggerWhatsNewIfNeeded()
+            }
+        }
+        .sheet(isPresented: $showWhatsNewSheet) {
+            WhatsNewSheet()
+                .preferredColorScheme(.dark)
         }
         .sheet(item: $vm.activeDetailItem) { item in
             DetailView(item: item)
@@ -400,6 +421,7 @@ struct HomeView: View {
     @State private var showRemoteSheet = false
     @State private var showFunSheet = false
     @State private var showConciergeSheet = false
+    @State private var showAIConciergeSheet = false
     @State private var showBattleSheet = false
     @State private var showTvCfgSheet = false
     @State private var showFlowReels = false
@@ -645,6 +667,35 @@ struct HomeView: View {
                 ]
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        Button {
+                            showAIConciergeSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("AI-Консьерж")
+                                    .font(.system(size: 12.5, weight: .heavy))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background {
+                                ZStack {
+                                    Capsule().fill(.ultraThinMaterial)
+                                    Capsule().fill(
+                                        LinearGradient(
+                                            colors: [Color(hexString: "#A855F7").opacity(0.86), PfColors.accent.opacity(0.86)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                }
+                            }
+                            .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                            .shadow(color: Color(hexString: "#A855F7").opacity(0.36), radius: 8, y: 2)
+                        }
+                        .buttonStyle(.plain)
+
                         Button {
                             showFlowReels = true
                         } label: {
@@ -1274,6 +1325,11 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showConciergeSheet) {
             KinopodborConciergeSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showAIConciergeSheet) {
+            AIConciergeSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -2073,6 +2129,7 @@ struct SearchView: View {
     @State private var query: String = ""
     @State private var searchMode: String = "classic" // "classic" | "vibe"
     @State private var debounceTask: Task<Void, Never>? = nil
+    @State private var showAIConciergeSheet: Bool = false
 
     private let cols = [
         GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 12)
@@ -2153,6 +2210,58 @@ struct SearchView: View {
             .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(PfColors.glassBorder, lineWidth: 1))
             .padding(.horizontal, 16)
             .padding(.top, 12)
+
+            // AI-Киноконсьерж Frosted Liquid Glass Banner Button (v3.2.0)
+            Button {
+                showAIConciergeSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(hexString: "#A855F7").opacity(0.85), PfColors.accent.opacity(0.85)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: Circle()
+                        )
+                        .overlay(Circle().stroke(Color.white.opacity(0.42), lineWidth: 0.9))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("AI-Консьерж")
+                            .font(.system(size: 13.5, weight: .heavy))
+                            .foregroundStyle(.white)
+                        Text("Подбор по описанию без просмотренного")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(PfColors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background {
+                    ZStack {
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [Color(hexString: "#A855F7").opacity(0.22), PfColors.accent.opacity(0.18)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                    }
+                }
+                .overlay(Capsule().stroke(Color(hexString: "#A855F7").opacity(0.48), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
 
             HStack(spacing: 10) {
                 Image(systemName: searchMode == "vibe" ? "sparkles" : "magnifyingglass")
@@ -2478,6 +2587,11 @@ struct SearchView: View {
         }
         .onAppear {
             vm.ensureSearchSuggestions()
+        }
+        .sheet(isPresented: $showAIConciergeSheet) {
+            AIConciergeSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
         }
     }
 
@@ -2903,6 +3017,7 @@ private struct ProfilePrefsSheet: View {
     @State private var quality: String = ""
     @State private var origSub: Bool = false
     @State private var transcodeProfile: String = "auto"
+    @State private var showWhatsNewSheet: Bool = false
 
     var body: some View {
         LiquidGlassBackdrop {
@@ -2981,6 +3096,25 @@ private struct ProfilePrefsSheet: View {
                             Text("Малыши 0–4 года").tag("kids:0-4")
                         }
                     }
+                    Section("О приложении") {
+                        Button {
+                            showWhatsNewSheet = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(Color(hexString: "#C084FC"))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color(hexString: "#A855F7").opacity(0.22), in: Circle())
+                                Text("Что нового в v\(WhatsNewSheet.currentVersion)")
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(PfColors.textSecondary)
+                            }
+                        }
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .navigationTitle("Профиль")
@@ -3003,6 +3137,10 @@ private struct ProfilePrefsSheet: View {
             quality = vm.defaultQuality
             origSub = vm.preferOrigSub
             transcodeProfile = vm.defaultTranscodeProfile
+        }
+        .sheet(isPresented: $showWhatsNewSheet) {
+            WhatsNewSheet()
+                .preferredColorScheme(.dark)
         }
     }
 }
