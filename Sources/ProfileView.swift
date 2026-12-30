@@ -305,13 +305,22 @@ struct ProfileView: View {
                     }
                 }
 
-                // Row 1.6: Kino-Passport & Wrapped Liquid Glass Button (v3.1.0)
-                profileHeaderActionTile(
-                    title: "Кино-паспорт / Итоги",
-                    icon: "person.text.rectangle.fill",
-                    tint: Color.purple
-                ) {
-                    showKinoPassportSheet = true
+                // Row 1.6: Kino-Passport & Smart TV QR Login Liquid Glass Pills (v3.3.1)
+                HStack(spacing: 8) {
+                    profileHeaderActionTile(
+                        title: "Кино-паспорт / Итоги",
+                        icon: "person.text.rectangle.fill",
+                        tint: Color.purple
+                    ) {
+                        showKinoPassportSheet = true
+                    }
+                    profileHeaderActionTile(
+                        title: "Вход на ТВ (QR)",
+                        icon: "qrcode.viewfinder",
+                        tint: Color(hexString: "#0EA5E9")
+                    ) {
+                        vm.openTvCodeSheet()
+                    }
                 }
 
                 // Row 2: Clean wrapping 3-column Liquid Glass action grid (fits 390pt portrait cleanly)

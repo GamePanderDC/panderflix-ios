@@ -134,6 +134,11 @@ struct RootContentView: View {
             WhatsNewSheet()
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $vm.showTvCodeSheet) {
+            TvQrPairingSheet(initialCode: vm.tvCodeInitialValue)
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
         .sheet(item: $vm.activeDetailItem) { item in
             DetailView(item: item)
                 .environmentObject(vm)

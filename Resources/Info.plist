@@ -33,6 +33,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>PanderFlix использует камеру для сканирования QR-кода быстрого входа на Smart TV и Media Station X.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PanderFlix использует локальную сеть для подключения к медиасерверу, AirPlay и пробуждения домашнего ПК.</string>
 	<key>LSRequiresIPhoneOS</key>

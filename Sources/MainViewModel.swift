@@ -91,6 +91,8 @@ final class MainViewModel: ObservableObject {
     @Published var playerLaunch: PlayerLaunch? = nil
     @Published var startingPlay: Bool = false
     @Published var toastText: String? = nil
+    @Published var showTvCodeSheet: Bool = false
+    @Published var tvCodeInitialValue: String = ""
 
     // Smart Offline & Profile Preferences
     @Published var autoSkipEnabled: Bool = false
@@ -1298,7 +1300,46 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    static func extractTvCode(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let url = URL(string: trimmed), let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if let qCode = comps.queryItems?.first(where: { $0.name.lowercased() == "code" || $0.name.lowercased() == "pf_qr" })?.value {
+                let clean = qCode.uppercased().filter { $0.isLetter || $0.isNumber }
+                if clean.count >= 4 { return String(clean.prefix(12)) }
+            }
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if let idx = parts.firstIndex(where: { $0.lowercased() == "tv-code" }), idx + 1 < parts.count {
+                let clean = parts[idx + 1].uppercased().filter { $0.isLetter || $0.isNumber }
+                if clean.count >= 4 { return String(clean.prefix(12)) }
+            }
+            if (url.host ?? "").lowercased() == "tv-code", let first = parts.first {
+                let clean = first.uppercased().filter { $0.isLetter || $0.isNumber }
+                if clean.count >= 4 { return String(clean.prefix(12)) }
+            }
+        }
+        let cleanDirect = trimmed.uppercased().filter { $0.isLetter || $0.isNumber }
+        return String(cleanDirect.prefix(12))
+    }
+
+    func openTvCodeSheet(prefill: String = "") {
+        tvCodeInitialValue = Self.extractTvCode(from: prefill)
+        showTvCodeSheet = true
+    }
+
     func handleIncomingUrl(_ url: URL) {
+        let lowerAbs = url.absoluteString.lowercased()
+        let hostLower = (url.host ?? "").lowercased()
+        let pathPartsAll = url.pathComponents.filter { $0 != "/" }
+        let isTvCodeLink = (url.scheme?.lowercased() == "panderflix" && (hostLower == "tv-code" || hostLower == "tvcode" || pathPartsAll.first?.lowercased() == "tv-code"))
+            || pathPartsAll.contains(where: { $0.lowercased() == "tv-code" })
+            || lowerAbs.contains("pf_qr=")
+        if isTvCodeLink {
+            let code = Self.extractTvCode(from: url.absoluteString)
+            openTvCodeSheet(prefill: code)
+            return
+        }
+
         var uid = ""
         var startSec: Double? = nil
 

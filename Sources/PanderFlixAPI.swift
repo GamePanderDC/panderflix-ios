@@ -1736,4 +1736,20 @@ final class PanderFlixAPI {
         ]
         return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
     }
+
+    // MARK: - Smart TV / MSX QR Code Approval (v3.3.1)
+
+    struct TvQrApproveResponse: Codable {
+        let ok: Bool?
+        let username: String?
+        let error: String?
+    }
+
+    func approveTvCode(code: String) async throws -> TvQrApproveResponse {
+        let clean = code.uppercased().filter { $0.isLetter || $0.isNumber }
+        let payload: [String: Any] = [
+            "code": String(clean.prefix(12)),
+        ]
+        return try await request("/pf-cinema/api/qr/approve", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
 }
