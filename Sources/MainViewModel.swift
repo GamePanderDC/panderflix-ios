@@ -218,6 +218,18 @@ final class MainViewModel: ObservableObject {
     private var conciergeSeenUids = Set<String>()
     private var lastLiveTvFetchAt: Date = .distantPast
     @Published var titleReviews: [TitleReviewItem] = []
+
+    // Family Profiles & Watch Clubs (v3.3.0)
+    @Published var familyProfiles: [FamilyProfileItem] = []
+    @Published var activeFamilyProfileId: String = "main"
+    @Published var familyProfilesLoading: Bool = false
+    @Published var watchClubs: [WatchClubItem] = []
+    @Published var watchClubsLoading: Bool = false
+
+    var activeFamilyProfile: FamilyProfileItem? {
+        familyProfiles.first(where: { $0.id == activeFamilyProfileId })
+            ?? familyProfiles.first(where: { $0.active == true })
+    }
     @Published var titleReviewsLoading: Bool = false
     @Published var connectDevices: [PanderConnectDevice] = []
     @Published var connectDevicesLoading: Bool = false
@@ -394,6 +406,8 @@ final class MainViewModel: ObservableObject {
         profileTop4 = await t4
         profileDiary = await diary
         savedMoments = await moms
+        Task { await loadFamilyProfiles() }
+        Task { await loadWatchClubs() }
     }
 
     func updateItemListEntry(_ item: CatalogItem, status: String? = nil, score: Int? = nil, episodes: Int? = nil, note: String? = nil, remove: Bool = false) {
@@ -691,6 +705,12 @@ final class MainViewModel: ObservableObject {
         }
         if profileTop4.isEmpty {
             Task { profileTop4 = await api.fetchProfileTop4() }
+        }
+        if familyProfiles.isEmpty && !familyProfilesLoading {
+            Task { await loadFamilyProfiles() }
+        }
+        if watchClubs.isEmpty && !watchClubsLoading {
+            Task { await loadWatchClubs() }
         }
     }
 
@@ -2355,7 +2375,7 @@ final class MainViewModel: ObservableObject {
                     rx9070_4k: rx9070_4k,
                     isAnime: isAni
                 )
-                showToast(added ? (rx9070_4k ? "PanderVision 4K скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
+                showToast(added ? (rx9070_4k ? "PanderVision 4K HEVC скачивание запущено" : "Добавлено в Загрузки") : "Уже скачано или в очереди")
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -2905,6 +2925,7 @@ final class MainViewModel: ObservableObject {
                     duration: baseLaunch.durationSec,
                     nightMode: baseLaunch.nightMode,
                     fps60: rx9070Fps60,
+                    videoCodec: "hevc",
                     subtitleTracks: baseLaunch.subtitleTracks
                 )
                 onlineGpuUpgrading = false
@@ -2932,7 +2953,7 @@ final class MainViewModel: ObservableObject {
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : targetQuality)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("PanderVision активен (\(pfHumanizeQuality(cur.gpuQuality)))")
+                showToast("PanderVision 4K HEVC активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -3010,6 +3031,7 @@ final class MainViewModel: ObservableObject {
                     duration: baseLaunch.durationSec,
                     nightMode: baseLaunch.nightMode,
                     fps60: rx9070Fps60,
+                    videoCodec: "hevc",
                     subtitleTracks: baseLaunch.subtitleTracks
                 )
                 onlineGpuUpgrading = false
@@ -3041,7 +3063,7 @@ final class MainViewModel: ObservableObject {
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("PanderVision активен (\(pfHumanizeQuality(cur.gpuQuality)))")
+                showToast("PanderVision 4K HEVC активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -3294,7 +3316,8 @@ final class MainViewModel: ObservableObject {
                     preferVoice: effVoice,
                     preferOrigSub: effOrigSub,
                     nightMode: nightMode,
-                    fps60: self.rx9070Fps60
+                    fps60: self.rx9070Fps60,
+                    videoCodec: "hevc"
                 )
                 guard !Task.isCancelled, self.torrentStartGeneration == gen else { return }
                 self.startingPlay = false
@@ -3617,7 +3640,8 @@ final class MainViewModel: ObservableObject {
                     quality: "auto",
                     preferVoice: defaultVoice,
                     preferOrigSub: preferOrigSub,
-                    fps60: rx9070Fps60
+                    fps60: rx9070Fps60,
+                    videoCodec: "hevc"
                 ) {
                     startingPlay = false
                     let rawSub = (cw.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5338,6 +5362,209 @@ final class MainViewModel: ObservableObject {
             }
         } catch {
             wrappedError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Family Profiles Switcher (v3.3.0)
+
+    func loadFamilyProfiles() async {
+        guard isLoggedIn else { return }
+        familyProfilesLoading = true
+        defer { familyProfilesLoading = false }
+        do {
+            let res = try await api.fetchFamilyProfiles()
+            if res.ok != false {
+                familyProfiles = res.profiles ?? []
+                if let aid = res.active_profile_id, !aid.isEmpty {
+                    activeFamilyProfileId = aid
+                }
+            }
+        } catch {
+            // Quiet background failure
+        }
+    }
+
+    func switchFamilyProfile(profileId: String, pin: String = "") async -> FamilyProfilesResponse? {
+        do {
+            let res = try await api.switchFamilyProfile(profileId: profileId, pin: pin)
+            if res.ok == true {
+                familyProfiles = res.profiles ?? familyProfiles
+                let nextId = res.active_profile_id ?? profileId
+                activeFamilyProfileId = nextId
+                if let switched = familyProfiles.first(where: { $0.id == nextId }) {
+                    let wantKids = switched.is_kids == true
+                    let targetAge = wantKids ? max(6, switched.age_limit ?? 12) : 0
+                    if kidsMode != wantKids || ageLimit != targetAge {
+                        applyKidsSettings(mode: wantKids, tier: wantKids ? "9-12" : kidsTier, newAge: targetAge)
+                    } else {
+                        showToast("Профиль переключён: \(switched.name)")
+                    }
+                } else {
+                    showToast("Профиль переключён")
+                }
+            } else if res.pin_required != true, let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+            return res
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    func createFamilyProfile(
+        name: String,
+        avatarIcon: String,
+        avatarColor: String,
+        isKids: Bool,
+        ageLimit: Int = 12,
+        pin: String = ""
+    ) async -> FamilyProfilesResponse? {
+        do {
+            let res = try await api.createFamilyProfile(
+                name: name,
+                avatarIcon: avatarIcon,
+                avatarColor: avatarColor,
+                isKids: isKids,
+                ageLimit: ageLimit,
+                pin: pin
+            )
+            if res.ok == true {
+                familyProfiles = res.profiles ?? familyProfiles
+                if let aid = res.active_profile_id, !aid.isEmpty {
+                    activeFamilyProfileId = aid
+                }
+                showToast("Профиль «\(name)» создан")
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+            return res
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    func deleteFamilyProfile(profileId: String) async -> FamilyProfilesResponse? {
+        do {
+            let res = try await api.deleteFamilyProfile(profileId: profileId)
+            if res.ok == true {
+                familyProfiles = res.profiles ?? familyProfiles
+                if let aid = res.active_profile_id, !aid.isEmpty {
+                    activeFamilyProfileId = aid
+                }
+                showToast("Профиль удалён")
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+            return res
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    // MARK: - Shared Watch Clubs ("Кино-клубы") (v3.3.0)
+
+    func loadWatchClubs() async {
+        guard isLoggedIn else { return }
+        watchClubsLoading = true
+        defer { watchClubsLoading = false }
+        do {
+            let res = try await api.fetchWatchClubs()
+            if res.ok != false {
+                watchClubs = res.clubs ?? []
+            }
+        } catch {
+            // Quiet background failure
+        }
+    }
+
+    func createWatchClub(name: String) async -> String? {
+        do {
+            let res = try await api.createWatchClub(name: name)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+                let code = res.code ?? ""
+                showToast(code.isEmpty ? "Кино-клуб создан" : "Кино-клуб создан · код \(code)")
+                return code
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+        return nil
+    }
+
+    func joinWatchClub(code: String) async -> Bool {
+        do {
+            let res = try await api.joinWatchClub(code: code)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+                showToast("Вы присоединились к Кино-клубу")
+                return true
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+        return false
+    }
+
+    func leaveWatchClub(code: String) async {
+        do {
+            let res = try await api.leaveWatchClub(code: code)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+                showToast("Вы покинули Кино-клуб")
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func addTitleToWatchClub(code: String, item: CatalogItem) async {
+        do {
+            let res = try await api.addTitleToWatchClub(code: code, item: item)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+                showToast("Добавлено в Кино-клуб")
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func voteWatchClubTitle(code: String, uid: String) async {
+        do {
+            let res = try await api.voteWatchClubTitle(code: code, uid: uid)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func removeTitleFromWatchClub(code: String, uid: String) async {
+        do {
+            let res = try await api.removeTitleFromWatchClub(code: code, uid: uid)
+            if res.ok == true {
+                watchClubs = res.clubs ?? watchClubs
+                showToast("Удалено из Кино-клуба")
+            } else if let err = res.error, !err.isEmpty {
+                showToast(err)
+            }
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 }

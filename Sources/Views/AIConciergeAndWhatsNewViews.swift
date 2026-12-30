@@ -498,10 +498,10 @@ struct AIConciergeSheet: View {
     }
 }
 
-// MARK: - 2. What's New Sheet ("Что нового в v3.2.0")
+// MARK: - 2. What's New Sheet ("Что нового в v3.3.0")
 
 struct WhatsNewSheet: View {
-    static let currentVersion = "3.2.0"
+    static let currentVersion = "3.3.0"
     static let storageKey = "pf_whats_new_ver"
 
     @Environment(\.dismiss) private var dismiss
@@ -516,32 +516,32 @@ struct WhatsNewSheet: View {
 
     private let highlights: [FeatureHighlight] = [
         FeatureHighlight(
-            id: "concierge",
-            icon: "sparkles",
-            tint: Color(hexString: "#A855F7"),
-            title: "AI-Киноконсьерж",
-            detail: "Подбирайте фильмы, сериалы и аниме по обычному описанию на русском с автоматическим исключением просмотренного."
-        ),
-        FeatureHighlight(
-            id: "danmaku",
-            icon: "bubble.left.and.bubble.right.fill",
-            tint: PfColors.accent,
-            title: "Живые таймкод-комментарии",
-            detail: "Включайте полупрозрачные реакции зрителей прямо поверх видео в нужные секунды серии без спойлеров."
-        ),
-        FeatureHighlight(
-            id: "panderconnect",
-            icon: "tv.and.hifispeaker.fill",
+            id: "hevc4k",
+            icon: "bolt.fill",
             tint: Color(hexString: "#10B981"),
-            title: "PanderConnect + 4K GPU",
-            detail: "Передача воспроизведения на другое устройство сразу закрывает локальный плеер и мгновенно освобождает 4K GPU."
+            title: "PanderVision 4K HEVC",
+            detail: "Аппаратное декодирование HEVC Main 5.1 в Apple AVPlayer снижает трафик на 40%, уменьшает нагрев и бережёт заряд батареи в 4K и офлайне."
         ),
         FeatureHighlight(
-            id: "passport",
-            icon: "person.text.rectangle.fill",
-            tint: Color(hexString: "#6366F1"),
-            title: "Публичный Кино-паспорт",
-            detail: "Личная витрина с киноархетипом, любимыми жанрами и статистикой просмотров, которой легко поделиться ссылкой."
+            id: "family",
+            icon: "person.2.crop.square.stack.fill",
+            tint: Color(hexString: "#38BDF8"),
+            title: "Семейные профили с PIN",
+            detail: "Создавайте до 5 отдельных профилей на аккаунт с детским режимом 12+, защитой 4-значным PIN-кодом и Liquid Glass аватарами."
+        ),
+        FeatureHighlight(
+            id: "clubs",
+            icon: "person.3.fill",
+            tint: Color(hexString: "#A855F7"),
+            title: "Кино-клубы с друзьями",
+            detail: "Собирайте общие списки фильмов и аниме на вечер, делитесь кодом клуба, добавляйте тайтлы из карточек и голосуйте за выбор вместе."
+        ),
+        FeatureHighlight(
+            id: "recap",
+            icon: "clock.arrow.circlepath",
+            tint: Color(hexString: "#F59E0B"),
+            title: "AI-пересказ для сериалов и аниме",
+            detail: "Кнопка «Что было ранее» готовит краткий пересказ прошлых серий строго без спойлеров — теперь и для всех аниме из Shikimori."
         ),
     ]
 

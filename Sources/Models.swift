@@ -2577,3 +2577,111 @@ struct ConciergeRecommendResponse: Codable, Sendable {
     var items: [ConciergeRecommendItem]?
     var error: String?
 }
+
+// MARK: - Family Profiles Switcher (v3.3.0)
+
+struct FamilyProfileItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var avatar_icon: String?
+    var avatar_color: String?
+    var is_kids: Bool?
+    var age_limit: Int?
+    var has_pin: Bool?
+    var active: Bool?
+    var is_main: Bool?
+
+    var sfSymbolName: String {
+        switch (avatar_icon ?? "person").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "crown": return "crown.fill"
+        case "sparkles": return "sparkles"
+        case "star": return "star.fill"
+        case "film": return "film.fill"
+        case "tv": return "tv.fill"
+        case "shield": return "shield.fill"
+        case "flame": return "flame.fill"
+        default: return "person.fill"
+        }
+    }
+
+    var resolvedColorHex: String {
+        let raw = (avatar_color ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "#38bdf8" : raw
+    }
+}
+
+struct FamilyProfilesResponse: Codable, Sendable {
+    var ok: Bool?
+    var active_profile_id: String?
+    var profiles: [FamilyProfileItem]?
+    var pin_required: Bool?
+    var error: String?
+}
+
+// MARK: - Shared Watch Clubs ("Кино-клубы") (v3.3.0)
+
+struct WatchClubMember: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String?
+
+    var displayName: String {
+        let clean = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "Участник" : clean
+    }
+}
+
+struct WatchClubTitle: Codable, Identifiable, Hashable, Sendable {
+    var uid: String
+    var title: String?
+    var poster: String?
+    var year: FlexString?
+    var rating: FlexString?
+    var type: String?
+    var added_by: String?
+    var votes: [String]?
+
+    var id: String { uid }
+    var votesCount: Int { votes?.count ?? 0 }
+
+    var displayTitle: String {
+        let clean = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? uid : clean
+    }
+
+    func toCatalogItem() -> CatalogItem {
+        CatalogItem(
+            uid: uid,
+            id: uid,
+            type: type ?? "movie",
+            title: title,
+            year: year,
+            poster: poster,
+            rating: rating
+        )
+    }
+}
+
+struct WatchClubItem: Codable, Identifiable, Hashable, Sendable {
+    var code: String
+    var name: String?
+    var owner_id: String?
+    var owner_name: String?
+    var is_owner: Bool?
+    var members: [WatchClubMember]?
+    var items: [WatchClubTitle]?
+    var updated_at: Double?
+
+    var id: String { code }
+
+    var displayName: String {
+        let clean = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "Кино-клуб" : clean
+    }
+}
+
+struct WatchClubsResponse: Codable, Sendable {
+    var ok: Bool?
+    var code: String?
+    var clubs: [WatchClubItem]?
+    var error: String?
+}

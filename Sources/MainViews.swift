@@ -426,6 +426,7 @@ struct HomeView: View {
     @State private var showTvCfgSheet = false
     @State private var showFlowReels = false
     @State private var showGroupMatchSheet = false
+    @State private var showWatchClubsSheet = false
     @State private var showKidsPinUnlock = false
     @State private var showKidsPinSetup = false
     @State private var updateBannerDismissed = false
@@ -743,6 +744,31 @@ struct HomeView: View {
                             )
                             .overlay(Capsule().stroke(Color.white.opacity(0.42), lineWidth: 1))
                             .shadow(color: Color(hexString: "#10B981").opacity(0.35), radius: 8, y: 2)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showWatchClubsSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.3.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Кино-клубы")
+                                    .font(.system(size: 12.5, weight: .heavy))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color(hexString: "#6366F1").opacity(0.88), Color(hexString: "#A855F7").opacity(0.88)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: Capsule()
+                            )
+                            .overlay(Capsule().stroke(Color.white.opacity(0.42), lineWidth: 1))
+                            .shadow(color: Color(hexString: "#6366F1").opacity(0.35), radius: 8, y: 2)
                         }
                         .buttonStyle(.plain)
 
@@ -1345,6 +1371,11 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showGroupMatchSheet) {
             GroupMatchSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showWatchClubsSheet) {
+            WatchClubsSheet()
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
@@ -3357,7 +3388,7 @@ struct DetailView: View {
                                             Image(systemName: "bolt.fill")
                                                 .font(.system(size: 10.5, weight: .bold))
                                                 .foregroundStyle(pvTint)
-                                            Text(pvOn ? "PanderVision 4K" : "PanderVision: Выкл")
+                                            Text(pvOn ? "PanderVision 4K HEVC" : "PanderVision: Выкл")
                                                 .font(.system(size: 10.5, weight: .heavy))
                                                 .foregroundStyle(.white)
                                         }
@@ -3645,7 +3676,8 @@ struct DetailView: View {
                                         GlassPillButton(title: "Трейлер", icon: "film.fill") {
                                             vm.playTrailer(item)
                                         }
-                                        if item.type == "series" || item.type == "anime" {
+                                        let recapItemType = (item.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                        if recapItemType == "series" || recapItemType == "anime" || item.stableUid.hasPrefix("shiki:") {
                                             GlassPillButton(title: "Что было ранее", icon: "clock.arrow.circlepath") {
                                                 showRecapSheet = true
                                             }
@@ -3656,7 +3688,7 @@ struct DetailView: View {
                                             }
                                         }
                                         if vm.gpuOnline {
-                                            FilterChip(title: vm.rx9070AutoEnabled ? "PanderVision 4K: Вкл" : "PanderVision: Выкл", icon: "bolt.fill", active: vm.rx9070AutoEnabled) {
+                                            FilterChip(title: vm.rx9070AutoEnabled ? "PanderVision 4K HEVC: Вкл" : "PanderVision: Выкл", icon: "bolt.fill", active: vm.rx9070AutoEnabled) {
                                                 vm.setRx9070Auto(!vm.rx9070AutoEnabled)
                                             }
                                         }
@@ -3696,6 +3728,22 @@ struct DetailView: View {
                                     } label: {
                                         GlassPillButton(title: "В коллекцию", icon: "text.badge.plus") {}
                                             .allowsHitTesting(false)
+                                    }
+
+                                    if !vm.watchClubs.isEmpty {
+                                        Menu {
+                                            ForEach(vm.watchClubs) { club in
+                                                let inClub = club.items?.contains(where: { $0.uid == item.stableUid }) == true
+                                                Button {
+                                                    Task { await vm.addTitleToWatchClub(code: club.code, item: item) }
+                                                } label: {
+                                                    Label(club.displayName, systemImage: inClub ? "checkmark" : "plus")
+                                                }
+                                            }
+                                        } label: {
+                                            GlassPillButton(title: "В Кино-клуб", icon: "person.3.fill", activeTint: Color(hexString: "#A855F7")) {}
+                                                .allowsHitTesting(false)
+                                        }
                                     }
                                     let isEpisodicItem = ["anime", "series"].contains((item.type ?? "").lowercased())
                                     if isEpisodicItem {
@@ -4024,6 +4072,11 @@ struct DetailView: View {
                         .blur(radius: 36)
                         .opacity(0.30)
                     }
+                }
+            }
+            .onAppear {
+                if vm.watchClubs.isEmpty && !vm.watchClubsLoading {
+                    Task { await vm.loadWatchClubs() }
                 }
             }
             .onChange(of: item.stableUid) { _ in

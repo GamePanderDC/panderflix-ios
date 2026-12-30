@@ -644,6 +644,7 @@ final class PanderFlixAPI {
         duration: Double = 0.0,
         nightMode: Bool = false,
         fps60: Bool = true,
+        videoCodec: String = "hevc",
         subtitleTracks: [SubtitleTrackInfo] = []
     ) async throws -> StreamStartResponse {
         var body: [String: Any] = [
@@ -655,6 +656,7 @@ final class PanderFlixAPI {
             "duration": duration,
             "night_mode": nightMode,
             "fps60": fps60,
+            "video_codec": videoCodec,
         ]
         if !subtitleTracks.isEmpty, let sData = try? JSONEncoder().encode(subtitleTracks),
            let sArr = try? JSONSerialization.jsonObject(with: sData) {
@@ -777,7 +779,7 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/torrent/probe", method: "POST", jsonBody: body)
     }
 
-    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false, fps60: Bool = true) async throws -> StreamStartResponse {
+    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false, fps60: Bool = true, videoCodec: String = "hevc") async throws -> StreamStartResponse {
         var body: [String: Any] = [
             "hash": hash,
             "file_id": fileId,
@@ -787,6 +789,7 @@ final class PanderFlixAPI {
             "prefer_orig_sub": preferOrigSub,
             "night_mode": nightMode,
             "fps60": fps60,
+            "video_codec": videoCodec,
         ]
         if !preferVoice.isEmpty { body["prefer_voice"] = preferVoice }
         return try await request("/pf-cinema/api/stream/start", method: "POST", jsonBody: body, timeout: 60.0)
@@ -1155,7 +1158,7 @@ final class PanderFlixAPI {
         try? await request("/pf-cinema/app/version_ios.json")
     }
 
-    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false, fps60: Bool = true) async throws -> OfflinePrepareResponse {
+    func prepareOffline(mode: String, title: String, subtitle: String, url: String = "", hash: String = "", fileId: Int = 1, itemId: String = "", rx9070_4k: Bool = false, transcodeQuality: String = "", isAnime: Bool = false, fps60: Bool = true, preferHevc: Bool? = nil) async throws -> OfflinePrepareResponse {
         var body: [String: Any] = [
             "mode": mode,
             "format": "raw",
@@ -1165,6 +1168,7 @@ final class PanderFlixAPI {
             "hash": hash,
             "file_id": fileId,
             "rx9070_4k": rx9070_4k,
+            "prefer_hevc": preferHevc ?? rx9070_4k,
             "is_anime": isAnime,
             "fps60": fps60,
         ]
@@ -1286,7 +1290,12 @@ final class PanderFlixAPI {
     }
 
     func fetchRecap(_ item: CatalogItem, season: Int = 1, episode: Int = 2) async throws -> RecapResponse {
-        let q = "/pf-cinema/api/recap?uid=\(enc(item.stableUid))&season=\(max(1, season))&episode=\(max(1, episode))&title=\(enc(item.displayTitle))&orig=\(enc(item.original_title ?? ""))&type=\(enc(item.type ?? ""))"
+        let rawType = (item.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effType: String = {
+            if !rawType.isEmpty { return rawType }
+            return item.stableUid.hasPrefix("shiki:") ? "anime" : "series"
+        }()
+        let q = "/pf-cinema/api/recap?uid=\(enc(item.stableUid))&season=\(max(1, season))&episode=\(max(1, episode))&title=\(enc(item.displayTitle))&orig=\(enc(item.original_title ?? ""))&type=\(enc(effType))"
         return try await request(q)
     }
 
@@ -1616,5 +1625,115 @@ final class PanderFlixAPI {
             "exclude_watched": excludeWatched,
         ]
         return try await request("/pf-cinema/api/concierge", method: "POST", jsonBody: payload, timeout: 15.0)
+    }
+
+    // MARK: - Family Profiles Switcher (v3.3.0)
+
+    func fetchFamilyProfiles() async throws -> FamilyProfilesResponse {
+        try await request("/pf-cinema/api/family-profiles", timeout: 12.0)
+    }
+
+    func switchFamilyProfile(profileId: String, pin: String = "") async throws -> FamilyProfilesResponse {
+        var payload: [String: Any] = [
+            "action": "switch",
+            "profile_id": profileId,
+        ]
+        if !pin.isEmpty {
+            payload["pin"] = pin
+        }
+        return try await request("/pf-cinema/api/family-profiles", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func createFamilyProfile(
+        name: String,
+        avatarIcon: String,
+        avatarColor: String,
+        isKids: Bool,
+        ageLimit: Int,
+        pin: String
+    ) async throws -> FamilyProfilesResponse {
+        var payload: [String: Any] = [
+            "action": "create",
+            "name": name,
+            "avatar_icon": avatarIcon,
+            "avatar_color": avatarColor,
+            "is_kids": isKids,
+            "age_limit": isKids ? max(6, min(18, ageLimit > 0 ? ageLimit : 12)) : 0,
+        ]
+        if !pin.isEmpty {
+            payload["pin"] = pin
+        }
+        return try await request("/pf-cinema/api/family-profiles", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func deleteFamilyProfile(profileId: String) async throws -> FamilyProfilesResponse {
+        let payload: [String: Any] = [
+            "action": "delete",
+            "profile_id": profileId,
+        ]
+        return try await request("/pf-cinema/api/family-profiles", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    // MARK: - Shared Watch Clubs ("Кино-клубы") (v3.3.0)
+
+    func fetchWatchClubs() async throws -> WatchClubsResponse {
+        try await request("/pf-cinema/api/clubs", timeout: 12.0)
+    }
+
+    func createWatchClub(name: String) async throws -> WatchClubsResponse {
+        let payload: [String: Any] = [
+            "action": "create",
+            "name": name,
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func joinWatchClub(code: String) async throws -> WatchClubsResponse {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let payload: [String: Any] = [
+            "action": "join",
+            "code": clean,
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func leaveWatchClub(code: String) async throws -> WatchClubsResponse {
+        let payload: [String: Any] = [
+            "action": "leave",
+            "code": code,
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func addTitleToWatchClub(code: String, item: CatalogItem) async throws -> WatchClubsResponse {
+        let payload: [String: Any] = [
+            "action": "add_title",
+            "code": code,
+            "uid": item.stableUid,
+            "title": item.displayTitle,
+            "poster": item.nonEmptyPoster ?? "",
+            "year": item.yearText,
+            "rating": item.ratingText,
+            "type": item.type ?? "movie",
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func voteWatchClubTitle(code: String, uid: String) async throws -> WatchClubsResponse {
+        let payload: [String: Any] = [
+            "action": "vote",
+            "code": code,
+            "uid": uid,
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
+    }
+
+    func removeTitleFromWatchClub(code: String, uid: String) async throws -> WatchClubsResponse {
+        let payload: [String: Any] = [
+            "action": "remove_title",
+            "code": code,
+            "uid": uid,
+        ]
+        return try await request("/pf-cinema/api/clubs", method: "POST", jsonBody: payload, timeout: 12.0)
     }
 }

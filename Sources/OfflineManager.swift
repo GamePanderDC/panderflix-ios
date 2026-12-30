@@ -292,7 +292,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             do {
-                update(id) { $0.status = "PREPARING"; $0.stage = (spec.rx9070_4k == true) ? "PanderVision AI…" : "Подготовка потока…" }
+                update(id) { $0.status = "PREPARING"; $0.stage = (spec.rx9070_4k == true) ? "PanderVision 4K HEVC…" : "Подготовка потока…" }
                 var prep = try await api.prepareOffline(
                     mode: spec.mode,
                     title: spec.title,
@@ -304,7 +304,8 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
                     rx9070_4k: spec.rx9070_4k ?? false,
                     transcodeQuality: spec.quality,
                     isAnime: spec.isAnime ?? false,
-                    fps60: api.store.rx9070Fps60
+                    fps60: api.store.rx9070Fps60,
+                    preferHevc: spec.rx9070_4k ?? false
                 )
                 while prep.status != "ready" {
                     try Task.checkCancellation()
@@ -312,7 +313,7 @@ final class OfflineManager: NSObject, ObservableObject, URLSessionDownloadDelega
                         throw PanderFlixError(message: prep.error ?? "Ошибка подготовки")
                     }
                     let pct = prep.progress ?? 0.0
-                    let verb = (spec.rx9070_4k == true) ? "PanderVision AI апскейл" : "Конвертация на сервере"
+                    let verb = (spec.rx9070_4k == true) ? "PanderVision 4K HEVC" : "Конвертация на сервере"
                     update(id, persistNow: false) { $0.progress = pct * 0.4; $0.stage = "\(verb) (\(Int(pct * 100))%)" }
                     try await Task.sleep(nanoseconds: 1_200_000_000)
                     if let jid = prep.job_id {

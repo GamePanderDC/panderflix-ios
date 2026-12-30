@@ -28,6 +28,8 @@ struct ProfileView: View {
     @State private var showImportSheet = false
     @State private var showKinoPassportSheet = false
     @State private var showWhatsNewSheet = false
+    @State private var showFamilyProfilesSheet = false
+    @State private var showWatchClubsSheet = false
     @State private var editingItem: ProfileListItem? = nil
 
     private var filteredItems: [ProfileListItem] {
@@ -143,6 +145,16 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showWhatsNewSheet) {
             WhatsNewSheet()
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showFamilyProfilesSheet) {
+            FamilyProfilesSheet()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showWatchClubsSheet) {
+            WatchClubsSheet()
+                .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
     }
@@ -269,7 +281,31 @@ struct ProfileView: View {
                     }
                 }
 
-                // Row 1.5: Kino-Passport & Wrapped Liquid Glass Button (v3.1.0)
+                // Row 1.5: Family Profiles & Watch Clubs Liquid Glass Pills (v3.3.0)
+                HStack(spacing: 8) {
+                    let activeFamilyName: String = {
+                        if let active = vm.activeFamilyProfile, active.is_main != true {
+                            return "Профиль: \(active.name)"
+                        }
+                        return "Семейные профили"
+                    }()
+                    profileHeaderActionTile(
+                        title: activeFamilyName,
+                        icon: "person.2.crop.square.stack.fill",
+                        tint: Color(hexString: "#38BDF8")
+                    ) {
+                        showFamilyProfilesSheet = true
+                    }
+                    profileHeaderActionTile(
+                        title: vm.watchClubs.isEmpty ? "Кино-клубы" : "Кино-клубы (\(vm.watchClubs.count))",
+                        icon: "person.3.fill",
+                        tint: Color(hexString: "#10B981")
+                    ) {
+                        showWatchClubsSheet = true
+                    }
+                }
+
+                // Row 1.6: Kino-Passport & Wrapped Liquid Glass Button (v3.1.0)
                 profileHeaderActionTile(
                     title: "Кино-паспорт / Итоги",
                     icon: "person.text.rectangle.fill",

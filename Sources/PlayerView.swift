@@ -742,11 +742,11 @@ struct PlayerView: View {
                                     .scaleEffect(1.35)
                             }
                             VStack(spacing: 5) {
-                                Text("PanderVision 4K нейро-генерация...")
+                                Text("PanderVision 4K HEVC нейро-генерация...")
                                     .font(.system(size: 15.5, weight: .bold))
                                     .foregroundStyle(.white)
                                     .multilineTextAlignment(.center)
-                                Text("Готовим первый 4K-кадр...")
+                                Text("Готовим первый 4K HEVC кадр...")
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(PfColors.textSecondary)
                                     .multilineTextAlignment(.center)
@@ -1741,9 +1741,14 @@ struct PlayerView: View {
                     // Unified Quality, PanderVision 4K & Metal AI Menu
                     let aiModeNow = vm.resolvedAiMode(for: launch)
                     let qualityBadgeText: String = {
-                        if launch.isOnlineGpuWarming || vm.onlineGpuUpgrading { return "PanderVision…" }
-                        if launch.isOnlineGpu { return pfHumanizeQuality(launch.gpuQuality) }
-                        if launch.mode == "torrent" { return pfHumanizeQuality(launch.transcodeQuality) }
+                        if launch.isOnlineGpuWarming || vm.onlineGpuUpgrading { return "4K HEVC…" }
+                        if launch.isOnlineGpu {
+                            let qLow = launch.gpuQuality.lowercased()
+                            return qLow.contains("1440") ? "2K HEVC" : "4K HEVC"
+                        }
+                        if launch.mode == "torrent" {
+                            return launch.transcodeQuality.lowercased() == "4k" ? "4K HEVC" : pfHumanizeQuality(launch.transcodeQuality)
+                        }
                         if launch.mode == "aniliberty" { return pfHumanizeQuality(launch.aniQuality) }
                         return aiModeNow != "off" ? pfHumanizeAiMode(aiModeNow) : "Качество"
                     }()
@@ -1754,7 +1759,7 @@ struct PlayerView: View {
                                     Button {
                                         switchTorrentQuality(q)
                                     } label: {
-                                        let lbl = q == "4k" ? "4K UHD · PanderVision" : pfHumanizeQuality(q)
+                                        let lbl = q == "4k" ? "4K HEVC · PanderVision" : pfHumanizeQuality(q)
                                         if launch.transcodeQuality.lowercased() == q {
                                             Label(lbl, systemImage: "checkmark")
                                         } else {
@@ -1781,7 +1786,7 @@ struct PlayerView: View {
                                 }
                             }
                         } else if launch.mode == "hls" || launch.mode == "aniliberty" {
-                            Section("PanderVision 4K") {
+                            Section("PanderVision 4K HEVC") {
                                 ForEach(["anime4k_4k", "fsrcnnx_4k", "anime4k_1440p", "fsrcnnx_1440p"], id: \.self) { gq in
                                     Button {
                                         vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
@@ -5561,10 +5566,10 @@ private struct PlayerMoreSettingsSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("PanderVision 4K")
+                    Text("PanderVision 4K HEVC")
                         .font(.system(size: 15.5, weight: .heavy))
                         .foregroundStyle(.white)
-                    Text(is4kGpuActive ? "Аппаратный нейро-апскейл 4K" : "Мгновенное улучшение потока")
+                    Text(is4kGpuActive ? "Аппаратный 4K HEVC (-40% трафика)" : "Мгновенное улучшение потока в HEVC")
                         .font(.system(size: 11.5))
                         .foregroundStyle(PfColors.textSecondary)
                         .lineLimit(1)
@@ -5588,7 +5593,7 @@ private struct PlayerMoreSettingsSheet: View {
 
             HStack(spacing: 8) {
                 pvTogglePill(
-                    title: "4K GPU",
+                    title: "4K HEVC",
                     subtitle: is4kGpuActive ? "Вкл" : "Выкл",
                     icon: "sparkles.tv.fill",
                     active: is4kGpuActive,
