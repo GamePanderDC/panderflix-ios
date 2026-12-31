@@ -515,7 +515,7 @@ struct Wrapped2026View: View {
                     guard let p = it.poster, !p.isEmpty, !it.displayTitle.isEmpty, !seen.contains(it.displayTitle) else { continue }
                     if it.displayTitle == kw?.title { continue }
                     seen.insert(it.displayTitle)
-                    fallback.append(WrappedTitleCard(uid: it.stableId, title: it.displayTitle, poster: p, year: it.year, rating: nil, wait_days: nil, type: it.type))
+                    fallback.append(WrappedTitleCard(uid: it.uid ?? it.id ?? "", title: it.displayTitle, poster: p, year: it.year, rating: nil, wait_days: nil, type: it.type))
                     if fallback.count >= 3 { return fallback }
                 }
             }
