@@ -8,6 +8,7 @@ struct PanderFlixApp: App {
 
     init() {
         TelemetryService.shared.installCrashHandler()
+        PanderNotificationService.shared.configure()
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [])
         try? session.setActive(true)

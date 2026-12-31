@@ -108,14 +108,19 @@ struct RootContentView: View {
         .animation(.easeInOut(duration: 0.2), value: vm.toastText)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: vm.incomingConnectCommand)
         .onAppear {
+            PanderNotificationService.shared.onDeepLink = { url in
+                vm.handleIncomingUrl(url)
+            }
             if vm.isLoggedIn && scenePhase == .active {
                 vm.startPanderConnectLoops()
+                PanderNotificationService.shared.requestAndScheduleAll(api: vm.api)
             }
             triggerWhatsNewIfNeeded()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active && vm.isLoggedIn {
                 vm.startPanderConnectLoops()
+                Task { await PanderNotificationService.shared.syncServerNotifications(api: vm.api) }
             } else {
                 vm.stopPanderConnectLoops()
             }
@@ -123,6 +128,7 @@ struct RootContentView: View {
         .onChange(of: vm.isLoggedIn) { authed in
             if authed && scenePhase == .active {
                 vm.startPanderConnectLoops()
+                PanderNotificationService.shared.requestAndScheduleAll(api: vm.api)
             } else {
                 vm.stopPanderConnectLoops()
             }

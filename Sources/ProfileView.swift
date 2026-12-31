@@ -305,14 +305,27 @@ struct ProfileView: View {
                     }
                 }
 
-                // Row 1.6: Wrapped 2026, Kino-Passport & Smart TV QR Login Liquid Glass Pills (v3.4.0)
-                HStack(spacing: 8) {
+                // Row 1.6: Wrapped 2026, Kino-Passport, Notifications & Smart TV QR (v3.5.0)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     profileHeaderActionTile(
                         title: "Итоги 2026",
                         icon: "sparkles",
                         tint: Color(hexString: "#F59E0B")
                     ) {
                         vm.openWrapped2026()
+                    }
+                    profileHeaderActionTile(
+                        title: "Уведомления",
+                        icon: "bell.badge.fill",
+                        tint: Color(hexString: "#A855F7")
+                    ) {
+                        PanderNotificationService.shared.requestAndScheduleAll(api: vm.api, showTestBanner: true) { granted in
+                            if granted {
+                                vm.showToast("Уведомления активны · 00:00 МСК запланировано")
+                            } else {
+                                vm.showToast("Разрешите уведомления в Настройках iOS")
+                            }
+                        }
                     }
                     profileHeaderActionTile(
                         title: "Кино-паспорт",
@@ -322,7 +335,7 @@ struct ProfileView: View {
                         showKinoPassportSheet = true
                     }
                     profileHeaderActionTile(
-                        title: "ТВ (QR)",
+                        title: "Вход на ТВ (QR)",
                         icon: "qrcode.viewfinder",
                         tint: Color(hexString: "#0EA5E9")
                     ) {

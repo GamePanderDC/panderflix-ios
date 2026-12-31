@@ -13,8 +13,20 @@ struct Wrapped2026View: View {
     @State private var shareImage: UIImage? = nil
     @State private var showShareSheet: Bool = false
     @State private var animateBars: Bool = false
+    @State private var boardPins: [String: CGPoint] = [:]
 
     private let totalSlides = 13
+
+    private func openWrappedTitle(_ card: WrappedTitleCard?) {
+        guard let uid = card?.uid?.trimmingCharacters(in: .whitespacesAndNewlines), !uid.isEmpty else { return }
+        vm.showWrapped2026 = false
+        dismiss()
+        if let url = URL(string: "panderflix://watch/\(uid)") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                vm.handleIncomingUrl(url)
+            }
+        }
+    }
 
     private struct SouvenirItem {
         let id: String
@@ -493,7 +505,22 @@ struct Wrapped2026View: View {
         let hof = Array((d?.hall_of_fame ?? []).prefix(3))
         let top250 = d?.top250
         let explorer = d?.explorer
-        let next2027 = Array((d?.next_2027 ?? []).prefix(3))
+        let rawNext = (d?.next_2027 ?? []).filter { !($0.poster ?? "").isEmpty }
+        let next2027: [WrappedTitleCard] = {
+            if !rawNext.isEmpty { return Array(rawNext.prefix(3)) }
+            var seen = Set<String>()
+            var fallback: [WrappedTitleCard] = []
+            for sec in vm.homeSections {
+                for it in sec.items {
+                    guard let p = it.poster, !p.isEmpty, !it.displayTitle.isEmpty, !seen.contains(it.displayTitle) else { continue }
+                    if it.displayTitle == kw?.title { continue }
+                    seen.insert(it.displayTitle)
+                    fallback.append(WrappedTitleCard(uid: it.stableId, title: it.displayTitle, poster: p, year: it.year, rating: nil, wait_days: nil, type: it.type))
+                    if fallback.count >= 3 { return fallback }
+                }
+            }
+            return fallback
+        }()
         let tc = d?.type_counts ?? [:]
 
         let h1Size: CGFloat = isCompactH ? 21 : (isLandscape ? 28 : 26)
@@ -623,20 +650,24 @@ struct Wrapped2026View: View {
                     .fixedSize(horizontal: false, vertical: true)
             } right: {
                 if let poster = kw?.poster, !poster.isEmpty, let u = vm.api.resolveImageUrl(poster, width: 500) {
-                    AsyncImage(url: u) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable().scaledToFill()
-                        } else {
-                            Color.white.opacity(0.08)
+                    Button { openWrappedTitle(kw) } label: {
+                        AsyncImage(url: u) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Color.white.opacity(0.08)
+                            }
                         }
+                        .frame(width: posterW, height: posterH)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color(hexString: "#FDE047").opacity(0.65), lineWidth: 1.5)
+                        )
+                        .shadow(color: Color(hexString: "#F5B73B").opacity(0.45), radius: 22, y: 8)
                     }
-                    .frame(width: posterW, height: posterH)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color(hexString: "#FDE047").opacity(0.65), lineWidth: 1.5)
-                    )
-                    .shadow(color: Color(hexString: "#F5B73B").opacity(0.45), radius: 22, y: 8)
+                    .buttonStyle(.plain)
+                    .offset(x: isLandscape ? -22 : 0, y: isLandscape ? -10 : 0)
                 }
             }
 
@@ -784,42 +815,46 @@ struct Wrapped2026View: View {
                         ForEach(ordered, id: \.rank) { entry in
                             let isCenter = entry.rank == 1
                             let w = isCenter ? cardCenterW : cardSideW
-                            ZStack(alignment: .bottomLeading) {
-                                if let p = entry.item.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 420) {
-                                    AsyncImage(url: u) { ph in
-                                        if case .success(let im) = ph { im.resizable().scaledToFill() }
-                                        else { Color.white.opacity(0.08) }
+                            Button { openWrappedTitle(entry.item) } label: {
+                                ZStack(alignment: .bottomLeading) {
+                                    if let p = entry.item.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 420) {
+                                        AsyncImage(url: u) { ph in
+                                            if case .success(let im) = ph { im.resizable().scaledToFill() }
+                                            else { Color.white.opacity(0.08) }
+                                        }
+                                    } else {
+                                        Color.white.opacity(0.08)
                                     }
-                                } else {
-                                    Color.white.opacity(0.08)
+                                    LinearGradient(colors: [.clear, Color.black.opacity(0.92)], startPoint: .center, endPoint: .bottom)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("#\(entry.rank)")
+                                            .font(.system(size: 9.5, weight: .black, design: .rounded))
+                                            .foregroundStyle(Color(hexString: "#FDE68A"))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.75), in: Capsule())
+                                        Spacer()
+                                        Text(entry.item.title ?? "")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(6)
                                 }
-                                LinearGradient(colors: [.clear, Color.black.opacity(0.92)], startPoint: .center, endPoint: .bottom)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(entry.rank)")
-                                        .font(.system(size: 9.5, weight: .black, design: .rounded))
-                                        .foregroundStyle(Color(hexString: "#FDE68A"))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.black.opacity(0.75), in: Capsule())
-                                    Spacer()
-                                    Text(entry.item.title ?? "")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                }
-                                .padding(6)
+                                .frame(width: w, height: w * 1.5)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(isCenter ? Color(hexString: "#FDE047").opacity(0.72) : Color.white.opacity(0.24), lineWidth: isCenter ? 1.5 : 1)
+                                )
                             }
-                            .frame(width: w, height: w * 1.5)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(isCenter ? Color(hexString: "#FDE047").opacity(0.72) : Color.white.opacity(0.24), lineWidth: isCenter ? 1.5 : 1)
-                            )
+                            .buttonStyle(.plain)
                             .rotationEffect(.degrees(entry.rank == 2 ? -5 : (entry.rank == 3 ? 5 : 0)))
                             .offset(y: isCenter ? -6 : 6)
                             .shadow(color: isCenter ? Color(hexString: "#F5B73B").opacity(0.36) : Color.black.opacity(0.6), radius: 14, y: 6)
                         }
                     }
+                    .offset(x: isLandscape ? -16 : 0)
                 }
             }
 
@@ -850,26 +885,35 @@ struct Wrapped2026View: View {
                 ZStack {
                     HStack(spacing: isCompactH ? 16 : 22) {
                         ZStack(alignment: .top) {
-                            Group {
-                                if let p = hi?.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 400) {
-                                    AsyncImage(url: u) { ph in
-                                        if case .success(let im) = ph { im.resizable().scaledToFill() }
-                                        else { Color.white.opacity(0.08) }
+                            Button { openWrappedTitle(hi) } label: {
+                                Group {
+                                    if let p = hi?.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 400) {
+                                        AsyncImage(url: u) { ph in
+                                            if case .success(let im) = ph { im.resizable().scaledToFill() }
+                                            else { Color.white.opacity(0.08) }
+                                        }
+                                    } else {
+                                        Color.white.opacity(0.10)
                                     }
-                                } else {
-                                    Color.white.opacity(0.10)
                                 }
+                                .frame(width: bPosterW, height: bPosterW * 1.48)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.75), lineWidth: 1.8))
+                                .rotationEffect(.degrees(-3))
                             }
-                            .frame(width: bPosterW, height: bPosterW * 1.48)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.75), lineWidth: 1.8))
-                            .rotationEffect(.degrees(-3))
+                            .buttonStyle(.plain)
 
                             Circle()
                                 .fill(RadialGradient(colors: [Color(hexString: "#FDA4AF"), Color(hexString: "#DC2626")], center: .topLeading, startRadius: 1, endRadius: 7))
-                                .frame(width: 11, height: 11)
+                                .frame(width: 12, height: 12)
                                 .shadow(color: .black.opacity(0.7), radius: 3, y: 2)
-                                .offset(y: 5)
+                                .background(
+                                    GeometryReader { g in
+                                        let f = g.frame(in: .named("pfBoardSpace"))
+                                        Color.clear.preference(key: WrappedPinCenterKey.self, value: ["A": CGPoint(x: f.midX, y: f.midY)])
+                                    }
+                                )
+                                .offset(y: 6)
                         }
 
                         ZStack(alignment: .top) {
@@ -901,34 +945,49 @@ struct Wrapped2026View: View {
 
                             Circle()
                                 .fill(RadialGradient(colors: [Color(hexString: "#FDA4AF"), Color(hexString: "#DC2626")], center: .topLeading, startRadius: 1, endRadius: 7))
-                                .frame(width: 11, height: 11)
+                                .frame(width: 12, height: 12)
                                 .shadow(color: .black.opacity(0.7), radius: 3, y: 2)
-                                .offset(y: 5)
+                                .background(
+                                    GeometryReader { g in
+                                        let f = g.frame(in: .named("pfBoardSpace"))
+                                        Color.clear.preference(key: WrappedPinCenterKey.self, value: ["B": CGPoint(x: f.midX, y: f.midY)])
+                                    }
+                                )
+                                .offset(y: 6)
                         }
                     }
 
-                    GeometryReader { g in
-                        let x1 = g.size.width * 0.28
-                        let y1 = g.size.height * 0.14
-                        let x2 = g.size.width * 0.72
-                        let y2 = g.size.height * 0.24
-                        let mid = CGPoint(x: (x1 + x2) / 2, y: max(y1, y2) + 28)
+                    // Pixel-exact curved volumetric red string snapped to Pin A & Pin B
+                    if let p1 = boardPins["A"], let p2 = boardPins["B"] {
+                        let sag = max(28, abs(p2.x - p1.x) * 0.24)
+                        let mid = CGPoint(x: (p1.x + p2.x) / 2, y: max(p1.y, p2.y) + sag)
                         Path { p in
-                            p.move(to: CGPoint(x: x1, y: y1))
-                            p.addQuadCurve(to: CGPoint(x: x2, y: y2), control: mid)
+                            p.move(to: CGPoint(x: p1.x, y: p1.y + 3))
+                            p.addQuadCurve(to: CGPoint(x: p2.x, y: p2.y + 3), control: CGPoint(x: mid.x, y: mid.y + 4))
                         }
-                        .stroke(Color.black.opacity(0.5), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                        .offset(y: 2)
+                        .stroke(Color.black.opacity(0.55), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                        .allowsHitTesting(false)
 
                         Path { p in
-                            p.move(to: CGPoint(x: x1, y: y1))
-                            p.addQuadCurve(to: CGPoint(x: x2, y: y2), control: mid)
+                            p.move(to: p1)
+                            p.addQuadCurve(to: p2, control: mid)
                         }
-                        .stroke(Color(hexString: "#DC2626"), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                        .stroke(Color(hexString: "#DC2626"), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                        .allowsHitTesting(false)
+
+                        Path { p in
+                            p.move(to: p1)
+                            p.addQuadCurve(to: p2, control: mid)
+                        }
+                        .stroke(Color(hexString: "#FCA5A5").opacity(0.45), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+                        .allowsHitTesting(false)
                     }
-                    .frame(width: isCompactH ? 215 : 260, height: isCompactH ? 140 : 172)
-                    .allowsHitTesting(false)
                 }
+                .coordinateSpace(name: "pfBoardSpace")
+                .onPreferenceChange(WrappedPinCenterKey.self) { val in
+                    if !val.isEmpty { boardPins = val }
+                }
+                .offset(x: isLandscape ? -14 : 0)
             }
 
         case 9:
@@ -1138,25 +1197,40 @@ struct Wrapped2026View: View {
                 if !next2027.isEmpty {
                     HStack(spacing: 8) {
                         ForEach(next2027) { item in
-                            ZStack(alignment: .bottomLeading) {
-                                if let p = item.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 380) {
-                                    AsyncImage(url: u) { ph in
-                                        if case .success(let im) = ph { im.resizable().scaledToFill() }
-                                        else { Color.white.opacity(0.08) }
+                            Button { openWrappedTitle(item) } label: {
+                                ZStack(alignment: .bottomLeading) {
+                                    if let p = item.poster, !p.isEmpty, let u = vm.api.resolveImageUrl(p, width: 380) {
+                                        AsyncImage(url: u) { ph in
+                                            if case .success(let im) = ph { im.resizable().scaledToFill() }
+                                            else { Color.white.opacity(0.08) }
+                                        }
+                                    } else {
+                                        Color.white.opacity(0.08)
                                     }
-                                } else {
-                                    Color.white.opacity(0.08)
-                                }
-                                LinearGradient(colors: [.clear, Color.black.opacity(0.92)], startPoint: .center, endPoint: .bottom)
-                                Text(item.title ?? "")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(2)
+                                    LinearGradient(colors: [.clear, Color.black.opacity(0.92)], startPoint: .center, endPoint: .bottom)
+                                    VStack(alignment: .leading) {
+                                        HStack {
+                                            Spacer()
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 22, height: 22)
+                                                .background(Color.black.opacity(0.55), in: Circle())
+                                                .overlay(Circle().stroke(Color.white.opacity(0.30), lineWidth: 0.9))
+                                        }
+                                        Spacer()
+                                        Text(item.title ?? "")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                    }
                                     .padding(6)
+                                }
+                                .frame(width: cardW, height: cardW * 1.5)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.26), lineWidth: 1))
                             }
-                            .frame(width: cardW, height: cardW * 1.5)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.24), lineWidth: 1))
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1415,6 +1489,13 @@ private struct WrappedExportCardView: View {
         .frame(maxWidth: .infinity, minHeight: 214, alignment: .leading)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1.5))
+    }
+}
+
+private struct WrappedPinCenterKey: PreferenceKey {
+    static var defaultValue: [String: CGPoint] = [:]
+    static func reduce(value: inout [String: CGPoint], nextValue: () -> [String: CGPoint]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
