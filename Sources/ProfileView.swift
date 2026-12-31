@@ -305,17 +305,24 @@ struct ProfileView: View {
                     }
                 }
 
-                // Row 1.6: Kino-Passport & Smart TV QR Login Liquid Glass Pills (v3.3.1)
+                // Row 1.6: Wrapped 2026, Kino-Passport & Smart TV QR Login Liquid Glass Pills (v3.4.0)
                 HStack(spacing: 8) {
                     profileHeaderActionTile(
-                        title: "Кино-паспорт / Итоги",
+                        title: "Итоги 2026",
+                        icon: "sparkles",
+                        tint: Color(hexString: "#F59E0B")
+                    ) {
+                        vm.openWrapped2026()
+                    }
+                    profileHeaderActionTile(
+                        title: "Кино-паспорт",
                         icon: "person.text.rectangle.fill",
                         tint: Color.purple
                     ) {
                         showKinoPassportSheet = true
                     }
                     profileHeaderActionTile(
-                        title: "Вход на ТВ (QR)",
+                        title: "ТВ (QR)",
                         icon: "qrcode.viewfinder",
                         tint: Color(hexString: "#0EA5E9")
                     ) {

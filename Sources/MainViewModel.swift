@@ -242,6 +242,7 @@ final class MainViewModel: ObservableObject {
     @Published var wrappedData: UserWrappedResponse? = nil
     @Published var wrappedLoading: Bool = false
     @Published var wrappedError: String? = nil
+    @Published var showWrapped2026: Bool = false
     @Published var partyChatUnreadCount: Int = 0
     @Published var partyMiniChatMessages: [WatchPartyChatMessage] = []
     var activePlaybackPosSec: Double = 0.0
@@ -1337,6 +1338,13 @@ final class MainViewModel: ObservableObject {
         if isTvCodeLink {
             let code = Self.extractTvCode(from: url.absoluteString)
             openTvCodeSheet(prefill: code)
+            return
+        }
+
+        let isWrappedLink = (url.scheme?.lowercased() == "panderflix" && (hostLower == "wrapped" || hostLower == "kinogod2026" || pathPartsAll.first?.lowercased() == "wrapped" || pathPartsAll.first?.lowercased() == "kinogod2026"))
+            || pathPartsAll.contains(where: { $0.lowercased() == "wrapped" || $0.lowercased() == "kinogod2026" })
+        if isWrappedLink {
+            openWrapped2026()
             return
         }
 
@@ -5387,7 +5395,12 @@ final class MainViewModel: ObservableObject {
         return false
     }
 
-    // MARK: - Kino-Passport & Wrapped (v3.1.0)
+    // MARK: - Kino-Passport & Wrapped (v3.4.0)
+
+    func openWrapped2026() {
+        showWrapped2026 = true
+        Task { await loadUserWrapped(force: false) }
+    }
 
     func loadUserWrapped(force: Bool = false) async {
         if !force && wrappedData != nil { return }

@@ -2510,6 +2510,63 @@ struct WrappedFavoriteItem: Codable, Identifiable, Hashable, Sendable {
     var id: String { uid }
 }
 
+struct WrappedTopWorld: Codable, Hashable, Sendable {
+    var label: String?
+    var share_pct: Double?
+}
+
+struct WrappedTitleCard: Codable, Identifiable, Hashable, Sendable {
+    var uid: String?
+    var title: String?
+    var poster: String?
+    var year: FlexString?
+    var rating: Double?
+    var wait_days: Int?
+    var type: String?
+
+    var id: String {
+        if let u = uid, !u.isEmpty { return u }
+        return (title ?? "") + "_" + (year?.value ?? "")
+    }
+}
+
+struct WrappedCriticProfile: Codable, Hashable, Sendable {
+    var title: String?
+    var desc: String?
+    var avg_rating: Double?
+    var rated_count: Int?
+    var tens_count: Int?
+    var dist: [String: Int]?
+}
+
+struct WrappedDecadeBucket: Codable, Identifiable, Hashable, Sendable {
+    var decade: Int
+    var label: String?
+    var count: Int?
+
+    var id: Int { decade }
+}
+
+struct WrappedFavoriteDecade: Codable, Hashable, Sendable {
+    var label: String?
+    var decade: Int?
+    var share_pct: Double?
+    var timeline: [WrappedDecadeBucket]?
+}
+
+struct WrappedTop250: Codable, Hashable, Sendable {
+    var count: Int?
+    var better_than_pct: Double?
+    var highlight: WrappedTitleCard?
+}
+
+struct WrappedExplorer: Codable, Hashable, Sendable {
+    var code: String?
+    var serial: String?
+    var division: String?
+    var avatar_url: String?
+}
+
 struct UserWrappedResponse: Codable, Sendable {
     var ok: Bool?
     var user_id: String?
@@ -2522,12 +2579,21 @@ struct UserWrappedResponse: Codable, Sendable {
     var watching: Int?
     var planned: Int?
     var est_hours: Int?
+    var episodes_total: Int?
     var active_days: Int?
     var avg_rating: Double?
     var top_genres: [WrappedGenreStat]?
     var type_counts: [String: Int]?
     var badges: [WrappedBadgeItem]?
     var favorite_items: [WrappedFavoriteItem]?
+    var top_world: WrappedTopWorld?
+    var kept_word: WrappedTitleCard?
+    var critic: WrappedCriticProfile?
+    var favorite_decade: WrappedFavoriteDecade?
+    var hall_of_fame: [WrappedTitleCard]?
+    var top250: WrappedTop250?
+    var explorer: WrappedExplorer?
+    var next_2027: [WrappedTitleCard]?
     var error: String?
 }
 

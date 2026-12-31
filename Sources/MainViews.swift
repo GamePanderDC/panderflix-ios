@@ -139,6 +139,11 @@ struct RootContentView: View {
                 .environmentObject(vm)
                 .preferredColorScheme(.dark)
         }
+        .fullScreenCover(isPresented: $vm.showWrapped2026) {
+            Wrapped2026View()
+                .environmentObject(vm)
+                .preferredColorScheme(.dark)
+        }
         .sheet(item: $vm.activeDetailItem) { item in
             DetailView(item: item)
                 .environmentObject(vm)
@@ -673,6 +678,39 @@ struct HomeView: View {
                 ]
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        Button {
+                            vm.openWrapped2026()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(Color(hexString: "#FDE047"))
+                                Text("Итоги 2026")
+                                    .font(.system(size: 12.5, weight: .heavy))
+                            }
+                            .foregroundStyle(Color(hexString: "#FEF3C7"))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background {
+                                ZStack {
+                                    Capsule().fill(.ultraThinMaterial)
+                                    Capsule().fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(hexString: "#F59E0B").opacity(0.45),
+                                                Color(hexString: "#A855F7").opacity(0.48),
+                                                Color(hexString: "#38BDF8").opacity(0.38)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                }
+                            }
+                            .overlay(Capsule().stroke(Color(hexString: "#FDE047").opacity(0.65), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
                         Button {
                             showAIConciergeSheet = true
                         } label: {
