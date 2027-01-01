@@ -644,7 +644,7 @@ final class PanderFlixAPI {
         duration: Double = 0.0,
         nightMode: Bool = false,
         fps60: Bool = true,
-        videoCodec: String = "hevc",
+        videoCodec: String = "h264",
         subtitleTracks: [SubtitleTrackInfo] = []
     ) async throws -> StreamStartResponse {
         var body: [String: Any] = [
@@ -779,7 +779,7 @@ final class PanderFlixAPI {
         return try await request("/pf-cinema/api/torrent/probe", method: "POST", jsonBody: body)
     }
 
-    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false, fps60: Bool = true, videoCodec: String = "hevc") async throws -> StreamStartResponse {
+    func startTorrentStream(hash: String, fileId: Int, audioIndex: Int, seekSec: Double, quality: String, preferVoice: String, preferOrigSub: Bool, nightMode: Bool = false, fps60: Bool = true, videoCodec: String = "h264") async throws -> StreamStartResponse {
         var body: [String: Any] = [
             "hash": hash,
             "file_id": fileId,

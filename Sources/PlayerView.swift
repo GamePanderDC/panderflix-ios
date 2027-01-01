@@ -742,11 +742,11 @@ struct PlayerView: View {
                                     .scaleEffect(1.35)
                             }
                             VStack(spacing: 5) {
-                                Text("PanderVision 4K HEVC нейро-генерация...")
+                                Text("PanderVision 4K нейро-генерация...")
                                     .font(.system(size: 15.5, weight: .bold))
                                     .foregroundStyle(.white)
                                     .multilineTextAlignment(.center)
-                                Text("Готовим первый 4K HEVC кадр...")
+                                Text("Готовим первый 4K кадр...")
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(PfColors.textSecondary)
                                     .multilineTextAlignment(.center)
@@ -1518,7 +1518,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private var topCloseAndTitleBlock: some View {
+    private func topCloseAndTitleBlock(maxTitleWidth: CGFloat?) -> some View {
         Button {
             if pipHolder.pipController?.isPictureInPictureActive == true {
                 pipHolder.pipController?.stopPictureInPicture()
@@ -1534,20 +1534,25 @@ struct PlayerView: View {
                 .overlay(Circle().stroke(PfColors.glassBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .fixedSize()
+        .layoutPriority(2)
 
         VStack(alignment: .leading, spacing: 2) {
             Text(launch.title)
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
+                .truncationMode(.tail)
             if !launch.subtitle.isEmpty {
                 Text(launch.subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(PfColors.textSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
-        .layoutPriority(1)
+        .frame(minWidth: 0, maxWidth: maxTitleWidth ?? .infinity, alignment: .leading)
+        .layoutPriority(0)
     }
 
     @ViewBuilder
@@ -1563,21 +1568,33 @@ struct PlayerView: View {
     @ViewBuilder
     private func topControlBar(availWidth: CGFloat, isLandscape: Bool) -> some View {
         if isLandscape {
-            HStack(spacing: 10) {
-                topCloseAndTitleBlock
-                Spacer(minLength: 6)
+            let maxTitleW = max(110, min(220, availWidth * 0.27))
+            HStack(spacing: 8) {
+                topCloseAndTitleBlock(maxTitleWidth: maxTitleW)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    topToolbarPills(includeSystemButtons: true)
+                    topToolbarPills(includeSystemButtons: false)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: max(240, availWidth * 0.66), maxHeight: 42, alignment: .trailing)
+                .frame(minWidth: 120, maxWidth: .infinity, maxHeight: 42, alignment: .trailing)
+                .layoutPriority(1)
+                HStack(spacing: 6) {
+                    topSystemButtons
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    topCloseAndTitleBlock
-                    Spacer(minLength: 6)
-                    topSystemButtons
+                    topCloseAndTitleBlock(maxTitleWidth: nil)
+                    HStack(spacing: 6) {
+                        topSystemButtons
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 ScrollView(.horizontal, showsIndicators: false) {
                     topToolbarPills(includeSystemButtons: false)
                 }
@@ -1741,13 +1758,13 @@ struct PlayerView: View {
                     // Unified Quality, PanderVision 4K & Metal AI Menu
                     let aiModeNow = vm.resolvedAiMode(for: launch)
                     let qualityBadgeText: String = {
-                        if launch.isOnlineGpuWarming || vm.onlineGpuUpgrading { return "4K HEVC…" }
+                        if launch.isOnlineGpuWarming || vm.onlineGpuUpgrading { return "4K…" }
                         if launch.isOnlineGpu {
                             let qLow = launch.gpuQuality.lowercased()
-                            return qLow.contains("1440") ? "2K HEVC" : "4K HEVC"
+                            return qLow.contains("1440") ? "2K AI" : "4K AI"
                         }
                         if launch.mode == "torrent" {
-                            return launch.transcodeQuality.lowercased() == "4k" ? "4K HEVC" : pfHumanizeQuality(launch.transcodeQuality)
+                            return launch.transcodeQuality.lowercased() == "4k" ? "4K AI" : pfHumanizeQuality(launch.transcodeQuality)
                         }
                         if launch.mode == "aniliberty" { return pfHumanizeQuality(launch.aniQuality) }
                         return aiModeNow != "off" ? pfHumanizeAiMode(aiModeNow) : "Качество"
@@ -1759,7 +1776,7 @@ struct PlayerView: View {
                                     Button {
                                         switchTorrentQuality(q)
                                     } label: {
-                                        let lbl = q == "4k" ? "4K HEVC · PanderVision" : pfHumanizeQuality(q)
+                                        let lbl = q == "4k" ? "4K · PanderVision" : pfHumanizeQuality(q)
                                         if launch.transcodeQuality.lowercased() == q {
                                             Label(lbl, systemImage: "checkmark")
                                         } else {
@@ -1786,7 +1803,7 @@ struct PlayerView: View {
                                 }
                             }
                         } else if launch.mode == "hls" || launch.mode == "aniliberty" {
-                            Section("PanderVision 4K HEVC") {
+                            Section("PanderVision 4K") {
                                 ForEach(["anime4k_4k", "fsrcnnx_4k", "anime4k_1440p", "fsrcnnx_1440p"], id: \.self) { gq in
                                     Button {
                                         vm.toggleOnlineGpu(for: launch, curPosSec: globalPosSec, targetQuality: gq)
@@ -5566,10 +5583,10 @@ private struct PlayerMoreSettingsSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("PanderVision 4K HEVC")
+                    Text("PanderVision 4K")
                         .font(.system(size: 15.5, weight: .heavy))
                         .foregroundStyle(.white)
-                    Text(is4kGpuActive ? "Аппаратный 4K HEVC (-40% трафика)" : "Мгновенное улучшение потока в HEVC")
+                    Text(is4kGpuActive ? "Аппаратный 4K апскейл активен" : "Мгновенное улучшение потока в 4K")
                         .font(.system(size: 11.5))
                         .foregroundStyle(PfColors.textSecondary)
                         .lineLimit(1)
@@ -5593,7 +5610,7 @@ private struct PlayerMoreSettingsSheet: View {
 
             HStack(spacing: 8) {
                 pvTogglePill(
-                    title: "4K HEVC",
+                    title: "4K AI",
                     subtitle: is4kGpuActive ? "Вкл" : "Выкл",
                     icon: "sparkles.tv.fill",
                     active: is4kGpuActive,

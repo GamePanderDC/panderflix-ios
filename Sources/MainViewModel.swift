@@ -2974,7 +2974,7 @@ final class MainViewModel: ObservableObject {
                     duration: baseLaunch.durationSec,
                     nightMode: baseLaunch.nightMode,
                     fps60: rx9070Fps60,
-                    videoCodec: "hevc",
+                    videoCodec: "h264",
                     subtitleTracks: baseLaunch.subtitleTracks
                 )
                 onlineGpuUpgrading = false
@@ -3002,7 +3002,7 @@ final class MainViewModel: ObservableObject {
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : targetQuality)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("PanderVision 4K HEVC активен (\(pfHumanizeQuality(cur.gpuQuality)))")
+                showToast("PanderVision 4K активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -3080,7 +3080,7 @@ final class MainViewModel: ObservableObject {
                     duration: baseLaunch.durationSec,
                     nightMode: baseLaunch.nightMode,
                     fps60: rx9070Fps60,
-                    videoCodec: "hevc",
+                    videoCodec: "h264",
                     subtitleTracks: baseLaunch.subtitleTracks
                 )
                 onlineGpuUpgrading = false
@@ -3112,7 +3112,7 @@ final class MainViewModel: ObservableObject {
                 cur.gpuQuality = (st.transcode_quality?.isEmpty == false ? st.transcode_quality! : qual)
                 store.setOnlineGpuQuality(isAnime: baseLaunch.isAnimeContent, cur.gpuQuality)
                 playerLaunch = cur
-                showToast("PanderVision 4K HEVC активен (\(pfHumanizeQuality(cur.gpuQuality)))")
+                showToast("PanderVision 4K активен (\(pfHumanizeQuality(cur.gpuQuality)))")
             } catch {
                 onlineGpuUpgrading = false
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -3366,7 +3366,7 @@ final class MainViewModel: ObservableObject {
                     preferOrigSub: effOrigSub,
                     nightMode: nightMode,
                     fps60: self.rx9070Fps60,
-                    videoCodec: "hevc"
+                    videoCodec: "h264"
                 )
                 guard !Task.isCancelled, self.torrentStartGeneration == gen else { return }
                 self.startingPlay = false
@@ -3690,7 +3690,7 @@ final class MainViewModel: ObservableObject {
                     preferVoice: defaultVoice,
                     preferOrigSub: preferOrigSub,
                     fps60: rx9070Fps60,
-                    videoCodec: "hevc"
+                    videoCodec: "h264"
                 ) {
                     startingPlay = false
                     let rawSub = (cw.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
